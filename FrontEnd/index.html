@@ -3,17 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#245c45" />
-    <meta name="description" content="FarmBovi: registro de bovinos y consulta de tu ganado en el campo." />
+    <meta name="theme-color" content="#143A2E" />
+    <meta name="color-scheme" content="light" />
+    <meta name="description" content="GanaBivi: gestión ganadera inteligente PWA offline-first para el campo y el rancho." />
+    <meta name="application-name" content="GanaBivi" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="FarmBovi" />
+    <meta name="apple-mobile-web-app-title" content="GanaBivi" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <title>FarmBovi · Mi ganado</title>
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/pwa-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>GanaBivi · Gestión Ganadera</title>
+    <style>
+      /* Evita destellos blancos durante la pintura inicial de la PWA */
+      html, body {
+        margin: 0;
+        background-color: #143A2E;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

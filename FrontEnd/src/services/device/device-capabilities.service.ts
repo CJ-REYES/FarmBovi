@@ -1,3 +1,5 @@
+import { getCachedPlatformInfo } from '../../platform/runtime';
+
 export type DeviceFormFactor = 'mobile' | 'tablet' | 'desktop';
 export type AppPresentationMode = 'browser' | 'standalone';
 export type PrimaryPointerType = 'coarse' | 'fine' | 'none';
@@ -45,12 +47,13 @@ function safeMatchMedia(query: string): boolean {
 }
 
 function detectIosFamily(): boolean {
+  const platformInfo = getCachedPlatformInfo();
+  if (platformInfo.os === 'ios') return true;
   if (typeof navigator === 'undefined') return false;
-  const platform = navigator.platform || '';
+  const navWithStandalone = navigator as Navigator & { standalone?: boolean };
+  if (typeof navWithStandalone.standalone === 'boolean') return true;
   const maxTouch = navigator.maxTouchPoints || 0;
-  // iPadOS moderno reporta platform 'MacIntel' con maxTouchPoints > 1
-  if (platform === 'MacIntel' && maxTouch > 1) return true;
-  return /iPad|iPhone|iPod/.test(navigator.userAgent);
+  return platformInfo.os === 'macos' && maxTouch > 1;
 }
 
 function detectPresentationMode(): AppPresentationMode {

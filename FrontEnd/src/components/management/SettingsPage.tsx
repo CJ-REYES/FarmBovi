@@ -3,8 +3,10 @@ import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  Download,
   Edit3,
   Loader2,
+  Lock,
   MapPin,
   Plus,
   RefreshCw,
@@ -13,19 +15,28 @@ import {
   X
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
+import { usePwaUpdate } from '../../hooks/usePwaUpdate';
 import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
+import OfflineUnlockSetupCard from '../auth/OfflineUnlockSetupCard';
+import PwaInstallCard from '../pwa/PwaInstallCard';
 import SyncStatusPanel from '../shared/SyncStatusPanel';
 
-type SettingsTab = 'rancho' | 'sincronizacion';
+type SettingsTab = 'rancho' | 'sincronizacion' | 'pwa' | 'seguridad-offline';
 
 export default function SettingsPage() {
   const [searchParams] = useSearchParams();
   const { refresh: refreshCattleContext } = useSharedCattle();
+  const { swState, swVersion, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
+    usePwaUpdate();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
-    searchParams.get('tab') === 'sincronizacion' ? 'sincronizacion' : 'rancho'
-  );
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
+    const param = searchParams.get('tab');
+    if (param === 'sincronizacion') return 'sincronizacion';
+    if (param === 'pwa' || param === 'instalar') return 'pwa';
+    if (param === 'seguridad-offline' || param === 'offline') return 'seguridad-offline';
+    return 'rancho';
+  });
 
   const [ranches, setRanches] = useState<LocalRanch[]>([]);
   const [loadingRanches, setLoadingRanches] = useState<boolean>(true);
@@ -143,10 +154,32 @@ export default function SettingsPage() {
           >
             <RefreshCw size={16} /> Sincronización y Offline
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('seguridad-offline')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'seguridad-offline'
+                ? 'bg-surface-secondary text-brand-primary'
+                : 'text-brand-slate hover:bg-surface-secondary/50'
+            }`}
+          >
+            <Lock size={16} /> Acceso Offline (Passkey / PIN)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('pwa')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'pwa'
+                ? 'bg-surface-secondary text-brand-primary'
+                : 'text-brand-slate hover:bg-surface-secondary/50'
+            }`}
+          >
+            <Download size={16} /> Instalación y App (PWA)
+          </button>
         </aside>
 
         {/* Panel Activo */}
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           {activeTab === 'rancho' ? (
             <div className="bg-surface-white border border-border-light rounded-xl shadow-sm p-6 lg:p-8 space-y-6">
               <div>
@@ -336,8 +369,43 @@ export default function SettingsPage() {
                 )}
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'sincronizacion' ? (
             <SyncStatusPanel />
+          ) : activeTab === 'seguridad-offline' ? (
+            <OfflineUnlockSetupCard />
+          ) : (
+            <div className="space-y-4">
+              <PwaInstallCard variant="card" />
+              <section className="rounded-2xl bg-surface-white border border-border-light p-5 space-y-3 shadow-sm">
+                <h2 className="font-condensed text-xl font-bold text-brand-forest">
+                  Actualizaciones del Service Worker
+                </h2>
+                <p className="text-xs text-brand-slate/75">
+                  Estado actual: <strong>{swState}</strong>
+                  {swVersion ? ` · Versión ${swVersion}` : ''} · Modo offline del App Shell:{' '}
+                  <strong>{offlineReady ? 'Listo' : 'Pendiente de registro'}</strong>. Las
+                  actualizaciones conservan IndexedDB y la cola Outbox intactas.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void checkForUpdates()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-border-light text-xs font-semibold text-brand-slate hover:bg-surface-secondary cursor-pointer"
+                  >
+                    <RefreshCw size={14} /> Comprobar actualizaciones
+                  </button>
+                  {updateAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => applyUpdate(false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <RefreshCw size={14} /> Aplicar actualización ahora
+                    </button>
+                  )}
+                </div>
+              </section>
+            </div>
           )}
         </div>
       </div>

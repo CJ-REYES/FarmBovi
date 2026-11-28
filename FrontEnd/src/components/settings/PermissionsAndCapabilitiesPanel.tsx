@@ -117,13 +117,13 @@ export default function PermissionsAndCapabilitiesPanel() {
     const result = await permissions.requestNotifications();
     if (result === 'granted') {
       await PermissionsManagerService.sendPersistentNotification(
-        'Notificaciones activadas en FarmBovi',
+        'Notificaciones activadas en GanaBivi',
         'Recibirás avisos cuando se completen pesajes o existan conflictos pendientes.'
       );
       setActionMessage('Notificaciones persistentes habilitadas.');
     } else if (result === 'denied') {
       setActionMessage(
-        'Notificaciones rechazadas. FarmBovi mantendrá los indicadores internos dentro de la aplicación.'
+        'Notificaciones rechazadas. GanaBivi mantendrá los indicadores internos dentro de la aplicación.'
       );
     } else if (result === 'unavailable') {
       setActionMessage(
@@ -174,7 +174,7 @@ export default function PermissionsAndCapabilitiesPanel() {
             className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold transition-colors"
           >
             <Download size={16} />
-            Instalar FarmBovi
+            Instalar GanaBivi
           </button>
         )}
       </div>
@@ -186,7 +186,7 @@ export default function PermissionsAndCapabilitiesPanel() {
             <p className="font-bold">Instalación en iPhone / iPad (Safari)</p>
             <p className="text-brand-slate/75 mt-0.5">
               Pulsa el botón <strong>Compartir</strong> en Safari y selecciona{' '}
-              <strong>&ldquo;Agregar a inicio&rdquo;</strong> para abrir FarmBovi en modo independiente.
+              <strong>&ldquo;Agregar a inicio&rdquo;</strong> para abrir GanaBivi en modo independiente.
             </p>
           </div>
         </div>
