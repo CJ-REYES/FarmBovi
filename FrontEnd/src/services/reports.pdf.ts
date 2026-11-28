@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { resolveMediaUrl } from '../lib/api';
+import { apiFetchBlob, resolveMediaUrl } from '../lib/api';
 import { GenealogyRepository } from '../lib/database/repositories/genealogy.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
@@ -493,10 +493,10 @@ async function resolveAnimalProfilePhoto(
       const publicUrl = resolveMediaUrl(candidate.urlRemota);
       if (publicUrl) {
         try {
-          const res = await fetch(publicUrl, { credentials: 'include' });
-          if (res.ok) {
-            photoBlob = await res.blob();
-          }
+          photoBlob = await apiFetchBlob(publicUrl, {
+            headers: { Accept: 'image/*' },
+            triggerUnauthorizedOn401: false
+          });
         } catch {
           photoBlob = undefined;
         }
@@ -653,11 +653,11 @@ function drawPageHeader(
   setFill(doc, COLORS.gold);
   doc.rect(0, 24, PAGE_W, 1.4, 'F');
 
-  // Marca FARMBOVI
+  // Marca GANABIVI
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   setText(doc, COLORS.gold);
-  doc.text('FARMBOVI', MARGIN_X, 8.5);
+  doc.text('GANABIVI', MARGIN_X, 8.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   setText(doc, [215, 232, 222]);
@@ -699,7 +699,7 @@ function drawAllPageFooters(doc: jsPDF, ranchName: string, docTitle: string): vo
     doc.setFontSize(7.5);
     setText(doc, COLORS.muted);
     doc.text(
-      truncateText(`FarmBovi | ${ranchName} | ${docTitle} (Datos reales sin cifras ficticias)`, 92),
+      truncateText(`GanaBivi | ${ranchName} | ${docTitle} (Datos reales sin cifras ficticias)`, 92),
       MARGIN_X,
       PAGE_H - 7.2
     );
@@ -1457,7 +1457,7 @@ async function resolveDefaultContext(
   const ranchName =
     context?.ranchName ||
     ranches[0]?.nombre ||
-    (dataset.cattle[0]?.idRancho ? `Rancho ${dataset.cattle[0].idRancho.slice(0, 8)}` : 'FarmBovi');
+    (dataset.cattle[0]?.idRancho ? `Rancho ${dataset.cattle[0].idRancho.slice(0, 8)}` : 'GanaBivi');
 
   return { genealogy, media, ranchName };
 }
@@ -1622,7 +1622,7 @@ export const ReportsPdfService = {
 
     drawAllPageFooters(doc, ranchName, `Expediente ${animal.arete}`);
     const dateStamp = new Date().toISOString().split('T')[0];
-    const filename = `FarmBovi_Bovino_${sanitizeFilenameSegment(animal.arete)}_${dateStamp}.pdf`;
+    const filename = `GanaBivi_Bovino_${sanitizeFilenameSegment(animal.arete)}_${dateStamp}.pdf`;
 
     return {
       filename,
@@ -1824,7 +1824,7 @@ export const ReportsPdfService = {
 
     drawAllPageFooters(doc, ranchName, `Reporte Lote ${lotName}`);
     const dateStamp = new Date().toISOString().split('T')[0];
-    const filename = `FarmBovi_Lote_${sanitizeFilenameSegment(lotName)}_${dateStamp}.pdf`;
+    const filename = `GanaBivi_Lote_${sanitizeFilenameSegment(lotName)}_${dateStamp}.pdf`;
 
     return {
       filename,
@@ -2094,7 +2094,7 @@ export const ReportsPdfService = {
 
     drawAllPageFooters(doc, ranchName, 'Reporte General de Indicadores');
     const dateStamp = new Date().toISOString().split('T')[0];
-    const filename = `FarmBovi_Reporte_General_${dateStamp}.pdf`;
+    const filename = `GanaBivi_Reporte_General_${dateStamp}.pdf`;
 
     return {
       filename,

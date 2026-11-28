@@ -79,9 +79,9 @@ dotnet test FarmBovi.sln --configuration Release
 ```
 Para hacer obligatoria la ejecución contra MySQL/MariaDB real (como en CI):
 ```bash
-FARMBOVI_REQUIRE_REAL_DB=true dotnet test FarmBovi.sln --configuration Release
+GANABIVI_REQUIRE_REAL_DB=true dotnet test FarmBovi.sln --configuration Release
 ```
-*(Si no se define `FARMBOVI_REQUIRE_REAL_DB=true` y no hay servidor MySQL/MariaDB accesible, los tests de integración MySQL se reportan explícitamente como `Skipped`.)*
+*(Si no se define `GANABIVI_REQUIRE_REAL_DB=true` y no hay servidor MySQL/MariaDB accesible, los tests de integración MySQL se reportan explícitamente como `Skipped`.)*
 
 ## Estrategia de migración y reversión (`Down()`)
 
