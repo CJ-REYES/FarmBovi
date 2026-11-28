@@ -115,7 +115,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
     // Verificar persistencia directa en IndexedDB (recuperación tras recarga)
     const persisted = await CattleService.getById(result.animal.id);
     expect(persisted?.arete).toBe('MX-501');
-    expect(persisted?.procedencia).toBe('Propio');
+    expect(persisted?.procedencia).toBe('PROPIO');
 
     const ops = await OutboxRepository.getByEntity('cattle', result.animal.id);
     expect(ops).toHaveLength(1);
@@ -128,7 +128,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
       arete: 'MX-501',
       raza: 'Brahman',
       sexo: 'Hembra',
-      procedencia: 'Propio',
+      procedencia: 'PROPIO',
       estado: 'Activo'
     });
   });

@@ -6,6 +6,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
@@ -140,7 +141,8 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
     gender: sexo,
     fechaNacimiento,
     fechaIngreso,
-    procedencia: remote.procedencia?.trim() || 'Propio',
+    procedencia: remote.procedencia?.trim() || 'PROPIO',
+    procedenciaDetalle: remote.procedenciaDetalle ?? existing?.procedenciaDetalle ?? null,
     estado: remote.estado?.trim() || 'Activo',
     fechaSalida,
     observaciones: remote.observaciones ?? null,
@@ -178,7 +180,8 @@ export const CattleService = {
         toDateInputValue(local.fechaIngreso) ||
         toDateInputValue(local.createdAt) ||
         getTodayDateString(),
-      procedencia: local.procedencia || 'Propio',
+      procedencia: local.procedencia || 'PROPIO',
+      procedenciaDetalle: local.procedenciaDetalle ?? null,
       estado: local.estado || 'Activo',
       fechaSalida: toDateInputValue(local.fechaSalida) || null,
       observaciones: local.observaciones ?? null,
@@ -202,6 +205,7 @@ export const CattleService = {
       fechaNacimiento: normalized.fechaNacimiento,
       fechaIngreso: normalized.fechaIngreso,
       procedencia: normalized.procedencia,
+      procedenciaDetalle: normalized.procedenciaDetalle ?? null,
       estado: normalized.estado,
       fechaSalida: normalized.fechaSalida,
       observaciones: normalized.observaciones
@@ -225,11 +229,13 @@ export const CattleService = {
   async getAll(options?: {
     ranchId?: string;
     includeDeleted?: boolean;
+    preferRemote?: boolean;
   }): Promise<CattleLoadResult> {
     let source: 'server' | 'cache' = 'cache';
     let warning: string | null = null;
+    const allowRemote = options?.preferRemote !== false;
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (allowRemote && typeof navigator !== 'undefined' && navigator.onLine) {
       const [animalsRes, ranchesRes, lotsRes] = await Promise.allSettled([
         cattleApi.list(Boolean(options?.includeDeleted)),
         ranchesApi.list(),
@@ -392,7 +398,7 @@ export const CattleService = {
       throw new CattleValidationError(firstMsg, fieldErrors);
     }
 
-    const idAnimal = crypto.randomUUID();
+    const idAnimal = generateUuid();
     const payload = this.toBackendPayload(idAnimal, normalized);
 
     const createdLocal = await CattleRepository.create(
@@ -407,6 +413,7 @@ export const CattleService = {
         fechaNacimiento: normalized.fechaNacimiento ?? undefined,
         fechaIngreso: normalized.fechaIngreso,
         procedencia: normalized.procedencia,
+        procedenciaDetalle: normalized.procedenciaDetalle ?? null,
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
@@ -469,6 +476,7 @@ export const CattleService = {
         fechaNacimiento: normalized.fechaNacimiento ?? undefined,
         fechaIngreso: normalized.fechaIngreso,
         procedencia: normalized.procedencia,
+        procedenciaDetalle: normalized.procedenciaDetalle ?? null,
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
@@ -515,6 +523,7 @@ export const CattleService = {
       fechaNacimiento: current.fechaNacimiento,
       fechaIngreso: current.fechaIngreso,
       procedencia: current.procedencia,
+      procedenciaDetalle: current.procedenciaDetalle ?? null,
       estado: normalizeAnimalEstado(params.estado),
       fechaSalida: params.fechaSalida,
       observaciones: combinedNotes

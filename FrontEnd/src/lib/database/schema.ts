@@ -1,3 +1,5 @@
+import type { AnimalProcedenciaDetalle } from '../../types/cattle';
+
 export type SyncStatus = 'synced' | 'pending' | 'conflict' | 'error';
 
 export type SyncEntityName =
@@ -87,6 +89,8 @@ export interface LocalCattle extends BaseLocalEntity {
   fechaIngreso: string;
   /** Procedencia del animal (`procedencia` en Backend `Animal`). */
   procedencia: string;
+  /** Detalle estructurado condicional según el catálogo de procedencia. */
+  procedenciaDetalle?: AnimalProcedenciaDetalle | null;
   /** Estado operativo (`estado` en Backend `Animal`: 'Activo' | 'Vendido' | 'Baja'). */
   estado: string;
   /** Fecha de salida cuando estado es Vendido o Baja (`fechaSalida` en Backend `Animal`). */

@@ -131,8 +131,11 @@ namespace FarmBovi.Api.Migrations
 
                     b.Property<string>("Procedencia")
                         .IsRequired()
-                        .HasMaxLength(250)
-                        .HasColumnType("varchar(250)");
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.Property<string>("ProcedenciaDetalleJson")
+                        .HasColumnType("longtext");
 
                     b.Property<string>("Raza")
                         .IsRequired()
@@ -153,6 +156,8 @@ namespace FarmBovi.Api.Migrations
                     b.HasIndex("IdAutor");
 
                     b.HasIndex("IdLote");
+
+                    b.HasIndex("Procedencia");
 
                     b.HasIndex("IdRancho", "Arete")
                         .IsUnique();
@@ -324,6 +329,64 @@ namespace FarmBovi.Api.Migrations
                     b.ToTable("CambioServidor", (string)null);
                 });
 
+            modelBuilder.Entity("FarmBovi.Api.Models.DispositivoUsuario", b =>
+                {
+                    b.Property<Guid>("IdDispositivoUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<Guid>("IdUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("IdentificadorCliente")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("MotivoRevocacion")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<string>("NombreDispositivo")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("Plataforma")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<DateTime>("RegistradoEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime?>("RevocadoEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("UltimaActividadUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("VersionApp")
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.HasKey("IdDispositivoUsuario");
+
+                    b.HasIndex("IdUsuario", "Estado");
+
+                    b.HasIndex("IdUsuario", "IdentificadorCliente")
+                        .IsUnique();
+
+                    b.ToTable("DispositivoUsuario", (string)null);
+                });
+
             modelBuilder.Entity("FarmBovi.Api.Models.EventoReproductivo", b =>
                 {
                     b.Property<Guid>("IdEventoReproductivo")
@@ -437,6 +500,49 @@ namespace FarmBovi.Api.Migrations
                     b.HasIndex("IdAutor");
 
                     b.ToTable("EventoSanitario", (string)null);
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.EventoSeguridadSesion", b =>
+                {
+                    b.Property<Guid>("IdEvento")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("Detalle")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<Guid?>("IdDispositivoUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid?>("IdSesion")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid?>("IdUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("IpOrigen")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<DateTime>("OcurrioEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("TipoEvento")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.HasKey("IdEvento");
+
+                    b.HasIndex("IdSesion");
+
+                    b.HasIndex("IdUsuario", "OcurrioEnUtc");
+
+                    b.HasIndex("TipoEvento", "OcurrioEnUtc");
+
+                    b.ToTable("EventoSeguridadSesion", (string)null);
                 });
 
             modelBuilder.Entity("FarmBovi.Api.Models.GenealogiaAnimal", b =>
@@ -829,6 +935,117 @@ namespace FarmBovi.Api.Migrations
                     b.ToTable("RegistroSyncServidor", (string)null);
                 });
 
+            modelBuilder.Entity("FarmBovi.Api.Models.SesionDispositivo", b =>
+                {
+                    b.Property<Guid>("IdSesion")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("CreadaEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<DateTime>("ExpiraEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<Guid>("FamiliaTokenId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("IdDispositivoUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("IdUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("IpOrigen")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("MotivoRevocacion")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<string>("RefreshTokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("char(64)");
+
+                    b.Property<DateTime?>("RevocadaEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("UltimaRevalidacionUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(256)
+                        .HasColumnType("varchar(256)");
+
+                    b.Property<long>("VersionRegistro")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.HasKey("IdSesion");
+
+                    b.HasIndex("FamiliaTokenId");
+
+                    b.HasIndex("RefreshTokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("IdDispositivoUsuario", "Estado");
+
+                    b.HasIndex("IdUsuario", "Estado");
+
+                    b.ToTable("SesionDispositivo", (string)null);
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.TokenRenovacionHistorial", b =>
+                {
+                    b.Property<Guid>("IdHistorial")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("ConsumidoEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("ExpiraEnUtc")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<Guid>("FamiliaTokenId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("IdSesion")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("IdUsuario")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("char(64)");
+
+                    b.HasKey("IdHistorial");
+
+                    b.HasIndex("FamiliaTokenId");
+
+                    b.HasIndex("IdSesion");
+
+                    b.HasIndex("IdUsuario");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("TokenRenovacionHistorial", (string)null);
+                });
+
             modelBuilder.Entity("FarmBovi.Api.Models.Tratamiento", b =>
                 {
                     b.Property<Guid>("IdTratamiento")
@@ -1061,6 +1278,15 @@ namespace FarmBovi.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("FarmBovi.Api.Models.DispositivoUsuario", b =>
+                {
+                    b.HasOne("FarmBovi.Api.Models.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdUsuario")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("FarmBovi.Api.Models.EventoReproductivo", b =>
                 {
                     b.HasOne("FarmBovi.Api.Models.Animal", null)
@@ -1094,6 +1320,14 @@ namespace FarmBovi.Api.Migrations
                         .HasForeignKey("IdAutor")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.EventoSeguridadSesion", b =>
+                {
+                    b.HasOne("FarmBovi.Api.Models.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdUsuario")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("FarmBovi.Api.Models.GenealogiaAnimal", b =>
@@ -1230,6 +1464,36 @@ namespace FarmBovi.Api.Migrations
                     b.HasOne("FarmBovi.Api.Models.Rancho", null)
                         .WithMany()
                         .HasForeignKey("IdRancho")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FarmBovi.Api.Models.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdUsuario")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.SesionDispositivo", b =>
+                {
+                    b.HasOne("FarmBovi.Api.Models.DispositivoUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdDispositivoUsuario")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FarmBovi.Api.Models.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdUsuario")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.TokenRenovacionHistorial", b =>
+                {
+                    b.HasOne("FarmBovi.Api.Models.SesionDispositivo", null)
+                        .WithMany()
+                        .HasForeignKey("IdSesion")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 

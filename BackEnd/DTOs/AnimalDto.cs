@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using FarmBovi.Api.Controllers;
+using FarmBovi.Api.Models;
 
 namespace FarmBovi.Api.DTOs;
 
@@ -29,8 +30,10 @@ public sealed class AnimalCreateDto : IValidatableObject
     [Required, ValidDateRange]
     public DateTime FechaIngreso { get; set; }
 
-    [Required, NotWhiteSpace, MaxLength(250)]
+    [Required, NotWhiteSpace, MaxLength(50)]
     public string Procedencia { get; set; } = string.Empty;
+
+    public ProcedenciaDetalleDto? ProcedenciaDetalle { get; set; }
 
     [Required, NotWhiteSpace, MaxLength(25)]
     public string Estado { get; set; } = string.Empty;
@@ -61,6 +64,25 @@ public sealed class AnimalCreateDto : IValidatableObject
                 "La fecha de salida no puede ser anterior a la fecha de ingreso.",
                 [nameof(FechaSalida), nameof(FechaIngreso)]);
         }
+
+        if (!ProcedenciaAnimalCatalog.TryNormalize(Procedencia, out var canonicalProcedencia))
+        {
+            yield return new ValidationResult(
+                "La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.",
+                [nameof(Procedencia)]);
+        }
+        else
+        {
+            var (_, detailError) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
+                canonicalProcedencia,
+                ProcedenciaDetalle,
+                FechaNacimiento.HasValue ? ApiProblemResults.EnsureUtcDate(FechaNacimiento.Value) : null,
+                ingresoDate);
+            if (detailError is not null)
+            {
+                yield return new ValidationResult(detailError, [nameof(ProcedenciaDetalle)]);
+            }
+        }
     }
 }
 
@@ -87,8 +109,10 @@ public sealed class AnimalUpdateDto : IValidatableObject
     [Required, ValidDateRange]
     public DateTime FechaIngreso { get; set; }
 
-    [Required, NotWhiteSpace, MaxLength(250)]
+    [Required, NotWhiteSpace, MaxLength(50)]
     public string Procedencia { get; set; } = string.Empty;
+
+    public ProcedenciaDetalleDto? ProcedenciaDetalle { get; set; }
 
     [Required, NotWhiteSpace, MaxLength(25)]
     public string Estado { get; set; } = string.Empty;
@@ -122,6 +146,25 @@ public sealed class AnimalUpdateDto : IValidatableObject
                 "La fecha de salida no puede ser anterior a la fecha de ingreso.",
                 [nameof(FechaSalida), nameof(FechaIngreso)]);
         }
+
+        if (!ProcedenciaAnimalCatalog.TryNormalize(Procedencia, out var canonicalProcedencia))
+        {
+            yield return new ValidationResult(
+                "La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.",
+                [nameof(Procedencia)]);
+        }
+        else
+        {
+            var (_, detailError) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
+                canonicalProcedencia,
+                ProcedenciaDetalle,
+                FechaNacimiento.HasValue ? ApiProblemResults.EnsureUtcDate(FechaNacimiento.Value) : null,
+                ingresoDate);
+            if (detailError is not null)
+            {
+                yield return new ValidationResult(detailError, [nameof(ProcedenciaDetalle)]);
+            }
+        }
     }
 }
 
@@ -136,6 +179,7 @@ public sealed class AnimalResponseDto
     public DateTime? FechaNacimiento { get; set; }
     public DateTime FechaIngreso { get; set; }
     public string Procedencia { get; set; } = string.Empty;
+    public ProcedenciaDetalleDto? ProcedenciaDetalle { get; set; }
     public string Estado { get; set; } = string.Empty;
     public DateTime? FechaSalida { get; set; }
     public string? Observaciones { get; set; }
