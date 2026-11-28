@@ -20,6 +20,10 @@ export const DEFAULT_USER_CONFIG: UserConfig = {
 export interface LoginRequestDto {
   correo: string;
   contrasena: string;
+  idDispositivo?: string;
+  nombreDispositivo?: string;
+  plataforma?: string;
+  versionApp?: string;
 }
 
 export interface RegisterRequestDto {
@@ -53,6 +57,12 @@ export interface LoginResponseDto {
   correo?: string | null;
   fotoPerfilUrl?: string | null;
   configuracion?: UserConfig | null;
+  fechaServidorUtc?: string | null;
+  refreshToken?: string | null;
+  refreshExpiraEn?: string | null;
+  idSesion?: string | null;
+  idDispositivoUsuario?: string | null;
+  idDispositivo?: string | null;
 }
 
 export interface SessionInfoResponseDto {
@@ -63,6 +73,46 @@ export interface SessionInfoResponseDto {
   correo?: string | null;
   fotoPerfilUrl?: string | null;
   configuracion?: UserConfig | null;
+  token?: string | null;
+  fechaServidorUtc?: string | null;
+  idSesion?: string | null;
+  idDispositivoUsuario?: string | null;
+  idDispositivo?: string | null;
+  estadoSesion?: string | null;
+  estadoDispositivo?: string | null;
+}
+
+export interface DeviceSessionSummaryDto {
+  idSesion: string;
+  idDispositivoUsuario: string;
+  idDispositivo: string;
+  nombreDispositivo: string;
+  plataforma: string;
+  versionApp: string | null;
+  estadoSesion: string;
+  estadoDispositivo: string;
+  esSesionActual: boolean;
+  creadaEnUtc: string;
+  ultimaRevalidacionUtc: string;
+  expiraEnUtc: string;
+  revocadaEnUtc: string | null;
+  motivoRevocacion: string | null;
+}
+
+export interface RevalidateSessionResponseDto {
+  autorizado: boolean;
+  permitirSincronizacion: boolean;
+  idUsuario: string;
+  nombre: string;
+  correo: string;
+  idSesion: string | null;
+  idDispositivoUsuario: string | null;
+  idDispositivo: string | null;
+  estadoSesion: string;
+  estadoDispositivo: string;
+  ranchos: LoginRanchoDto[];
+  ranchosRevocados: string[];
+  fechaServidorUtc: string;
 }
 
 export interface CreateUsuarioRequestDto {
@@ -98,9 +148,11 @@ export interface CreateUsuarioRanchoPayload {
   estado: string;
 }
 
+export type SessionAuthMode = 'bearer' | 'cookie' | 'offline-local';
+
 export interface AuthSession {
   token: string;
-  authMode?: 'bearer' | 'cookie';
+  authMode?: SessionAuthMode;
   expiraEn: string;
   idUsuario: string;
   nombre: string;
@@ -108,6 +160,14 @@ export interface AuthSession {
   ranchos: LoginRanchoDto[];
   fotoPerfilUrl?: string | null;
   configuracion?: UserConfig;
+  offlinePolicy?: {
+    deviceId: string;
+    lastOnlineAuthAtUtc: string;
+    offlineExpiresAtUtc: string;
+    offlineTtlHours: number;
+    dataSchemaVersion: number;
+    unlockMethod: 'pin' | 'biometric_and_pin' | 'passkey_and_pin';
+  };
 }
 
 export interface RegisterUserInput {

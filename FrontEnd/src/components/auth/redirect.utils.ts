@@ -4,12 +4,19 @@ export interface RedirectLocationState {
     search?: string;
     hash?: string;
   };
-  reason?: 'auth-required' | 'expired';
+  reason?: 'auth-required' | 'expired' | 'revalidation-required';
   registeredEmail?: string;
   infoMsg?: string;
 }
 
-const AUTH_PUBLIC_PATHS = new Set(['/', '/login', '/register']);
+const AUTH_PUBLIC_PATHS = new Set([
+  '/',
+  '/download',
+  '/login',
+  '/register',
+  '/unlock',
+  '/session-status'
+]);
 
 /**
  * Valida que el destino de redirección post-login sea una ruta interna segura

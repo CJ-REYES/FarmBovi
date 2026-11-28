@@ -204,7 +204,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
 
     // Debe llevar a Iniciar Sesión y NO entrar directo al dashboard
     expect(
-      await screen.findByRole('heading', { name: /Inicia sesión en FarmBovi/i })
+      await screen.findByRole('heading', { name: /Inicia sesión en GanaBivi/i })
     ).toBeInTheDocument();
     expect(screen.queryByText('Panel tras Crear Cuenta')).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem('farmbovi_access_token')).toBeNull();
