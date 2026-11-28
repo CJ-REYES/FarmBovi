@@ -1,3 +1,4 @@
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { BaseTransactionalRepository } from './base-transactional.repository';
@@ -173,7 +174,8 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
           }
 
           const now = new Date().toISOString();
-          const weighingId = crypto.randomUUID();
+          const weighingId = generateUuid();
+          const preparedOpId = generateUuid();
           const fechaPesaje = params.fecha || now;
 
           const defaultNote =
@@ -202,6 +204,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
           await db.weighings.put(confirmedWeighing);
 
           const outboxOp = OutboxRepository.createOperationRecord({
+            idOperacion: preparedOpId,
             entidad: 'weighings',
             idEntidad: weighingId,
             tipoOperacion: 'CREATE',

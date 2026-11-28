@@ -5,6 +5,7 @@ import {
   treatmentsApi
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { HealthRepository } from '../lib/database/repositories/health.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -430,7 +431,7 @@ export const HealthService = {
 
     const normalized = normalizeHealthEventInput(rawInput);
     const animal = animals.find((a) => a.id === normalized.idAnimal)!;
-    const idEvento = crypto.randomUUID();
+    const idEvento = generateUuid();
     const fechaIso = normalizeDateTimeForBackend(normalized.fecha);
     const payload = this.toEventBackendPayload(idEvento, normalized);
 
@@ -552,7 +553,7 @@ export const HealthService = {
 
     const normalized = normalizeTreatmentInput(rawInput);
     const parentEvent = events.find((e) => e.id === normalized.idEventoSanitario)!;
-    const idTratamiento = crypto.randomUUID();
+    const idTratamiento = generateUuid();
     const inicioIso = normalizeDateTimeForBackend(normalized.fechaInicio);
     const finIso = normalized.fechaFin ? normalizeDateTimeForBackend(normalized.fechaFin) : null;
     const payload = this.toTreatmentBackendPayload(idTratamiento, rawInput);

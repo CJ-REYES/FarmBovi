@@ -164,7 +164,8 @@ describe('FE-03 — Flujo Offline-First completo (IndexedDB, Outbox, Recarga y R
       sexo: 'Hembra',
       fechaNacimiento: '2023-06-10',
       fechaIngreso: '2023-07-01',
-      procedencia: 'Nacimiento en potrero',
+      procedencia: 'NACIDO',
+      procedenciaDetalle: { notasGenealogia: 'Nacimiento en potrero' },
       estado: 'Activo',
       fechaSalida: null,
       observaciones: 'Capturado sin cobertura'

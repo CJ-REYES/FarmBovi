@@ -1,3 +1,4 @@
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { BaseTransactionalRepository } from './base-transactional.repository';
@@ -178,7 +179,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
       throw new Error('Bovino destino no encontrado para registrar movimiento.');
     }
 
-    const movementId = crypto.randomUUID();
+    const movementId = generateUuid();
     const origenLotId = input.origenLotId ?? cattle.loteId;
     const payload: BackendMovimientoAnimalPayload = {
       idMovimiento: movementId,

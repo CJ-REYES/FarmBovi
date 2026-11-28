@@ -1,3 +1,4 @@
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { OutboxRepository } from './outbox.repository';
 import { PHOTO_CAPTURE_LIMITS } from '../../../types/media';
@@ -115,10 +116,13 @@ export const MediaRepository = {
             }
           }
 
-          const mediaId = crypto.randomUUID();
+          const mediaId = generateUuid();
+          const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
+          const preparedJobId = options.crearTrabajoPesaje && cattleUuid ? generateUuid() : null;
           let uploadOperationId: string | null = null;
           if (!options.crearTrabajoPesaje) {
             const uploadOperation = OutboxRepository.createOperationRecord({
+              idOperacion: preparedUploadOpId ?? undefined,
               entidad: 'media',
               idEntidad: mediaId,
               tipoOperacion: 'CREATE',
@@ -181,7 +185,7 @@ export const MediaRepository = {
           let weighingJob: LocalWeighingAnalysisJob | undefined;
 
           if (options.crearTrabajoPesaje && cattleUuid) {
-            const jobId = crypto.randomUUID();
+            const jobId = preparedJobId ?? generateUuid();
             weighingJob = {
               idTrabajo: jobId,
               idMedia: mediaId,

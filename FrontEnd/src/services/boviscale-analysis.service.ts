@@ -1,4 +1,5 @@
 import { ApiError, boviScaleApi, hasActiveAuthSession } from '../lib/api';
+import { generateUuid } from '../lib/uuid';
 import { db } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
@@ -273,7 +274,7 @@ export const BoviScaleAnalysisService = {
     const idSolicitud =
       input.idSolicitud && isValidGuid(input.idSolicitud)
         ? input.idSolicitud
-        : crypto.randomUUID();
+        : generateUuid();
 
     if (inFlightRequestIds.has(idSolicitud)) {
       return {

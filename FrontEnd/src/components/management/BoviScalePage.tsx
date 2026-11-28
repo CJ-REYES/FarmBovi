@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { generateUuid } from '../../lib/uuid';
 import {
   AlertCircle,
   AlertTriangle,
@@ -119,7 +120,7 @@ const ESTIMATION_STEP_META: Record<
   },
   solicitud_enviada: {
     label: 'Solicitud enviada',
-    description: 'Enviando fotografía y metadatos al backend de FarmBovi...',
+    description: 'Enviando fotografía y metadatos al backend de GanaBivi...',
     badgeClass: 'bg-brand-primary/15 text-brand-primary border border-brand-primary/30'
   },
   procesando_estimacion: {
@@ -608,7 +609,7 @@ export default function BoviScalePage() {
     const requestId =
       options?.retry && lastEstimationContext?.idSolicitud
         ? lastEstimationContext.idSolicitud
-        : crypto.randomUUID();
+        : generateUuid();
 
     setIsEstimating(true);
     setRetryableEstimation(false);

@@ -1,4 +1,5 @@
 import type { Table, UpdateSpec } from 'dexie';
+import { generateUuid, isValidUuid } from '../../uuid';
 import { db } from '../db';
 import type {
   BaseLocalEntity,
@@ -10,6 +11,7 @@ import type {
 } from '../schema';
 
 export interface CreateOutboxOperationInput {
+  idOperacion?: string;
   entidad: SyncEntityName;
   idEntidad: string;
   tipoOperacion: OutboxOperationType;
@@ -40,7 +42,7 @@ function resolveOutboxDeviceId(): string {
       if (existing && /^[A-Za-z0-9._:@-]{3,120}$/.test(existing)) {
         return existing;
       }
-      const generated = `pwa-web-${crypto.randomUUID()}`;
+      const generated = `pwa-web-${generateUuid()}`;
       window.localStorage.setItem(OUTBOX_DEVICE_KEY, generated);
       return generated;
     } catch {
@@ -48,7 +50,7 @@ function resolveOutboxDeviceId(): string {
     }
   }
   if (!fallbackOutboxDeviceId) {
-    fallbackOutboxDeviceId = `pwa-web-${crypto.randomUUID()}`;
+    fallbackOutboxDeviceId = `pwa-web-${generateUuid()}`;
   }
   return fallbackOutboxDeviceId;
 }
@@ -100,7 +102,8 @@ function toRecordObject(value: unknown): Record<string, unknown> {
 
 export const OutboxRepository = {
   createOperationRecord(input: CreateOutboxOperationInput): LocalOutboxQueue {
-    const permanentOperationId = crypto.randomUUID();
+    const permanentOperationId =
+      input.idOperacion && isValidUuid(input.idOperacion) ? input.idOperacion : generateUuid();
     return {
       id: permanentOperationId,
       idOperacion: permanentOperationId,
@@ -324,7 +327,7 @@ export const OutboxRepository = {
         .first();
 
       const conflictRecord: LocalSyncConflict = {
-        idConflicto: existingConflict?.idConflicto ?? crypto.randomUUID(),
+        idConflicto: existingConflict?.idConflicto ?? generateUuid(),
         idOperacion: currentOp.idOperacion,
         entidad: currentOp.entidad,
         idEntidad: currentOp.idEntidad,

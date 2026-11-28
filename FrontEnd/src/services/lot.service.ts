@@ -5,6 +5,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -300,7 +301,7 @@ export const LotService = {
       throw new LotValidationError(firstMsg, fieldErrors);
     }
 
-    const idLote = crypto.randomUUID();
+    const idLote = generateUuid();
     const payload = this.toBackendPayload(idLote, normalized);
 
     const createdLocal = await LotRepository.create(

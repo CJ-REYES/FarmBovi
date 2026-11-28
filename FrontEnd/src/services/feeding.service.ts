@@ -4,6 +4,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { FeedingRepository } from '../lib/database/repositories/feeding.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
@@ -326,7 +327,7 @@ export const FeedingService = {
       ? animals.find((a) => a.id === normalized.idAnimal)?.idRancho || ''
       : lots.find((l) => l.id === normalized.idLote)?.idRancho || '';
 
-    const idAlimentacion = crypto.randomUUID();
+    const idAlimentacion = generateUuid();
     const inicioIso = normalizeDateTimeForBackend(normalized.inicio);
     const finIso = normalized.fin ? normalizeDateTimeForBackend(normalized.fin) : null;
     const payload = this.toBackendPayload(idAlimentacion, rawInput);

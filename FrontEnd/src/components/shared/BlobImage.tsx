@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
-import { buildSafeHeaders, readSessionAuthToken, resolveMediaUrl } from '../../lib/api';
+import { apiFetchBlob, hasActiveAuthSession, resolveMediaUrl } from '../../lib/api';
 
 interface BlobImageProps {
   blob?: Blob;
@@ -55,7 +55,7 @@ export default function BlobImage({
   const needsAuthorizedFetch = Boolean(
     resolvedRemoteUrl &&
       isProtectedMediaContentUrl(resolvedRemoteUrl) &&
-      readSessionAuthToken()
+      hasActiveAuthSession()
   );
 
   useEffect(() => {
@@ -78,19 +78,10 @@ export default function BlobImage({
 
     (async () => {
       try {
-        const res = await fetch(resolvedRemoteUrl, {
-          method: 'GET',
-          headers: buildSafeHeaders({ Accept: 'image/*' }),
-          credentials: 'include',
+        const fetchedBlob = await apiFetchBlob(resolvedRemoteUrl, {
+          headers: { Accept: 'image/*' },
           signal: controller.signal
         });
-        if (!active) return;
-        if (!res.ok) {
-          setLoadFailed(true);
-          setRemoteBlobUrl(null);
-          return;
-        }
-        const fetchedBlob = await res.blob();
         if (!active || fetchedBlob.size === 0) return;
         if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
           createdUrl = URL.createObjectURL(fetchedBlob);
