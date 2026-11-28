@@ -10,7 +10,9 @@ namespace FarmBovi.Api.Controllers;
 [ApiController]
 [Route("api/usuario-ranchos")]
 [RanchScope(RanchResource.UsuarioRancho, AdminForCreate = true, AdminForUpdateDelete = true)]
-public sealed class UsuarioRanchosController(FarmDbContext db) : ControllerBase
+public sealed class UsuarioRanchosController(
+    FarmDbContext db,
+    IDeviceSessionService? sessionService = null) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType(typeof(List<UsuarioRanchoResponseDto>), StatusCodes.Status200OK)]
@@ -144,6 +146,10 @@ public sealed class UsuarioRanchosController(FarmDbContext db) : ControllerBase
         var ranchoExists = await db.Ranchos.AsNoTracking().AnyAsync(r => r.IdRancho == dto.IdRancho && r.EliminadoEn == null, ct);
         if (!ranchoExists) return this.ValidationError("El rancho especificado no existe o está eliminado.", nameof(dto.IdRancho));
 
+        var previousRole = item.Rol;
+        var wasActive = string.Equals(item.Estado, "Activo", StringComparison.OrdinalIgnoreCase) &&
+                        item.FechaBaja is null;
+
         item.Rol = dto.Rol.Trim();
         item.Estado = dto.Estado.Trim();
         if (dto.FechaAlta.HasValue) item.FechaAlta = ApiProblemResults.EnsureUtc(dto.FechaAlta.Value);
@@ -156,6 +162,27 @@ public sealed class UsuarioRanchosController(FarmDbContext db) : ControllerBase
         catch (DbUpdateException)
         {
             return this.ConflictProblem("La asignación ya existe o el usuario/rancho no existen.");
+        }
+
+        var isNowActive = string.Equals(item.Estado, "Activo", StringComparison.OrdinalIgnoreCase) &&
+                          item.FechaBaja is null;
+        var roleChanged = !string.Equals(previousRole, item.Rol, StringComparison.OrdinalIgnoreCase);
+
+        if (sessionService is not null && ((wasActive && !isNowActive) || roleChanged))
+        {
+            var actorId = RanchAccessService.GetUserId(User);
+            var exceptSession = actorId == item.IdUsuario
+                ? DeviceSessionService.GetSessionId(User)
+                : null;
+            await sessionService.RevokeAllUserSessionsAsync(
+                item.IdUsuario,
+                exceptSessionId: exceptSession,
+                reason: !isNowActive
+                    ? $"Permisos revocados sobre el rancho {item.IdRancho}; se exige reautenticación."
+                    : $"Rol actualizado en el rancho {item.IdRancho}; se exige revalidación de sesión.",
+                eventType: "RANCH_PERMISSION_REVOKED",
+                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                ct: ct);
         }
 
         return NoContent();
@@ -172,6 +199,8 @@ public sealed class UsuarioRanchosController(FarmDbContext db) : ControllerBase
         var item = await db.UsuarioRanchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
 
+        var affectedUserId = item.IdUsuario;
+        var affectedRanchId = item.IdRancho;
         db.UsuarioRanchos.Remove(item);
         try
         {
@@ -180,6 +209,21 @@ public sealed class UsuarioRanchosController(FarmDbContext db) : ControllerBase
         catch (DbUpdateException)
         {
             return this.ConflictProblem("No se pudo eliminar la asignación usuario-rancho por una restricción de integridad.");
+        }
+
+        if (sessionService is not null)
+        {
+            var actorId = RanchAccessService.GetUserId(User);
+            var exceptSession = actorId == affectedUserId
+                ? DeviceSessionService.GetSessionId(User)
+                : null;
+            await sessionService.RevokeAllUserSessionsAsync(
+                affectedUserId,
+                exceptSessionId: exceptSession,
+                reason: $"Membresía eliminada del rancho {affectedRanchId}; sesiones invalidadas.",
+                eventType: "RANCH_PERMISSION_REVOKED",
+                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                ct: ct);
         }
 
         return NoContent();

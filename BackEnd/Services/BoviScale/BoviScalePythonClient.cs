@@ -218,7 +218,7 @@ public sealed class BoviScalePythonClient(
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             logger.LogError(
-                "Error de autenticación entre FarmBovi y API Python BoviScale (HTTP {StatusCode}). Verifica BoviScale:ApiKey. RequestId={RequestId}",
+                "Error de autenticación entre GanaBivi y API Python BoviScale (HTTP {StatusCode}). Verifica BoviScale:ApiKey. RequestId={RequestId}",
                 (int)status,
                 request.RequestId);
 

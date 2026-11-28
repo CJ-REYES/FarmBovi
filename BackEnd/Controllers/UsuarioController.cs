@@ -45,7 +45,8 @@ public sealed record UsuarioResponse(
 public sealed class UsuarioController(
     FarmDbContext db,
     RanchAccessService access,
-    ProfilePhotoStorageService? photoStorage = null) : ControllerBase
+    ProfilePhotoStorageService? photoStorage = null,
+    IDeviceSessionService? sessionService = null) : ControllerBase
 {
     private static readonly PasswordHasher<Usuario> Hasher = new();
 
@@ -65,12 +66,16 @@ public sealed class UsuarioController(
     private ObjectResult Forbidden(string mensaje) =>
         new(new { mensaje }) { StatusCode = StatusCodes.Status403Forbidden };
 
+    private static bool IsActiveUser(Usuario user) =>
+        string.Equals(user.Estado, "Activo", StringComparison.OrdinalIgnoreCase);
+
     [HttpGet("me")]
     public async Task<ActionResult<UsuarioResponse>> GetMe(CancellationToken ct)
     {
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.IdUsuario == me, ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
         return Ok(ToResponse(item));
     }
 
@@ -80,6 +85,7 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.FindAsync([me], ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
 
         var nombre = input.Nombre.Trim();
         var correo = input.Correo.Trim().ToLowerInvariant();
@@ -111,6 +117,7 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.FindAsync([me], ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
 
         if (string.IsNullOrWhiteSpace(input.ContrasenaActual) ||
             Hasher.VerifyHashedPassword(item, item.Contrasena, input.ContrasenaActual) == PasswordVerificationResult.Failed)
@@ -127,6 +134,19 @@ public sealed class UsuarioController(
         item.Contrasena = Hasher.HashPassword(item, input.NuevaContrasena);
         await db.SaveChangesAsync(ct);
 
+        // Revocar todas las demás sesiones activas del usuario al cambiar su contraseña
+        if (sessionService is not null)
+        {
+            var currentSessionId = DeviceSessionService.GetSessionId(User);
+            await sessionService.RevokeAllUserSessionsAsync(
+                me,
+                exceptSessionId: currentSessionId,
+                reason: "Cambio de contraseña realizado por el usuario; otras sesiones invalidadas.",
+                eventType: "PASSWORD_CHANGED_SESSIONS_REVOKED",
+                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                ct: ct);
+        }
+
         return Ok(new { mensaje = "Contraseña actualizada correctamente." });
     }
 
@@ -136,6 +156,7 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.FindAsync([me], ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
 
         var (isValid, error, normalized) = UserConfigDto.ValidateAndNormalize(input);
         if (!isValid)
@@ -161,6 +182,7 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.FindAsync([me], ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
 
         var (ok, relativePath, error) = await Storage.SaveUserProfilePhotoAsync(me, archivo, ct);
         if (!ok || string.IsNullOrWhiteSpace(relativePath))
@@ -186,6 +208,7 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
         var item = await db.Usuarios.FindAsync([me], ct);
         if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
+        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
 
         var previousPath = item.FotoPerfilRuta;
         item.FotoPerfilRuta = null;
@@ -292,11 +315,13 @@ public sealed class UsuarioController(
                 return BadRequest("La contraseña actual no es correcta.");
         }
 
+        var wasActive = IsActiveUser(item);
+        var passwordChanged = !string.IsNullOrWhiteSpace(input.Contrasena);
         item.Nombre = input.Nombre.Trim();
         item.Correo = input.Correo.Trim().ToLowerInvariant();
         item.Estado = input.Estado.Trim();
-        if (!string.IsNullOrWhiteSpace(input.Contrasena))
-            item.Contrasena = Hasher.HashPassword(item, input.Contrasena);
+        if (passwordChanged)
+            item.Contrasena = Hasher.HashPassword(item, input.Contrasena!);
 
         try
         {
@@ -305,6 +330,34 @@ public sealed class UsuarioController(
         catch (DbUpdateException)
         {
             return Conflict("Ya existe un usuario con ese correo.");
+        }
+
+        if (sessionService is not null)
+        {
+            var ip = HttpContext?.Connection.RemoteIpAddress?.ToString();
+            if (wasActive && !IsActiveUser(item))
+            {
+                await sessionService.RevokeAllUserSessionsAsync(
+                    item.IdUsuario,
+                    exceptSessionId: null,
+                    reason: "Cuenta de usuario desactivada; todas las sesiones fueron revocadas.",
+                    eventType: "USER_DEACTIVATED_SESSIONS_REVOKED",
+                    ipOrigen: ip,
+                    ct: ct);
+            }
+            else if (passwordChanged)
+            {
+                var currentSessionId = isSelf ? DeviceSessionService.GetSessionId(User) : null;
+                await sessionService.RevokeAllUserSessionsAsync(
+                    item.IdUsuario,
+                    exceptSessionId: currentSessionId,
+                    reason: isSelf
+                        ? "Contraseña actualizada; demás sesiones revocadas."
+                        : "Contraseña restablecida por un administrador; todas las sesiones fueron revocadas.",
+                    eventType: "PASSWORD_CHANGED_SESSIONS_REVOKED",
+                    ipOrigen: ip,
+                    ct: ct);
+            }
         }
 
         return NoContent();
