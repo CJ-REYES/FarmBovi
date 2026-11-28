@@ -1,4 +1,4 @@
-# FarmBovi
+# GanaBivi
 
 Plataforma ganadera **offline-first** concebida como una **Progressive Web App (PWA) instalable**. La documentación base describe React 19, TypeScript, Vite 8, Tailwind CSS 4, Dexie 4/IndexedDB, ASP.NET Core .NET 10, Entity Framework Core 10 y MySQL.
 
@@ -37,7 +37,7 @@ flowchart LR
 ## Estructura conceptual
 
 ```text
-FarmBovi/
+GanaBivi/
 ├── FrontEnd/
 │   ├── public/manifest.webmanifest
 │   ├── src/pwa/

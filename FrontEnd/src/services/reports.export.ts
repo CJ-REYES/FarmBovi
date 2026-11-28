@@ -89,7 +89,7 @@ export function buildReportCsv(
     ];
 
     return {
-      filename: `FarmBovi_Resumen_Reportes_${dateStamp}.csv`,
+      filename: `GanaBivi_Resumen_Reportes_${dateStamp}.csv`,
       content: `\uFEFF${lines.join('\n')}`,
       rowCount: lines.length - 1
     };
@@ -123,7 +123,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Animales_${dateStamp}.csv`,
+      filename: `GanaBivi_Animales_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -151,7 +151,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Pesajes_${dateStamp}.csv`,
+      filename: `GanaBivi_Pesajes_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -181,7 +181,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Eventos_Sanitarios_${dateStamp}.csv`,
+      filename: `GanaBivi_Eventos_Sanitarios_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -215,7 +215,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Tratamientos_Pendientes_${dateStamp}.csv`,
+      filename: `GanaBivi_Tratamientos_Pendientes_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -255,7 +255,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Alimentacion_${dateStamp}.csv`,
+      filename: `GanaBivi_Alimentacion_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -281,7 +281,7 @@ export function buildReportCsv(
       ])
     );
     return {
-      filename: `FarmBovi_Reproduccion_${dateStamp}.csv`,
+      filename: `GanaBivi_Reproduccion_${dateStamp}.csv`,
       content: `\uFEFF${[header, ...rows].join('\n')}`,
       rowCount: rows.length
     };
@@ -313,7 +313,7 @@ export function buildReportCsv(
     ])
   );
   return {
-    filename: `FarmBovi_Movimientos_${dateStamp}.csv`,
+    filename: `GanaBivi_Movimientos_${dateStamp}.csv`,
     content: `\uFEFF${[header, ...rows].join('\n')}`,
     rowCount: rows.length
   };
@@ -354,7 +354,7 @@ export function buildReportJson(
   };
 
   return {
-    filename: `FarmBovi_Reportes_${dateStamp}.json`,
+    filename: `GanaBivi_Reportes_${dateStamp}.json`,
     content: JSON.stringify(payload, null, 2)
   };
 }

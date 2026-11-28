@@ -5,28 +5,32 @@
   --font-sans: "Source Sans 3", system-ui, sans-serif;
   --font-condensed: "Barlow Condensed", system-ui, sans-serif;
 
-  /* Colores Institucionales FarmBovi */
-  --color-brand-primary: #245C45;
-  --color-brand-forest: #193F30;
-  --color-brand-dark: #04442F;
-  --color-brand-slate: #203442;
+  /* Paleta Oficial GanaBivi (Agritech: Verde + Azul Petróleo + Dorado) */
+  --color-brand-primary: #1F6B4E;
+  --color-brand-forest: #143A2E;
+  --color-brand-dark: #0E4D36;
+  --color-brand-slate: #163B4D;
+  --color-brand-petroleum: #163B4D;
+  --color-brand-petroleum-deep: #0F2A38;
   --color-brand-yellow: #E8B24D;
+  --color-brand-gold: #E8B24D;
 
   /* Superficies y Fondos */
-  --color-surface-app: #F6FAFF;
-  --color-surface-secondary: #EBF5FF;
+  --color-surface-app: #F4F8FA;
+  --color-surface-secondary: #E8F1F5;
   --color-surface-white: #FFFFFF;
+  --color-surface-dark: #0F1F29;
 
   /* Bordes */
-  --color-border-light: #E2E8F0;
-  --color-border-dark: #C0C9C2;
+  --color-border-light: #DCE5EB;
+  --color-border-dark: #B8C7CE;
 
   /* Semántica de Estados */
   --color-status-success: #16A34A;
   --color-status-warning: #D97706;
   --color-status-error: #DC2626;
   --color-status-danger: #DC2626;
-  --color-status-info: #2563EB;
+  --color-status-info: #0284C7;
 }
 
 @layer base {
@@ -56,7 +60,7 @@ textarea:focus {
 }
 
 :focus-visible {
-  outline: 2px solid #245C45;
+  outline: 2px solid #1F6B4E;
   outline-offset: 2px;
 }
 

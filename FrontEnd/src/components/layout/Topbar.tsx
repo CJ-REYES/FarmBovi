@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import {
   Search,
   Plus,
@@ -34,19 +35,28 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
     totalPendingWork,
     triggerManualSync
   } = useSyncStatus();
-  const { session, isAuthenticated } = useAuth();
+  const { session, isAuthenticated, activeRanch, activeRanchId, setActiveRanchId } = useAuth();
   const { hasUnread: hasUnreadAlerts, unreadCount: unreadAlertsCount } = useUnreadAlerts();
   const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
   const resolvedAvatarUrl = resolveMediaUrl(session?.fotoPerfilUrl);
   const showAvatarImage = Boolean(resolvedAvatarUrl && failedPhotoUrl !== resolvedAvatarUrl);
 
-  const preferredRanch = session?.configuracion?.ranchoPredeterminadoId
-    ? ranches.find((r) => r.id === session.configuracion?.ranchoPredeterminadoId)
-    : undefined;
+  const authorizedRanches = session?.ranchos ?? [];
+  const resolvedActiveRanch =
+    activeRanch ??
+    (session?.configuracion?.ranchoPredeterminadoId
+      ? authorizedRanches.find((r) => r.idRancho === session.configuracion?.ranchoPredeterminadoId)
+      : undefined) ??
+    authorizedRanches[0];
+  const localFallbackRanch =
+    (activeRanchId ? ranches.find((r) => r.id === activeRanchId) : undefined) ??
+    (session?.configuracion?.ranchoPredeterminadoId
+      ? ranches.find((r) => r.id === session.configuracion?.ranchoPredeterminadoId)
+      : undefined) ??
+    ranches[0];
   const activeRanchName =
-    preferredRanch?.nombre ||
-    ranches[0]?.nombre ||
-    session?.ranchos[0]?.nombre ||
+    resolvedActiveRanch?.nombre ||
+    localFallbackRanch?.nombre ||
     'Sin rancho asignado';
   const hasAttentionSync =
     counts.failedOperationsCount > 0 ||
@@ -70,7 +80,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
   return (
     <header className="h-[64px] min-h-[64px] bg-surface-white border-b border-border-light px-4 md:px-6 flex items-center justify-between sticky top-0 z-20 gap-2">
       <div className="flex items-center gap-3 min-w-0">
-        {/* Hamburger para móvil */}
+        {/* Hamburger y símbolo compacto de marca para móvil */}
         <button
           type="button"
           onClick={onMenuClick}
@@ -79,23 +89,57 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
         >
           <Menu size={22} />
         </button>
+        <Link to="/dashboard" className="lg:hidden shrink-0" aria-label="GanaBivi">
+          <GanaBiviLogo variant="compact" tone="color" size={30} />
+        </Link>
 
         {/* Contexto de Rancho */}
-        <Link
-          to="/ranches"
-          title="Administrar o registrar ranchos"
-          className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-surface-secondary hover:bg-brand-primary/10 rounded-md border border-border-light/50 transition-colors"
-        >
-          <MapPin size={16} className="text-brand-primary shrink-0" />
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold text-brand-slate/60 uppercase leading-none">
-              Rancho Activo
-            </p>
-            <p className="text-[14px] font-semibold text-brand-slate leading-none mt-1 truncate max-w-[160px]">
-              {activeRanchName}
-            </p>
+        {authorizedRanches.length > 1 ? (
+          <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-surface-secondary rounded-md border border-border-light/50">
+            <MapPin size={16} className="text-brand-primary shrink-0" />
+            <div className="min-w-0">
+              <label
+                htmlFor="topbar-active-ranch-select"
+                className="block text-[10px] font-bold text-brand-slate/60 uppercase leading-none"
+              >
+                Rancho Activo
+              </label>
+              <select
+                id="topbar-active-ranch-select"
+                aria-label="Seleccionar rancho activo"
+                value={resolvedActiveRanch?.idRancho ?? ''}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setActiveRanchId(e.target.value);
+                  }
+                }}
+                className="bg-transparent text-[13px] font-semibold text-brand-slate leading-tight mt-0.5 max-w-[170px] truncate outline-none cursor-pointer"
+              >
+                {authorizedRanches.map((r) => (
+                  <option key={r.idRancho} value={r.idRancho}>
+                    {r.nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </Link>
+        ) : (
+          <Link
+            to="/ranches"
+            title="Administrar o registrar ranchos"
+            className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-surface-secondary hover:bg-brand-primary/10 rounded-md border border-border-light/50 transition-colors"
+          >
+            <MapPin size={16} className="text-brand-primary shrink-0" />
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold text-brand-slate/60 uppercase leading-none">
+                Rancho Activo
+              </p>
+              <p className="text-[14px] font-semibold text-brand-slate leading-none mt-1 truncate max-w-[160px]">
+                {activeRanchName}
+              </p>
+            </div>
+          </Link>
+        )}
       </div>
 
       {/* Búsqueda Universal */}

@@ -22,9 +22,11 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { resolveMediaUrl } from '../../lib/api';
 import { AuthService, getUserInitials } from '../../services/auth.service';
+import OfflineUnlockSetupCard from '../auth/OfflineUnlockSetupCard';
 import {
   DEFAULT_USER_CONFIG,
   type DateFormatPref,
@@ -253,13 +255,16 @@ export default function ProfilePage() {
 
       {!isAuthenticated || !session ? (
         <div className="bg-surface-white border border-border-light rounded-xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <p className="font-bold text-[15px] text-brand-forest">
-              Conecta tu cuenta con el servidor FarmBovi
-            </p>
-            <p className="text-[13px] text-brand-slate/70">
-              Inicia sesión con tus credenciales para administrar tu perfil, contraseña y foto.
-            </p>
+          <div className="flex items-center gap-3">
+            <GanaBiviLogo variant="compact" tone="color" size={36} />
+            <div className="space-y-1">
+              <p className="font-bold text-[15px] text-brand-forest">
+                Conecta tu cuenta con el servidor GanaBivi
+              </p>
+              <p className="text-[13px] text-brand-slate/70">
+                Inicia sesión con tus credenciales para administrar tu perfil, contraseña y foto.
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Link
@@ -666,6 +671,9 @@ export default function ProfilePage() {
               </button>
             </form>
           </section>
+
+          {/* Acceso local offline PWA (Passkey WebAuthn + PIN cifrado AES-256-GCM) */}
+          <OfflineUnlockSetupCard />
 
           {/* Ranchos asignados */}
           <section className="bg-surface-white border border-border-light rounded-xl p-5 shadow-sm space-y-3">

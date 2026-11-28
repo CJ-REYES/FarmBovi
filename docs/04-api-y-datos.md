@@ -1,6 +1,6 @@
 # API y base de datos
 
-La API ASP.NET Core .NET 10 usa Entity Framework Core 10 con el proveedor oficial `MySql.EntityFrameworkCore` 10.0.12. La cadena de conexión se lee de `ConnectionStrings:FarmBovi` y puede sobrescribirse mediante `ConnectionStrings__FarmBovi`.
+La API ASP.NET Core .NET 10 usa Entity Framework Core 10 con el proveedor oficial `MySql.EntityFrameworkCore` 10.0.12. La cadena de conexión se lee de `ConnectionStrings:GanaBivi` y puede sobrescribirse mediante `ConnectionStrings__GanaBivi`.
 
 ## Preparar MySQL
 
@@ -13,7 +13,7 @@ CREATE DATABASE farmbovi CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 Configura la conexión con variable de entorno para no guardar credenciales reales en Git:
 
 ```powershell
-$env:ConnectionStrings__FarmBovi = 'Server=localhost;Port=3306;Database=farmbovi;User ID=farmbovi;Password=CAMBIA_ESTA_CLAVE;'
+$env:ConnectionStrings__GanaBivi = 'Server=localhost;Port=3306;Database=farmbovi;User ID=farmbovi;Password=CAMBIA_ESTA_CLAVE;'
 dotnet run --project BackEnd
 ```
 

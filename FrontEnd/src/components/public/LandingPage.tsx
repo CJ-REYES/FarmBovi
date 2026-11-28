@@ -9,6 +9,7 @@ import {
   CloudUpload,
   Database,
   Dna,
+  Download,
   HeartPulse,
   Layers,
   MapPin,
@@ -22,6 +23,7 @@ import {
   WifiOff
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 
 const MODULES = [
   {
@@ -155,18 +157,8 @@ export default function LandingPage() {
       {/* Navbar público con efecto vidrio */}
       <header className="sticky top-0 z-30 bg-surface-white/90 backdrop-blur-md border-b border-border-light">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5">
-            <span className="w-9 h-9 rounded-lg bg-brand-primary text-white font-condensed font-bold text-lg flex items-center justify-center shadow-sm">
-              FB
-            </span>
-            <div>
-              <span className="font-condensed text-2xl font-bold text-brand-primary tracking-wide leading-none block">
-                FARM<span className="text-brand-slate">BOVI</span>
-              </span>
-              <span className="text-[10px] font-semibold text-brand-slate/55 uppercase tracking-widest block -mt-0.5">
-                Control Ganadero PWA
-              </span>
-            </div>
+          <Link to="/" className="hover:opacity-90 transition-opacity">
+            <GanaBiviLogo variant="horizontal" tone="color" size={38} subtitle="Control Ganadero" />
           </Link>
 
           <nav className="hidden md:flex items-center gap-6 text-[13px] font-semibold text-brand-slate/75">
@@ -182,9 +174,19 @@ export default function LandingPage() {
             <a href="#roadmap" className="hover:text-brand-primary transition-colors">
               Evolución
             </a>
+            <Link to="/install" className="hover:text-brand-primary transition-colors">
+              Instalar App
+            </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <Link
+              to="/install"
+              className="md:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-primary/30 text-[12px] font-semibold text-brand-primary hover:bg-brand-primary/10 transition-colors"
+            >
+              <Download size={14} />
+              <span>Instalar</span>
+            </Link>
             {isAuthenticated ? (
               <Link
                 to={authenticatedEntryPath}
@@ -238,7 +240,7 @@ export default function LandingPage() {
             </h1>
 
             <p className="fb-anim-fade-up fb-anim-delay-2 text-[15px] sm:text-[17px] text-white/85 max-w-2xl leading-relaxed">
-              FarmBovi sustituye libretas y hojas dispersas por un{' '}
+              GanaBivi sustituye libretas y hojas dispersas por un{' '}
               <strong className="text-white">expediente individual cronológico</strong> para cada
               bovino: trazabilidad, alimentación, pesajes reales de báscula, salud, tratamientos,
               reproducción, genealogía documentada y captura fotográfica{' '}
@@ -273,6 +275,13 @@ export default function LandingPage() {
                   </Link>
                 </>
               )}
+              <Link
+                to="/install"
+                className="inline-flex items-center gap-2 bg-white/10 hover:bg-white/20 border border-brand-yellow/45 text-white px-5 py-3 rounded-xl font-semibold text-[14px] transition-all"
+              >
+                <Download size={16} className="text-brand-yellow" />
+                <span>Instalar GanaBivi</span>
+              </Link>
             </div>
 
             <div className="fb-anim-fade-up fb-anim-delay-4 grid grid-cols-3 gap-4 pt-4 border-t border-white/15 max-w-lg text-[12px]">
@@ -378,7 +387,7 @@ export default function LandingPage() {
           </h2>
           <p className="text-[15px] text-brand-slate/75 leading-relaxed">
             Cuando la información del hato vive en cuadernos o comunicaciones verbales, se pierde
-            la relación entre alimentación, pesajes, salud y movimientos. FarmBovi consolida todo el
+            la relación entre alimentación, pesajes, salud y movimientos. GanaBivi consolida todo el
             ciclo de vida del animal en una PWA responsiva que sigue operando sin red y sincroniza
             de forma controlada al reconectar.
           </p>
@@ -441,7 +450,7 @@ export default function LandingPage() {
                 Cobertura Funcional (RF-01 a RF-16)
               </span>
               <h2 className="text-3xl sm:text-4xl font-condensed font-bold text-brand-forest mt-1">
-                Módulos integrados del MVP FarmBovi
+                Módulos integrados del MVP GanaBivi
               </h2>
             </div>
             <p className="text-[13px] text-brand-slate/65 max-w-md">
@@ -644,13 +653,20 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="space-y-1 text-center md:text-left">
             <p className="font-condensed text-2xl font-bold text-brand-forest">
-              FARMBOVI · Sistema de Control y Seguimiento Ganadero
+              GANABIVI · Sistema de Control y Seguimiento Ganadero
             </p>
             <p className="text-[13px] text-brand-slate/65">
               PWA Offline-First · React + TypeScript + ASP.NET Core + MySQL/MariaDB
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/install"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-brand-primary/35 text-[13px] font-semibold text-brand-primary hover:bg-brand-primary/10 transition-colors"
+            >
+              <Download size={15} />
+              Instalar GanaBivi
+            </Link>
             <Link
               to="/login"
               className="px-4 py-2.5 rounded-lg border border-border-light text-[13px] font-semibold text-brand-slate hover:border-brand-primary transition-colors"
