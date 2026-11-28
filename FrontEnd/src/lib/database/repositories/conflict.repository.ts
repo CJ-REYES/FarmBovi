@@ -1,3 +1,4 @@
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import type {
   ConflictResolutionState,
@@ -33,7 +34,7 @@ export const ConflictRepository = {
       .first();
 
     const record: LocalSyncConflict = {
-      idConflicto: existing?.idConflicto ?? input.idConflicto ?? crypto.randomUUID(),
+      idConflicto: existing?.idConflicto ?? input.idConflicto ?? generateUuid(),
       idOperacion: input.idOperacion,
       entidad: input.entidad,
       idEntidad: input.idEntidad,

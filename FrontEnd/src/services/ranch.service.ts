@@ -1,4 +1,5 @@
-import { ApiError, ranchesApi } from '../lib/api';
+import { ApiError, hasActiveAuthSession, ranchesApi } from '../lib/api';
+import { generateUuid } from '../lib/uuid';
 import { db } from '../lib/database/db';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import type { LocalRanch } from '../lib/database/schema';
@@ -26,7 +27,7 @@ export function validateRanchInput(input: RanchInput): string | null {
 
 export const RanchService = {
   async list(preferRemote = true): Promise<LocalRanch[]> {
-    if (preferRemote && (typeof navigator === 'undefined' || navigator.onLine)) {
+    if (preferRemote && hasActiveAuthSession() && (typeof navigator === 'undefined' || navigator.onLine)) {
       try {
         const remoteList = await ranchesApi.list(false);
         const now = new Date().toISOString();
@@ -61,7 +62,7 @@ export const RanchService = {
    * tras crear cuenta o iniciar sesión sin rancho. Delega todas las validaciones al Backend.
    */
   async registerOnBackend(input: RanchInput): Promise<RanchMutationResult> {
-    const idRancho = crypto.randomUUID();
+    const idRancho = generateUuid();
     const now = new Date().toISOString();
 
     const created = await ranchesApi.create({
@@ -109,7 +110,7 @@ export const RanchService = {
       throw new Error(validationErr);
     }
 
-    const idRancho = crypto.randomUUID();
+    const idRancho = generateUuid();
     const nombre = input.nombre.trim();
     const ubicacionGeneral = input.ubicacionGeneral.trim();
     const estado = input.estado.trim() || 'Activo';
@@ -117,7 +118,7 @@ export const RanchService = {
 
     const isOnline = typeof navigator === 'undefined' || navigator.onLine;
 
-    if (isOnline && AuthService.getSnapshot()?.token) {
+    if (isOnline && hasActiveAuthSession()) {
       try {
         const created = await ranchesApi.create({
           idRancho,
@@ -218,7 +219,7 @@ export const RanchService = {
     const now = new Date().toISOString();
     const isOnline = typeof navigator === 'undefined' || navigator.onLine;
 
-    if (isOnline && AuthService.getSnapshot()?.token && existing.remoteId) {
+    if (isOnline && hasActiveAuthSession() && existing.remoteId) {
       try {
         await ranchesApi.update(idRancho, {
           idRancho,

@@ -1,4 +1,5 @@
 import type { Table, UpdateSpec } from 'dexie';
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { OutboxRepository } from './outbox.repository';
@@ -25,11 +26,15 @@ function canonicalSerialize(value: unknown): string {
 
 export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   protected readonly entityName: SyncEntityName;
-  protected readonly table: Table<T, string>;
+  private readonly tableName: string;
 
   constructor(entityName: SyncEntityName, table: Table<T, string>) {
     this.entityName = entityName;
-    this.table = table;
+    this.tableName = table.name;
+  }
+
+  protected get table(): Table<T, string> {
+    return db.table<T, string>(this.tableName);
   }
 
   protected async resolveNextEntityTimestamp(idEntidad: string): Promise<string> {
@@ -54,8 +59,10 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     payload: unknown
   ): Promise<boolean> {
     const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
-    const activeOps = existingOps.filter(
-      (op) => op.estado === 'pendiente' || op.estado === 'en_proceso'
+    const activeOps = existingOps.filter((op) =>
+      tipoOperacion === 'CREATE'
+        ? op.estado === 'pendiente' || op.estado === 'en_proceso' || op.estado === 'fallido'
+        : op.estado === 'pendiente' || op.estado === 'en_proceso'
     );
     if (activeOps.length === 0) return false;
 
@@ -73,6 +80,11 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     operation: OutboxOperationType,
     payload?: unknown
   ): Promise<T> {
+    // Garantizar que los UUID de entidad y de operación se generen ANTES de abrir
+    // o mutar IndexedDB: si falla Web Crypto, la base local permanece intacta.
+    const preparedRecordId = operation === 'CREATE' ? data.id || generateUuid() : data.id;
+    const preparedOperationId = generateUuid();
+
     const lockTarget = String(data.id ?? canonicalSerialize(payload ?? data));
     const lockKey = `${this.entityName}:${operation}:${lockTarget}`;
 
@@ -84,10 +96,12 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
 
     try {
       return await db.transaction('rw', [this.table, db.outbox, db.syncConflicts], async () => {
-        let recordId = data.id;
+        const recordId = preparedRecordId;
 
         if (operation === 'CREATE') {
-          recordId = data.id || crypto.randomUUID();
+          if (!recordId) {
+            throw new Error(`Identificador local requerido para CREATE en ${this.entityName}.`);
+          }
           const now = await this.resolveNextEntityTimestamp(recordId);
           const effectivePayload = payload ?? data;
 
@@ -118,6 +132,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
 
           const outboxEntry: LocalOutboxQueue = {
             ...OutboxRepository.createOperationRecord({
+              idOperacion: preparedOperationId,
               entidad: this.entityName,
               idEntidad: recordId,
               tipoOperacion: 'CREATE',
@@ -227,6 +242,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
 
         const outboxEntry: LocalOutboxQueue = {
           ...OutboxRepository.createOperationRecord({
+            idOperacion: preparedOperationId,
             entidad: this.entityName,
             idEntidad: recordId,
             tipoOperacion: operation,
@@ -342,7 +358,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           continue;
         }
 
-        const stableId = existing?.id || item.id || crypto.randomUUID();
+        const stableId = existing?.id || item.id || generateUuid();
         const normalized: T = {
           ...item,
           id: stableId,
@@ -377,7 +393,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           continue;
         }
 
-        const stableId = existing?.id || item.id || crypto.randomUUID();
+        const stableId = existing?.id || item.id || generateUuid();
         const localNumericId =
           existing?.localNumericId ?? item.localNumericId ?? computeStableNegativeId(stableId);
 

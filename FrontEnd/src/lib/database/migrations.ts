@@ -1,4 +1,5 @@
 import type Dexie from 'dexie';
+import { generateUuid } from '../uuid';
 import type {
   LocalCattle,
   LocalMedia,
@@ -128,7 +129,7 @@ export function configureMigrations(db: Dexie): void {
       await outboxTable.toCollection().modify((raw) => {
         const legacyId = typeof raw.id === 'string' && raw.id.length > 0
           ? raw.id
-          : crypto.randomUUID();
+          : generateUuid();
         const permanentUuid = typeof raw.idOperacion === 'string' && raw.idOperacion.length > 0
           ? raw.idOperacion
           : legacyId;
@@ -161,7 +162,7 @@ export function configureMigrations(db: Dexie): void {
         const updates: Partial<LocalMedia> = {
           entidadRelacionada: (raw.entidadRelacionada as LocalMedia['entidadRelacionada']) || 'cattle',
           idEntidadRelacionada: (raw.idEntidadRelacionada as string | undefined) || (raw.cattleId as string | undefined),
-          nombreArchivo: String(raw.nombreArchivo || `captura-${String(raw.id || crypto.randomUUID())}.jpg`),
+          nombreArchivo: String(raw.nombreArchivo || `captura-${String(raw.id || generateUuid())}.jpg`),
           mimeType: String(raw.mimeType || blob?.type || 'application/octet-stream'),
           tamanoBytes: typeof raw.tamanoBytes === 'number' ? raw.tamanoBytes : (blob?.size ?? 0),
           estadoArchivo: (raw.estadoArchivo as LocalMedia['estadoArchivo']) || (raw.syncStatus === 'synced' ? 'subido' : 'pendiente_subida'),

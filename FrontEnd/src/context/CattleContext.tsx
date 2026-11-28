@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
+import { hasActiveAuthSession } from '../lib/api';
 import { CattleService, type CattleMutationResult } from '../services/cattle.service';
+import { AuthService } from '../services/auth.service';
 import { MigrationService } from '../lib/database/migration-service';
 import { SyncScheduler } from '../services/sync/sync-scheduler';
 import { CattleContext } from './cattle-context';
@@ -27,7 +29,10 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       setError(null);
       try {
         await MigrationService.migrateLegacyCacheIfNeeded();
-        const result = await CattleService.getAll(lastOptionsRef.current);
+        const result = await CattleService.getAll({
+          ...lastOptionsRef.current,
+          preferRemote: hasActiveAuthSession()
+        });
         setCattle(result.data);
         setRanches(result.ranches);
         setLots(result.lots);
@@ -53,7 +58,10 @@ export function CattleProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         await MigrationService.migrateLegacyCacheIfNeeded();
-        const result = await CattleService.getAll(lastOptionsRef.current);
+        const result = await CattleService.getAll({
+          ...lastOptionsRef.current,
+          preferRemote: hasActiveAuthSession()
+        });
         if (!active) return;
         setCattle(result.data);
         setRanches(result.ranches);
@@ -77,13 +85,56 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       }
     })();
 
-    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['cattle', 'lots', 'ranches'], () => {
+    const unsubscribeSync = SyncScheduler.subscribeToDataUpdates(['cattle', 'lots', 'ranches'], () => {
       void loadCattle();
+    });
+
+    let lastUserId = AuthService.getSnapshot()?.idUsuario ?? null;
+    let lastActiveRanchId = AuthService.getActiveRanchId();
+    let lastAuthMode = AuthService.getSnapshot()?.authMode ?? null;
+    let lastRanchCount = AuthService.getSnapshot()?.ranchos.length ?? 0;
+
+    const unsubscribeAuth = AuthService.subscribe(() => {
+      const nextSession = AuthService.getSnapshot();
+      const nextUserId = nextSession?.idUsuario ?? null;
+      const nextActiveRanchId = AuthService.getActiveRanchId();
+      const nextAuthMode = nextSession?.authMode ?? null;
+      const nextRanchCount = nextSession?.ranchos.length ?? 0;
+
+      if (lastUserId !== null && nextUserId === null) {
+        // Cierre de sesión: limpiar inmediatamente datos ganaderos en memoria
+        lastUserId = null;
+        lastActiveRanchId = null;
+        lastAuthMode = null;
+        lastRanchCount = 0;
+        setCattle([]);
+        setRanches([]);
+        setLots([]);
+        setError(null);
+        setApiWarning(null);
+        return;
+      }
+
+      const authChanged =
+        nextUserId !== lastUserId ||
+        nextActiveRanchId !== lastActiveRanchId ||
+        nextAuthMode !== lastAuthMode ||
+        nextRanchCount !== lastRanchCount;
+
+      lastUserId = nextUserId;
+      lastActiveRanchId = nextActiveRanchId;
+      lastAuthMode = nextAuthMode;
+      lastRanchCount = nextRanchCount;
+
+      if (authChanged && nextUserId !== null) {
+        void loadCattle();
+      }
     });
 
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribeSync();
+      unsubscribeAuth();
     };
   }, [loadCattle]);
 

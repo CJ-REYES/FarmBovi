@@ -1,3 +1,5 @@
+import { generateUuid } from '../lib/uuid';
+
 export type SystemAlertSeverity = 'warning' | 'info' | 'success' | 'danger';
 export type SystemAlertCategory = 'offline' | 'sync' | 'update' | 'system';
 
@@ -113,10 +115,7 @@ export const SystemNotificationsService = {
     }
 
     const item: SystemAlertItem = {
-      id:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `sys-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      id: generateUuid(),
       codigo: input.codigo,
       titulo: input.titulo,
       descripcion: input.descripcion,
@@ -200,7 +199,7 @@ export const SystemNotificationsService = {
       live.push({
         id: 'live-pwa-update',
         codigo: 'pwa-update',
-        titulo: 'Nueva versión de FarmBovi disponible',
+        titulo: 'Nueva versión de GanaBivi disponible',
         descripcion: `Hay una actualización lista para aplicarse sin perder tus datos locales${ctx.swVersion ? ` (${ctx.swVersion})` : ''}.`,
         categoria: 'update',
         severidad: 'info',

@@ -1,4 +1,5 @@
 import { hasActiveAuthSession } from '../lib/api';
+import { generateUuid } from '../lib/uuid';
 import { db } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -301,7 +302,7 @@ export const WeighingService = {
 
     const normalized = normalizeWeighingInput(rawInput);
     const animal = animals.find((a) => a.id === normalized.idAnimal)!;
-    const idPesaje = crypto.randomUUID();
+    const idPesaje = generateUuid();
     const fechaIso = normalizeDateTimeForBackend(normalized.fecha);
     const payload = this.toBackendPayload(idPesaje, rawInput);
 

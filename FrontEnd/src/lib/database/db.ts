@@ -20,6 +20,16 @@ import type {
 } from './schema';
 import { configureMigrations } from './migrations';
 
+export const DEFAULT_LOCAL_DB_NAME = 'FarmBoviLocalDB';
+export const CURRENT_LOCAL_SCHEMA_VERSION = 6;
+
+export class LocalDatabaseLockedError extends Error {
+  constructor(message = 'La base de datos local está bloqueada. Desbloquea o inicia sesión para continuar.') {
+    super(message);
+    this.name = 'LocalDatabaseLockedError';
+  }
+}
+
 export class FarmBoviLocalDB extends Dexie {
   ranches!: Table<LocalRanch, string>;
   cattle!: Table<LocalCattle, string>;
@@ -39,13 +49,142 @@ export class FarmBoviLocalDB extends Dexie {
   syncCheckpoints!: Table<LocalSyncCheckpoint, string>;
   syncMetadata!: Table<LocalSyncMetadata, string>;
 
-  constructor() {
-    super('FarmBoviLocalDB');
+  constructor(dbName: string = DEFAULT_LOCAL_DB_NAME) {
+    super(dbName);
     configureMigrations(this);
   }
 }
 
-export const db = new FarmBoviLocalDB();
+function sanitizeUserIdForDbName(userId: string): string {
+  const clean = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!clean) {
+    throw new Error('Identificador de usuario inválido para aislar la base de datos local.');
+  }
+  return clean;
+}
+
+let defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
+
+let activeDbInstance: FarmBoviLocalDB = defaultDbInstance;
+let activeUserId: string | null = null;
+let databaseLocked = false;
+
+function getActiveDbOrThrow(): FarmBoviLocalDB {
+  if (databaseLocked) {
+    throw new LocalDatabaseLockedError();
+  }
+  return activeDbInstance;
+}
+
+/**
+ * Administrador de aislamiento físico de IndexedDB por cuenta.
+ * Al habilitar acceso local offline en la PWA, cada cuenta opera sobre su propia
+ * base de datos `FarmBoviLocalDB_<userId>`, evitando cualquier fuga de datos
+ * entre cuentas y preservando intactas las operaciones pendientes en Outbox
+ * de cuentas anteriores al cambiar de usuario o bloquear la sesión.
+ */
+export const DatabaseManager = {
+  getDatabaseNameForUser(userId: string): string {
+    return `${DEFAULT_LOCAL_DB_NAME}_${sanitizeUserIdForDbName(userId)}`;
+  },
+
+  getActiveDatabaseName(): string {
+    return activeDbInstance.name;
+  },
+
+  getActiveUserId(): string | null {
+    return activeUserId;
+  },
+
+  isLocked(): boolean {
+    return databaseLocked;
+  },
+
+  /**
+   * Activa la base de datos aislada `FarmBoviLocalDB_<userId>` sin eliminar
+   * los datos ni el Outbox pendiente de ninguna otra cuenta previa.
+   */
+  activateForUser(userId: string): FarmBoviLocalDB {
+    const cleanId = sanitizeUserIdForDbName(userId);
+    const targetName = `${DEFAULT_LOCAL_DB_NAME}_${cleanId}`;
+
+    if (
+      !databaseLocked &&
+      activeUserId === cleanId &&
+      activeDbInstance.name === targetName &&
+      !activeDbInstance.hasFailed()
+    ) {
+      return activeDbInstance;
+    }
+
+    if (activeDbInstance) {
+      try {
+        activeDbInstance.close();
+      } catch {
+        // Ignorar si ya estaba cerrada
+      }
+    }
+
+    // Crear una instancia Dexie fresca apuntando al mismo almacén IndexedDB `targetName`
+    // (Dexie 4 marca una instancia cerrada como no auto-abrible si se reutiliza tras close()).
+    const instance = new FarmBoviLocalDB(targetName);
+    activeDbInstance = instance;
+    activeUserId = cleanId;
+    databaseLocked = false;
+    return instance;
+  },
+
+  /**
+   * Cierra el handle activo y bloquea cualquier acceso posterior a la base
+   * de datos local hasta que el usuario se desbloquee o inicie sesión.
+   * Nunca borra operaciones pendientes del Outbox.
+   */
+  lockActiveDatabase(): void {
+    try {
+      activeDbInstance.close();
+    } catch {
+      // Ignorar si ya estaba cerrada
+    }
+    databaseLocked = true;
+  },
+
+  /**
+   * Restaura la base de datos por defecto `FarmBoviLocalDB` (usada en Web/PWA y pruebas aisladas).
+   */
+  resetToDefaultDatabase(): FarmBoviLocalDB {
+    if (activeDbInstance !== defaultDbInstance) {
+      try {
+        activeDbInstance.close();
+      } catch {
+        // Ignorar
+      }
+    }
+    if (!defaultDbInstance.isOpen() && databaseLocked) {
+      defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
+    }
+    activeDbInstance = defaultDbInstance;
+    activeUserId = null;
+    databaseLocked = false;
+    return defaultDbInstance;
+  }
+};
+
+/**
+ * Proxy transparente sobre la instancia activa de `FarmBoviLocalDB`.
+ * Todos los repositorios existentes operan automáticamente sobre la base
+ * aislada del usuario activo y respetan el bloqueo de sesión local.
+ */
+export const db: FarmBoviLocalDB = new Proxy(defaultDbInstance, {
+  get(_target, prop) {
+    const current = getActiveDbOrThrow();
+    const value = Reflect.get(current, prop, current) as unknown;
+    return typeof value === 'function' ? value.bind(current) : value;
+  },
+  set(_target, prop, value) {
+    const current = getActiveDbOrThrow();
+    return Reflect.set(current, prop, value, current);
+  }
+});
 
 export const StorageManager = {
   async getStorageEstimate(): Promise<{ usage?: number; quota?: number; percentage?: number }> {

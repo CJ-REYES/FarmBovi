@@ -1,4 +1,5 @@
 import type { Table } from 'dexie';
+import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
 import { computeStableNegativeId } from '../../lib/database/migrations';
 import type {
@@ -156,7 +157,7 @@ export async function mapRemoteChangeToLocalEntity(
     change.clientUuid ||
     (typeof change.remoteId === 'string' && change.remoteId.trim().length > 0
       ? change.remoteId
-      : crypto.randomUUID());
+      : generateUuid());
   const localNumericId = existing?.localNumericId ?? computeStableNegativeId(stableId);
   const ranchId = readString(data, ['ranchId', 'ranchoId', 'idRancho'], existing?.ranchId);
   const createdAt =
@@ -197,7 +198,11 @@ export async function mapRemoteChangeToLocalEntity(
           existingCattle?.fechaIngreso ?? createdAt.slice(0, 10)
         ) ?? createdAt.slice(0, 10);
       const procedencia =
-        readString(data, ['procedencia'], existingCattle?.procedencia ?? 'Propio') ?? 'Propio';
+        readString(data, ['procedencia'], existingCattle?.procedencia ?? 'PROPIO') ?? 'PROPIO';
+      const procedenciaDetalle =
+        data.procedenciaDetalle && typeof data.procedenciaDetalle === 'object'
+          ? (data.procedenciaDetalle as LocalCattle['procedenciaDetalle'])
+          : existingCattle?.procedenciaDetalle ?? null;
       const estado =
         readString(data, ['estado'], existingCattle?.estado ?? 'Activo') ?? 'Activo';
       const fechaSalida =
@@ -229,6 +234,7 @@ export async function mapRemoteChangeToLocalEntity(
         fechaNacimiento,
         fechaIngreso,
         procedencia,
+        procedenciaDetalle,
         estado,
         fechaSalida,
         observaciones,

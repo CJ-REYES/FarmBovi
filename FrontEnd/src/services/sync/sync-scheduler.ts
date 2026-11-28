@@ -1,5 +1,5 @@
 import { hasActiveAuthSession } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
   OutboxRepository
@@ -272,12 +272,40 @@ async function readCountsFromIndexedDb(): Promise<{
   counts: SyncQueueCounts;
   latestServerTimestamp: string | null;
 }> {
-  const [allOutbox, activeMedia, pendingConflictsCount, checkpoints] = await Promise.all([
-    db.outbox.toArray(),
-    db.media.filter((m) => !m.deletedAt).toArray(),
-    db.syncConflicts.where('estadoResolucion').equals('pendiente').count(),
-    db.syncCheckpoints.toArray()
-  ]);
+  const emptyResult = {
+    counts: {
+      pendingOperationsCount: 0,
+      confirmedOperationsCount: 0,
+      failedOperationsCount: 0,
+      pendingFilesCount: 0,
+      failedFilesCount: 0,
+      pendingConflictsCount: 0
+    },
+    latestServerTimestamp: null
+  };
+
+  if (DatabaseManager.isLocked()) {
+    return emptyResult;
+  }
+
+  let allOutbox;
+  let activeMedia;
+  let pendingConflictsCount;
+  let checkpoints;
+  try {
+    [allOutbox, activeMedia, pendingConflictsCount, checkpoints] = await Promise.all([
+      db.outbox.toArray(),
+      db.media.filter((m) => !m.deletedAt).toArray(),
+      db.syncConflicts.where('estadoResolucion').equals('pendiente').count(),
+      db.syncCheckpoints.toArray()
+    ]);
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'LocalDatabaseLockedError' || name === 'DatabaseClosedError') {
+      return emptyResult;
+    }
+    throw err;
+  }
 
   let pendingOperationsCount = 0;
   let confirmedOperationsCount = 0;
@@ -581,7 +609,7 @@ export const SyncScheduler = {
       }
     };
 
-    // 5. Revisión inmediata al iniciar FarmBovi
+    // 5. Revisión inmediata al iniciar GanaBivi
     void this.handleAppStartup();
   },
 

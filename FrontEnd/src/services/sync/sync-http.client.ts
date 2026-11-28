@@ -5,6 +5,8 @@ import {
   apiRequest,
   buildApiUrl
 } from '../../lib/api';
+import { generateUuid } from '../../lib/uuid';
+import { OfflineUnlockService } from '../offline-unlock.service';
 import type { LocalOutboxQueue, OutboxOperationType, SyncEntityName } from '../../lib/database/schema';
 import type {
   BackendEndpointAvailability,
@@ -40,13 +42,17 @@ const DEVICE_ID_STORAGE_KEY = 'farmbovi_device_id';
 let fallbackDeviceId: string | null = null;
 
 export function getOrCreateDeviceId(): string {
+  const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
+  if (nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)) {
+    return nativeDeviceId;
+  }
   if (typeof window !== 'undefined') {
     try {
       const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
       if (existing && /^[A-Za-z0-9._:@-]{3,120}$/.test(existing)) {
         return existing;
       }
-      const generated = `pwa-web-${crypto.randomUUID()}`;
+      const generated = `pwa-web-${generateUuid()}`;
       window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
       return generated;
     } catch {
@@ -54,7 +60,7 @@ export function getOrCreateDeviceId(): string {
     }
   }
   if (!fallbackDeviceId) {
-    fallbackDeviceId = `pwa-web-${crypto.randomUUID()}`;
+    fallbackDeviceId = `pwa-web-${generateUuid()}`;
   }
   return fallbackDeviceId;
 }

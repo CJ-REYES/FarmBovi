@@ -435,7 +435,7 @@ export default function HealthEventFormModal({
           <p className="text-[11px] text-brand-slate/60 flex items-start gap-1.5 bg-surface-app/70 border border-border-light rounded-lg p-2.5">
             <Info size={14} className="shrink-0 mt-0.5 text-status-info" />
             <span>
-              Regla 11: FarmBovi conserva el historial clínico, responsable y profesional cuando exista. La aplicación no diagnostica ni prescribe.
+              Regla 11: GanaBivi conserva el historial clínico, responsable y profesional cuando exista. La aplicación no diagnostica ni prescribe.
             </span>
           </p>
 

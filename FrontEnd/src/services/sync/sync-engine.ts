@@ -57,7 +57,10 @@ function readStoredSessionRanchInfo(): StoredSessionRanchInfo {
             )
           )
         : [];
-      const rawPreferred = parsed.configuracion?.ranchoPredeterminadoId;
+      const rawPreferred =
+        (typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage.getItem(`farmbovi_active_ranch_${parsed.idUsuario}`)
+          : null) || parsed.configuracion?.ranchoPredeterminadoId;
       const preferredRanchId =
         typeof rawPreferred === 'string' &&
         isValidGuid(rawPreferred) &&

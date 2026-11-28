@@ -7,6 +7,8 @@
  *   (navegadores antiguos o JSDOM en pruebas), garantizando liberación segura ante cierre abrupto.
  */
 
+import { generateUuid } from '../../lib/uuid';
+
 const CROSS_TAB_LOCK_KEY = 'farmbovi_sync_cross_tab_lock_v1';
 const LOCK_NAME = 'farmbovi-offline-sync-cycle';
 const LEASE_TTL_MS = 60_000;
@@ -17,10 +19,7 @@ interface StoredLease {
   expiresAt: number;
 }
 
-const TAB_OWNER_ID =
-  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+const TAB_OWNER_ID = generateUuid();
 
 function readStoredLease(): StoredLease | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;

@@ -1,4 +1,5 @@
 import { hasActiveAuthSession, remindersApi } from '../lib/api';
+import { generateUuid } from '../lib/uuid';
 import { AlertRepository } from '../lib/database/repositories/alert.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
@@ -279,7 +280,7 @@ export const AlertService = {
     }
 
     const normalized = normalizeAlertInput(rawInput);
-    const idRecordatorio = crypto.randomUUID();
+    const idRecordatorio = generateUuid();
     const fechaIso = normalizeDateTimeForBackend(normalized.fechaProgramada);
     const fechaCompIso = normalized.fechaCompletado
       ? normalizeDateTimeForBackend(normalized.fechaCompletado)
