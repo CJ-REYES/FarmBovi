@@ -13,12 +13,9 @@ import {
 } from 'lucide-react';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { usePwaUpdate } from '../../hooks/usePwaUpdate';
+import { useInstallPrompt } from '../../hooks/useInstallPrompt';
 import { SystemNotificationsService } from '../../services/system-notifications.service';
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 
 const OFFLINE_TOAST_DURATION_MS = 5500;
 const RECONNECTED_TOAST_DURATION_MS = 5500;
@@ -26,14 +23,8 @@ const RECONNECTED_TOAST_DURATION_MS = 5500;
 export default function PwaStatus() {
   const { isOnline, state, counts } = useSyncStatus();
   const { updateAvailable, swVersion, applyUpdate } = usePwaUpdate();
+  const { canInstall, isInstalled, promptInstall } = useInstallPrompt();
 
-  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState<boolean>(
-    () =>
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(display-mode: standalone)').matches
-  );
   const [showInstallBanner, setShowInstallBanner] = useState<boolean>(true);
   const [offlineToast, setOfflineToast] = useState<{
     visible: boolean;
@@ -140,26 +131,8 @@ export default function PwaStatus() {
     return undefined;
   }, [isOnline]);
 
-  useEffect(() => {
-    const handleBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setInstallPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-    };
-  }, []);
-
   const handleInstallClick = async () => {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    const { outcome } = await installPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setInstallPrompt(null);
-    }
+    await promptInstall();
   };
 
   const handleUpdateApp = () => {
@@ -297,16 +270,14 @@ export default function PwaStatus() {
       )}
 
       {/* Promoción de Instalación PWA */}
-      {installPrompt && !isInstalled && showInstallBanner && (
+      {canInstall && !isInstalled && showInstallBanner && (
         <div className="pointer-events-auto bg-surface-white border border-border-light text-brand-slate p-4 rounded-xl shadow-xl flex items-center justify-between gap-3 animate-in slide-in-from-bottom-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-brand-primary/10 text-brand-primary flex items-center justify-center shrink-0 font-bold font-condensed">
-              FB
-            </div>
+            <GanaBiviLogo variant="compact" tone="color" size={32} className="shrink-0" />
             <div>
-              <p className="text-[13px] font-bold">Instalar FarmBovi App</p>
+              <p className="text-[13px] font-bold">Instalar GanaBivi</p>
               <p className="text-[11px] text-brand-slate/60">
-                Accede rápidamente desde tu pantalla de inicio y trabaja sin conexión.
+                Accede desde tu pantalla de inicio y trabaja sin conexión.
               </p>
             </div>
           </div>
@@ -314,7 +285,7 @@ export default function PwaStatus() {
             <button
               type="button"
               onClick={() => void handleInstallClick()}
-              className="flex items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white text-[12px] font-semibold px-3 py-1.5 rounded-md transition-colors"
+              className="flex items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white text-[12px] font-semibold px-3 py-1.5 rounded-md transition-colors cursor-pointer"
             >
               <Download size={14} /> Instalar
             </button>
@@ -322,7 +293,7 @@ export default function PwaStatus() {
               type="button"
               onClick={() => setShowInstallBanner(false)}
               aria-label="Cerrar sugerencia de instalación"
-              className="p-1 text-brand-slate/40 hover:text-brand-slate rounded transition-colors"
+              className="p-1 text-brand-slate/40 hover:text-brand-slate rounded transition-colors cursor-pointer"
             >
               <X size={16} />
             </button>
