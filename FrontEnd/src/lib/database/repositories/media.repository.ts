@@ -438,11 +438,11 @@ export const MediaRepository = {
       const hasUploadedToServer =
         Boolean(existing.remoteId) ||
         existing.estadoArchivo === 'subido' ||
-        existingOps.some((op) => op.estado === 'confirmado');
+        existingOps.some((op) => op.estado === 'confirmed' || op.estado === 'unknown_result');
 
       if (!hasUploadedToServer) {
         const unconfirmedIds = existingOps
-          .filter((op) => op.estado !== 'confirmado')
+          .filter((op) => op.estado !== 'confirmed')
           .map((op) => op.idOperacion);
         if (unconfirmedIds.length > 0) {
           await db.outbox.bulkDelete(unconfirmedIds);

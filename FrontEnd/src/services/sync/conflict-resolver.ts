@@ -364,7 +364,7 @@ export const ConflictResolver = {
       const existingOutboxOp = await db.outbox.get(freshConflict.idOperacion);
       if (existingOutboxOp) {
         await db.outbox.update(freshConflict.idOperacion, {
-          estado: 'confirmado',
+          estado: 'confirmed',
           ultimoError: 'Descartada por usuario al aceptar la versión del servidor.',
           proximoIntento: null
         });
@@ -484,7 +484,7 @@ export const ConflictResolver = {
       const oldOp = await db.outbox.get(freshConflict.idOperacion);
       if (oldOp) {
         await db.outbox.update(freshConflict.idOperacion, {
-          estado: 'confirmado',
+          estado: 'confirmed',
           ultimoError: `Supersedida por operación ${newOperation.idOperacion} (base v${String(
             newOperation.versionBase ?? 'inicial'
           )}).`,
@@ -600,7 +600,7 @@ export const ConflictResolver = {
       const oldOp = await db.outbox.get(freshConflict.idOperacion);
       if (oldOp) {
         await db.outbox.update(freshConflict.idOperacion, {
-          estado: 'confirmado',
+          estado: 'confirmed',
           ultimoError: `Fusionada mediante nueva operación ${newMergeOperation.idOperacion} (base v${String(
             freshConflict.versionServidor
           )}).`,

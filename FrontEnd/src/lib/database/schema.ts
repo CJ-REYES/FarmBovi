@@ -20,11 +20,13 @@ export type SyncEntityName =
 export type OutboxOperationType = 'CREATE' | 'UPDATE' | 'DELETE';
 
 export type OutboxOperationState =
-  | 'pendiente'
-  | 'en_proceso'
-  | 'confirmado'
-  | 'fallido'
-  | 'conflicto';
+  | 'pending'
+  | 'processing'
+  | 'confirmed'
+  | 'retryable'
+  | 'failed'
+  | 'conflict'
+  | 'unknown_result';
 
 export type ConflictType =
   | 'VERSION_MISMATCH'
@@ -298,6 +300,12 @@ export interface LocalOutboxQueue {
   intentos: number;
   ultimoError: string | null;
   proximoIntento: string | null;
+  /** Marca temporal ISO del último envío HTTP iniciado (diferencia nunca enviada vs enviada con respuesta perdida). */
+  ultimoEnvioEn?: string | null;
+  /** Marca temporal ISO de la última consulta de reconciliación `GET /api/sync/operaciones/{idOperacion}`. */
+  ultimaReconciliacionEn?: string | null;
+  /** Número de consultas de reconciliación realizadas mientras la operación está en `unknown_result`. */
+  intentosReconciliacion?: number;
 }
 
 export interface LocalSyncConflict {

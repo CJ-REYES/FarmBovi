@@ -33,7 +33,7 @@ describe('SyncStatusPanel (FE-05) — Estado de sincronización, métricas y rei
       idRancho: RANCH_ID,
       payload: { arete: 'MX-OK-01' }
     });
-    await db.outbox.put({ ...confirmedOp, estado: 'confirmado' });
+    await db.outbox.put({ ...confirmedOp, estado: 'confirmed' });
 
     const pendingOp = OutboxRepository.createOperationRecord({
       entidad: 'lots',
@@ -54,7 +54,7 @@ describe('SyncStatusPanel (FE-05) — Estado de sincronización, métricas y rei
     });
     await db.outbox.put({
       ...failedOp,
-      estado: 'fallido',
+      estado: 'failed',
       intentos: 2,
       ultimoError: 'Error 503 temporal',
       proximoIntento: new Date(Date.now() + 60_000).toISOString()

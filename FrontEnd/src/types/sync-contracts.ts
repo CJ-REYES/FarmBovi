@@ -13,7 +13,32 @@ export type SyncOperationOutcome =
   | 'ALREADY_PROCESSED' // Idempotencia: idOperacion ya había sido procesado antes
   | 'CONFLICT'          // Versión base desactualizada (HTTP 409 o rechazo optimista)
   | 'VALIDATION_ERROR'  // Error de negocio o esquema (HTTP 400 / 422)
-  | 'TRANSIENT_ERROR';  // Fallo de red, timeout, 429, 5xx o respuesta inválida
+  | 'TRANSIENT_ERROR'   // Error transitorio explícito donde el servidor no aplicó la operación (ej. 429)
+  | 'UNKNOWN_RESULT';   // Respuesta perdida, timeout, 5xx o caída tras el envío: requiere reconciliación
+
+export type SyncOperationReconciliationStatus =
+  | 'APPLIED'       // Servidor confirma que idOperacion fue aplicada (200 OK con contrato válido)
+  | 'NOT_FOUND'     // Servidor confirma explícitamente que idOperacion no existe (404 con contrato not_found)
+  | 'UNKNOWN'       // No fue posible determinar el estado (red, timeout, 5xx o respuesta no confiable)
+  | 'AUTH_REQUIRED' // Sesión expirada (401)
+  | 'FORBIDDEN';    // Permisos insuficientes sobre el rancho (403)
+
+export interface SyncOperationReconciliationResultDto {
+  idOperacion: string;
+  status: SyncOperationReconciliationStatus;
+  entidad?: SyncEntityName;
+  idRegistro?: string | null;
+  operacion?: string | null;
+  versionServidor?: number | string | null;
+  idCambio?: string | null;
+  idRancho?: string | null;
+  eliminado?: boolean;
+  estadoServidor?: Record<string, unknown> | null;
+  aplicadoEn?: string | null;
+  consultadoEn?: string | null;
+  codigoHttp?: number;
+  mensaje?: string;
+}
 
 /**
  * DTO unitario de envío saliente (Push) hacia el servidor central.
@@ -90,6 +115,8 @@ export interface SyncPullRequestDto {
 export interface SyncRemoteChangeItemDto<TData = Record<string, unknown>> {
   remoteId: string | number;
   clientUuid?: string | null;
+  /** UUID de operación Push que originó este cambio en servidor (para correlación sin falsos conflictos). */
+  idOperacion?: string | null;
   operacion: 'UPSERT' | 'DELETE';
   versionServidor: number | string;
   datos: TData | null;

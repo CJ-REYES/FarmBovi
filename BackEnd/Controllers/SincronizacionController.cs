@@ -252,15 +252,80 @@ public sealed partial class SincronizacionController(
         var (idUsuarioJwt, authError) = await ValidateAuthenticatedUserAsync(ct);
         if (authError is not null) return authError;
 
+        if (idOperacion == Guid.Empty)
+            return BadRequest("El identificador de operación (idOperacion) es obligatorio.");
+
         var item = await db.RegistrosSyncServidor.AsNoTracking()
             .SingleOrDefaultAsync(r => r.IdOperacion == idOperacion, ct);
 
-        if (item is null) return NotFound();
+        var consultadoEn = DateTime.UtcNow;
+
+        if (item is null)
+        {
+            return NotFound(new EstadoOperacionSyncResponse(
+                IdOperacion: idOperacion,
+                Estado: "not_found",
+                Aplicada: false,
+                Entidad: null,
+                IdRegistro: null,
+                Operacion: null,
+                Version: null,
+                IdCambio: null,
+                IdRancho: null,
+                IdDispositivo: null,
+                AplicadoEn: null,
+                Eliminado: false,
+                Datos: null,
+                ConsultadoEn: consultadoEn));
+        }
 
         var ranchError = await ValidateRanchMembershipAsync(idUsuarioJwt, item.IdRancho, ct);
         if (ranchError is not null) return ranchError;
 
-        return Ok(item);
+        var cambio = await db.CambiosServidor.AsNoTracking()
+            .Where(c => c.IdOperacion == item.IdOperacion)
+            .OrderByDescending(c => c.Version)
+            .FirstOrDefaultAsync(ct);
+
+        var operacion = cambio?.Operacion
+            ?? (string.IsNullOrWhiteSpace(item.Resultado) ? "Eliminar" : (item.VersionResultante <= 1 ? "Crear" : "Actualizar"));
+        var eliminado = string.Equals(operacion, "Eliminar", StringComparison.OrdinalIgnoreCase);
+
+        JsonElement? datosElement = null;
+        if (!eliminado)
+        {
+            var rawJson = !string.IsNullOrWhiteSpace(item.Resultado)
+                ? item.Resultado
+                : cambio?.Datos ?? cambio?.Despues;
+            if (!string.IsNullOrWhiteSpace(rawJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawJson);
+                    datosElement = doc.RootElement.Clone();
+                }
+                catch (JsonException)
+                {
+                    datosElement = null;
+                }
+            }
+        }
+
+        return Ok(new EstadoOperacionSyncResponse(
+            IdOperacion: item.IdOperacion,
+            Estado: "applied",
+            Aplicada: true,
+            Entidad: item.Entidad,
+            IdRegistro: item.IdRegistro,
+            Operacion: operacion,
+            Version: item.VersionResultante,
+            IdCambio: cambio?.IdCambio,
+            IdRancho: item.IdRancho,
+            IdDispositivo: item.IdDispositivo,
+            AplicadoEn: DateTime.SpecifyKind(item.AplicadoEn, DateTimeKind.Utc),
+            Eliminado: eliminado,
+            Datos: datosElement,
+            ConsultadoEn: consultadoEn));
     }
 
     [HttpGet("auditoria")]
@@ -650,6 +715,19 @@ public sealed partial class SincronizacionController(
                 {
                     if (tx is not null) await tx.RollbackAsync(ct);
                     db.ChangeTracker.Clear();
+
+                    var concurrentOp = await db.RegistrosSyncServidor.AsNoTracking()
+                        .SingleOrDefaultAsync(r => r.IdOperacion == request.IdOperacion, ct);
+                    if (concurrentOp is not null)
+                    {
+                        return await BuildIdempotentResultAsync(
+                            concurrentOp,
+                            idUsuarioJwt,
+                            request.IdRancho,
+                            hashSolicitud,
+                            operacionEstandar,
+                            ct);
+                    }
                 }
 
                 return Ok(new OperacionSyncResponse(

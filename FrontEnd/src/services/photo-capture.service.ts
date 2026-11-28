@@ -452,13 +452,13 @@ export const PhotoCaptureService = {
       await MediaSyncEngine.syncPendingMedia({ skipPull: true });
       const ops = await OutboxRepository.getByEntity('media', mediaId);
       const deleteOp = [...ops].reverse().find((op) => op.tipoOperacion === 'DELETE');
-      if (!deleteOp || deleteOp.estado === 'confirmado') {
+      if (!deleteOp || deleteOp.estado === 'confirmed') {
         return {
           synced: true,
           syncMessage: 'Fotografía eliminada del dispositivo y sincronizada con el servidor.'
         };
       }
-      if (deleteOp.estado === 'fallido') {
+      if (deleteOp.estado === 'failed') {
         return {
           synced: false,
           syncMessage:

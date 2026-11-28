@@ -299,14 +299,14 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     expect(syncedMedia.blobData).toBeDefined();
 
     const ops = await OutboxRepository.getByEntity('media', saved.photo.id);
-    expect(ops[0].estado).toBe('confirmado');
+    expect(ops[0].estado).toBe('confirmed');
   });
 
   it('2. Subida interrumpida (cierre abrupto y caída de red en vuelo): recupera tras reinicio sin perder el Blob ni duplicar', async () => {
     seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
     await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MX-INT-1');
 
-    // Guardar offline y simular cierre abrupto dejando estado en 'subiendo' y outbox 'en_proceso'
+    // Guardar offline y simular cierre abrupto dejando estado en 'subiendo' y outbox 'processing'
     setOnline(false);
     const saved = await PhotoCaptureService.savePhoto({
       blob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
@@ -315,7 +315,7 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     });
     const op = (await OutboxRepository.getByEntity('media', saved.photo.id))[0];
     await db.media.update(saved.photo.id, { estadoArchivo: 'subiendo' });
-    await db.outbox.update(op.idOperacion, { estado: 'en_proceso' });
+    await db.outbox.update(op.idOperacion, { estado: 'processing' });
 
     // Simular cierre y reapertura de la aplicación (IndexedDB close -> open)
     db.close();
@@ -771,6 +771,6 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     const forbiddenDel = await PhotoCaptureService.deletePhoto(unauthorizedMediaId);
     expect(forbiddenDel.synced).toBe(false);
     const delOps = await OutboxRepository.getByEntity('media', unauthorizedMediaId);
-    expect(delOps.some((o) => o.tipoOperacion === 'DELETE' && o.estado === 'fallido')).toBe(true);
+    expect(delOps.some((o) => o.tipoOperacion === 'DELETE' && o.estado === 'failed')).toBe(true);
   });
 });

@@ -173,6 +173,25 @@ class GenealogySyncServerSimulator {
     if (url.pathname.endsWith('/sync/operaciones') && method === 'POST') {
       return this.handlePush(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
     }
+    const opStatusMatch = url.pathname.match(/\/sync\/operaciones\/([^/]+)$/);
+    if (opStatusMatch && method === 'GET') {
+      const idOperacion = decodeURIComponent(opStatusMatch[1]);
+      const prev = this.processedOps.get(idOperacion);
+      if (!prev) {
+        return this.json(404, {
+          idOperacion,
+          estado: 'not_found',
+          aplicada: false,
+          consultadoEn: new Date().toISOString()
+        });
+      }
+      return this.json(200, {
+        ...prev,
+        estado: 'applied',
+        aplicada: true,
+        consultadoEn: new Date().toISOString()
+      });
+    }
     if (url.pathname.endsWith('/sync/cambios') && method === 'GET') {
       return this.handlePull(url.searchParams);
     }

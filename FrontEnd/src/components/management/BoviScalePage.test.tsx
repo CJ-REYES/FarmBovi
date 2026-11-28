@@ -199,7 +199,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
 
     const outboxOps = await OutboxRepository.getByEntity('media', stored.id);
     expect(outboxOps).toHaveLength(1);
-    expect(outboxOps[0].estado).toBe('pendiente');
+    expect(outboxOps[0].estado).toBe('pending');
 
     // 4. Simular cierre y reapertura (desmontar y volver a montar) -> fotografía recuperada
     unmount();

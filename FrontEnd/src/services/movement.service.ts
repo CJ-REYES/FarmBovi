@@ -376,11 +376,11 @@ export const MovementService = {
 
     const ops = await OutboxRepository.getByEntity('movements', idEntidad);
     const latestOp = ops[ops.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return { synced: true };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -389,12 +389,21 @@ export const MovementService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'El movimiento se guardó localmente, pero el servidor reportó un error al sincronizarlo.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El movimiento se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 

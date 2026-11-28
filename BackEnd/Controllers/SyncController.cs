@@ -17,7 +17,8 @@ public sealed record CambioPullResponse(
     long VersionServidor,
     JsonElement? Datos,
     bool Eliminado,
-    DateTime ActualizadoEnServidor);
+    DateTime ActualizadoEnServidor,
+    Guid? IdOperacion = null);
 
 public sealed record CambiosPullResponse(
     string Entidad,
@@ -289,7 +290,8 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             change.Version,
             data,
             deleted,
-            DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc)), null);
+            DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc),
+            change.IdOperacion), null);
     }
 
     /// <summary>

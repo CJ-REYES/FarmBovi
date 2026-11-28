@@ -138,7 +138,9 @@ export const SyncEngine = {
     return activeEngineCycle !== null;
   },
 
-  async sync(pullOptions?: PullOptions): Promise<FullSyncCycleResult | null> {
+  async sync(
+    pullOptions?: PullOptions & { ignoreReconciliationBackoff?: boolean }
+  ): Promise<FullSyncCycleResult | null> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return null;
     }
@@ -151,7 +153,9 @@ export const SyncEngine = {
     activeEngineCycle = (async () => {
       try {
         const lockOutcome = await SyncCrossTabLock.runExclusive(async () => {
-          const push = await this.pushChanges();
+          const push = await this.pushChanges({
+            ignoreReconciliationBackoff: pullOptions?.ignoreReconciliationBackoff
+          });
           const pushHasDataChanges =
             push.confirmedCount > 0 ||
             push.conflictCount > 0 ||
@@ -202,6 +206,7 @@ export const SyncEngine = {
           const pushCompleted =
             (push.status === 'completed' || push.status === 'nothing_to_push') &&
             push.transientErrorCount === 0 &&
+            (push.unknownResultCount ?? 0) === 0 &&
             push.validationErrorCount === 0 &&
             push.conflictCount === 0;
 
@@ -259,8 +264,10 @@ export const SyncEngine = {
     return await activeEngineCycle;
   },
 
-  async pushChanges(): Promise<PushEngineResult> {
-    return await PushSyncEngine.pushPendingOperations();
+  async pushChanges(options?: {
+    ignoreReconciliationBackoff?: boolean;
+  }): Promise<PushEngineResult> {
+    return await PushSyncEngine.pushPendingOperations(options);
   },
 
   async pullChanges(

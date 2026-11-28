@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
-import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import type {
   LocalCattle,
   LocalLot,
@@ -127,12 +126,43 @@ class BackendSyncServerSimulator {
       return this.handlePush(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>, headers);
     }
 
+    const opStatusMatch = url.pathname.match(/\/sync\/operaciones\/([^/]+)$/);
+    if (opStatusMatch && method === 'GET') {
+      return this.handleGetOperationStatus(decodeURIComponent(opStatusMatch[1]));
+    }
+
     if (url.pathname.endsWith('/sync/cambios') && method === 'GET') {
       return this.handlePull(url.searchParams);
     }
 
     return this.toJsonResponse(404, { mensaje: `Ruta no simulada: ${method} ${url.pathname}` });
   };
+
+  private handleGetOperationStatus(idOperacion: string): Response {
+    const prev = this.processedOps.get(idOperacion);
+    if (!prev) {
+      return this.toJsonResponse(404, {
+        idOperacion,
+        estado: 'not_found',
+        aplicada: false,
+        consultadoEn: new Date().toISOString()
+      });
+    }
+    return this.toJsonResponse(200, {
+      idOperacion: prev.idOperacion,
+      estado: 'applied',
+      aplicada: true,
+      entidad: prev.entidad,
+      idRegistro: prev.idRegistro,
+      operacion: prev.operacion,
+      version: prev.version,
+      idCambio: prev.idCambio,
+      aplicadoEn: prev.ocurrioEn,
+      eliminado: prev.operacion === 'Eliminar',
+      datos: prev.datos,
+      consultadoEn: new Date().toISOString()
+    });
+  }
 
   private handlePush(body: Record<string, unknown>, headers: Record<string, string>): Response {
     this.receivedPushRequests.push({ body, headers });
@@ -563,27 +593,29 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
     // =========================================================================
     onlineSpy.mockReturnValue(true);
 
-    // Simular 1 fallo transitorio 503 en la primera operación -> prueba de reintento sin pérdida local
+    // Simular 1 fallo transitorio 503 en la primera operación -> pasa a unknown_result sin pérdida local
     server.failNextPushCount = 1;
     const firstAttempt = await PushSyncEngine.pushPendingOperations();
-    expect(firstAttempt.transientErrorCount).toBe(1);
+    expect(firstAttempt.unknownResultCount).toBe(1);
 
-    // El registro local sigue intacto y la operación fallida conserva su idOperacion original
-    const failedOps = await db.outbox.where('estado').equals('fallido').toArray();
-    expect(failedOps).toHaveLength(1);
-    const retriedOpId = failedOps[0].idOperacion;
+    // El registro local sigue intacto y la operación conserva su idOperacion original
+    const uncertainOps = await db.outbox.where('estado').equals('unknown_result').toArray();
+    expect(uncertainOps).toHaveLength(1);
+    const retriedOpId = uncertainOps[0].idOperacion;
     expect(await db.lots.get(lot1Res.lot.id)).toBeDefined();
 
-    // Reintentar manualmente conservando idOperacion y completar el envío de todas las operaciones
-    await OutboxRepository.resetAllFailedForRetry();
-    const pushComplete = await PushSyncEngine.pushPendingOperations();
+    // Reconciliar contra el servidor (404 not_found -> retryable -> reenvío seguro con el mismo idOperacion)
+    const pushComplete = await PushSyncEngine.pushPendingOperations({
+      ignoreReconciliationBackoff: true
+    });
     expect(pushComplete.status).toBe('completed');
+    expect(pushComplete.reconciledNotFoundCount).toBe(1);
     expect(pushComplete.transientErrorCount).toBe(0);
     expect(pushComplete.confirmedCount).toBeGreaterThanOrEqual(1);
 
     // Verificar que TODAS las operaciones fueron confirmadas (incluyendo movimiento con idRancho resuelto)
     const allOpsAfterPush = await db.outbox.toArray();
-    expect(allOpsAfterPush.every((op) => op.estado === 'confirmado')).toBe(true);
+    expect(allOpsAfterPush.every((op) => op.estado === 'confirmed')).toBe(true);
     expect(allOpsAfterPush.some((op) => op.idOperacion === retriedOpId)).toBe(true);
 
     // Verificar DTO real enviado al servidor (idOperacion, idDispositivo, X-Device-Id, idRancho)
@@ -605,7 +637,7 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
     const cattleCreateOp = allOpsAfterPush.find(
       (op) => op.entidad === 'cattle' && op.tipoOperacion === 'CREATE'
     )!;
-    await db.outbox.update(cattleCreateOp.idOperacion, { estado: 'pendiente' });
+    await db.outbox.update(cattleCreateOp.idOperacion, { estado: 'pending' });
     const dupSummary = await PushSyncEngine.pushPendingOperations();
     expect(dupSummary.alreadyProcessedCount).toBe(1);
     expect(dupSummary.confirmedCount).toBe(1);

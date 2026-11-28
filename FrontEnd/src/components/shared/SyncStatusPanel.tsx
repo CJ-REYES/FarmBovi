@@ -34,19 +34,23 @@ import {
 import SyncConflictsPanel from './SyncConflictsPanel';
 
 const STATE_LABELS: Record<OutboxOperationState, string> = {
-  pendiente: 'Pendiente',
-  en_proceso: 'En proceso',
-  confirmado: 'Confirmado',
-  fallido: 'Error / Detenido',
-  conflicto: 'Conflicto versión'
+  pending: 'Pendiente',
+  processing: 'En proceso',
+  confirmed: 'Confirmado',
+  retryable: 'Reintentable',
+  failed: 'Error / Detenido',
+  conflict: 'Conflicto versión',
+  unknown_result: 'Verificando servidor'
 };
 
 const STATE_BADGE_CLASSES: Record<OutboxOperationState, string> = {
-  pendiente: 'bg-status-warning/10 text-status-warning',
-  en_proceso: 'bg-brand-primary/10 text-brand-primary',
-  confirmado: 'bg-status-success/10 text-status-success',
-  fallido: 'bg-status-error/10 text-status-error',
-  conflicto: 'bg-purple-500/10 text-purple-700'
+  pending: 'bg-status-warning/10 text-status-warning',
+  processing: 'bg-brand-primary/10 text-brand-primary',
+  confirmed: 'bg-status-success/10 text-status-success',
+  retryable: 'bg-amber-500/15 text-amber-800',
+  failed: 'bg-status-error/10 text-status-error',
+  conflict: 'bg-purple-500/10 text-purple-700',
+  unknown_result: 'bg-status-info/15 text-status-info'
 };
 
 export default function SyncStatusPanel() {
@@ -86,7 +90,7 @@ export default function SyncStatusPanel() {
         SyncMetadataRepository.getEntitiesWithErrors()
       ]);
 
-      setPendingOps(allOps.filter((op) => op.estado !== 'confirmado'));
+      setPendingOps(allOps.filter((op) => op.estado !== 'confirmed'));
       setCheckpoints(allCheckpoints);
       setInventory(inv);
       setEntityErrors(errors);
@@ -109,7 +113,7 @@ export default function SyncStatusPanel() {
         ]);
 
         if (!active) return;
-        setPendingOps(allOps.filter((op) => op.estado !== 'confirmado'));
+        setPendingOps(allOps.filter((op) => op.estado !== 'confirmed'));
         setCheckpoints(allCheckpoints);
         setInventory(inv);
         setEntityErrors(errors);
@@ -177,15 +181,18 @@ export default function SyncStatusPanel() {
 
   const renderOperationIcon = (estado: OutboxOperationState) => {
     switch (estado) {
-      case 'fallido':
+      case 'failed':
         return <AlertTriangle size={16} className="text-status-error shrink-0" />;
-      case 'conflicto':
+      case 'conflict':
         return <AlertOctagon size={16} className="text-purple-600 shrink-0" />;
-      case 'en_proceso':
+      case 'processing':
         return <RefreshCw size={16} className="text-brand-primary animate-spin shrink-0" />;
-      case 'confirmado':
+      case 'confirmed':
         return <CheckCircle2 size={16} className="text-status-success shrink-0" />;
-      case 'pendiente':
+      case 'unknown_result':
+        return <Info size={16} className="text-status-info shrink-0" />;
+      case 'retryable':
+      case 'pending':
       default:
         return <Clock size={16} className="text-status-warning shrink-0" />;
     }
@@ -502,7 +509,9 @@ export default function SyncStatusPanel() {
         ) : (
           <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
             {pendingOps.map((op) => {
-              const isRetryableFailed = op.estado === 'fallido';
+              const canRetry =
+                op.estado === 'failed' || op.estado === 'retryable' || op.estado === 'unknown_result';
+              const canDiscard = op.estado === 'failed';
               return (
                 <div
                   key={op.idOperacion}
@@ -524,41 +533,53 @@ export default function SyncStatusPanel() {
                         Intentos: {op.intentos}
                         {op.ultimoError ? ` — ${op.ultimoError}` : ''}
                       </p>
-                      {op.proximoIntento && op.estado === 'fallido' && (
-                        <p className="text-[10px] text-brand-slate/50">
-                          Próximo reintento: {new Date(op.proximoIntento).toLocaleTimeString()}
-                        </p>
-                      )}
+                      {op.proximoIntento &&
+                        (op.estado === 'retryable' || op.estado === 'unknown_result') && (
+                          <p className="text-[10px] text-brand-slate/50">
+                            Próxima comprobación:{' '}
+                            {new Date(op.proximoIntento).toLocaleTimeString()}
+                          </p>
+                        )}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {isRetryableFailed && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleManualRetryOp(op.idOperacion)}
-                          disabled={retryingOpId === op.idOperacion || discardingOpId === op.idOperacion || !isOnline}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border-light bg-surface-white hover:bg-surface-secondary text-[11px] font-semibold text-brand-slate disabled:opacity-50 cursor-pointer"
-                          title="Reintentar operación con el mismo idOperacion"
-                        >
-                          <RotateCcw
-                            size={12}
-                            className={retryingOpId === op.idOperacion ? 'animate-spin' : ''}
-                          />
-                          Reintentar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDiscardOp(op.idOperacion)}
-                          disabled={discardingOpId === op.idOperacion || retryingOpId === op.idOperacion}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-status-error/30 bg-status-error/5 hover:bg-status-error/15 text-[11px] font-semibold text-status-error disabled:opacity-50 cursor-pointer"
-                          title="Descartar operación fallida de la cola local"
-                        >
-                          <Trash2 size={12} />
-                          Descartar
-                        </button>
-                      </>
+                    {canRetry && (
+                      <button
+                        type="button"
+                        onClick={() => void handleManualRetryOp(op.idOperacion)}
+                        disabled={
+                          retryingOpId === op.idOperacion ||
+                          discardingOpId === op.idOperacion ||
+                          !isOnline
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border-light bg-surface-white hover:bg-surface-secondary text-[11px] font-semibold text-brand-slate disabled:opacity-50 cursor-pointer"
+                        title={
+                          op.estado === 'unknown_result'
+                            ? 'Consultar estado en el servidor con el mismo idOperacion'
+                            : 'Reintentar operación con el mismo idOperacion'
+                        }
+                      >
+                        <RotateCcw
+                          size={12}
+                          className={retryingOpId === op.idOperacion ? 'animate-spin' : ''}
+                        />
+                        {op.estado === 'unknown_result' ? 'Verificar' : 'Reintentar'}
+                      </button>
+                    )}
+                    {canDiscard && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDiscardOp(op.idOperacion)}
+                        disabled={
+                          discardingOpId === op.idOperacion || retryingOpId === op.idOperacion
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-status-error/30 bg-status-error/5 hover:bg-status-error/15 text-[11px] font-semibold text-status-error disabled:opacity-50 cursor-pointer"
+                        title="Descartar operación fallida de la cola local"
+                      >
+                        <Trash2 size={12} />
+                        Descartar
+                      </button>
                     )}
                     <span
                       className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase ${STATE_BADGE_CLASSES[op.estado]}`}

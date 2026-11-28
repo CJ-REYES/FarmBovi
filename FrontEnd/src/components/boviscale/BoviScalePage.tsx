@@ -408,7 +408,7 @@ export default function BoviScalePage() {
                         {job.estado === 'confirmado' && confirmedWeighing && (
                           <span
                             className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                              confirmedWeighing.syncStatus === 'synced' || outboxState === 'confirmado'
+                              confirmedWeighing.syncStatus === 'synced' || outboxState === 'confirmed'
                                 ? 'bg-status-success/10 text-status-success border-status-success/30'
                                 : 'bg-amber-500/10 text-amber-700 border-amber-500/30'
                             }`}

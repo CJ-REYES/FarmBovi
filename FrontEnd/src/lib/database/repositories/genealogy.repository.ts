@@ -105,11 +105,11 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
       const pendingOps = await db.outbox
         .where('idEntidad')
         .equals(stableId)
-        .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmado')
+        .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmed')
         .toArray();
       for (const op of pendingOps) {
         await db.outbox.update(op.idOperacion, {
-          estado: 'confirmado',
+          estado: 'confirmed',
           ultimoError: null,
           proximoIntento: null
         });
@@ -138,11 +138,11 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         const pendingOps = await db.outbox
           .where('idEntidad')
           .equals(item.id)
-          .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmado')
+          .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmed')
           .toArray();
         for (const op of pendingOps) {
           await db.outbox.update(op.idOperacion, {
-            estado: 'confirmado',
+            estado: 'confirmed',
             ultimoError: null,
             proximoIntento: null
           });

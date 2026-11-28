@@ -231,7 +231,10 @@ export default function ReproductionPage() {
   const activeEvents = useMemo(() => events.filter((ev) => !ev.deletedAt), [events]);
 
   const failedIssueCount = useMemo(
-    () => Object.values(syncIssues).filter((i) => i.estado === 'fallido').length,
+    () =>
+      Object.values(syncIssues).filter(
+        (i) => i.estado === 'failed' || i.estado === 'retryable'
+      ).length,
     [syncIssues]
   );
 
@@ -352,7 +355,10 @@ export default function ReproductionPage() {
     }
 
     const issue = syncIssues[ev.id];
-    const isFailed = ev.syncStatus === 'error' || issue?.estado === 'fallido';
+    const isFailed =
+      ev.syncStatus === 'error' ||
+      issue?.estado === 'failed' ||
+      issue?.estado === 'retryable';
 
     return (
       <div className="flex items-center gap-1.5 justify-end flex-wrap">
@@ -882,7 +888,10 @@ export default function ReproductionPage() {
                     const animal = animalById.get(ev.idAnimal);
                     const semental = ev.idSemental ? animalById.get(ev.idSemental) : undefined;
                     const issue = syncIssues[ev.id];
-                    const isFailed = ev.syncStatus === 'error' || issue?.estado === 'fallido';
+                    const isFailed =
+      ev.syncStatus === 'error' ||
+      issue?.estado === 'failed' ||
+      issue?.estado === 'retryable';
                     return (
                       <article
                         key={ev.id}

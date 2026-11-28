@@ -552,7 +552,7 @@ async function reconcileLocalCacheForUser(
           await db.syncConflicts.clear();
           const confirmedOps = await db.outbox
             .where('estado')
-            .equals('confirmado')
+            .equals('confirmed')
             .primaryKeys();
           if (confirmedOps.length > 0) {
             await db.outbox.bulkDelete(confirmedOps);

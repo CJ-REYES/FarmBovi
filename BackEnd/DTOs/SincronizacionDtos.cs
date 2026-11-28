@@ -82,3 +82,28 @@ public sealed record ConflictoSyncResponse(
     public long? VersionBase => VersionEnviada;
     public JsonElement? DatosServidor => EstadoServidor;
 }
+
+/// <summary>
+/// Contrato explícito de reconciliación para consultar el resultado idempotente
+/// de una operación individual mediante <c>GET /api/sync/operaciones/{idOperacion}</c>.
+/// </summary>
+public sealed record EstadoOperacionSyncResponse(
+    Guid IdOperacion,
+    string Estado,
+    bool Aplicada,
+    string? Entidad,
+    Guid? IdRegistro,
+    string? Operacion,
+    long? Version,
+    Guid? IdCambio,
+    Guid? IdRancho,
+    string? IdDispositivo,
+    DateTime? AplicadoEn,
+    bool Eliminado,
+    JsonElement? Datos,
+    DateTime ConsultadoEn)
+{
+    public long? VersionResultante => Version;
+    public DateTime? OcurrioEn => AplicadoEn;
+    public JsonElement? EstadoServidor => Datos;
+}

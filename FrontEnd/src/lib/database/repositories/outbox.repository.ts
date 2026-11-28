@@ -100,6 +100,30 @@ function toRecordObject(value: unknown): Record<string, unknown> {
   return { valor: value };
 }
 
+export function isActivePendingOutboxState(estado: OutboxOperationState): boolean {
+  return (
+    estado === 'pending' ||
+    estado === 'processing' ||
+    estado === 'retryable' ||
+    estado === 'unknown_result'
+  );
+}
+
+export function resolveEntitySyncStatusFromRemainingOps(
+  remainingOps: readonly LocalOutboxQueue[]
+): BaseLocalEntity['syncStatus'] {
+  if (remainingOps.some((s) => s.estado === 'conflict')) {
+    return 'conflict';
+  }
+  if (remainingOps.some((s) => s.estado === 'failed')) {
+    return 'error';
+  }
+  if (remainingOps.some((s) => isActivePendingOutboxState(s.estado))) {
+    return 'pending';
+  }
+  return 'synced';
+}
+
 export const OutboxRepository = {
   createOperationRecord(input: CreateOutboxOperationInput): LocalOutboxQueue {
     const permanentOperationId =
@@ -114,11 +138,14 @@ export const OutboxRepository = {
       payload: input.payload,
       idDispositivo: input.idDispositivo ?? resolveOutboxDeviceId(),
       idRancho: input.idRancho ?? extractRanchIdFromPayload(input.payload),
-      estado: 'pendiente',
+      estado: 'pending',
       fechaCreacion: new Date().toISOString(),
       intentos: 0,
       ultimoError: null,
-      proximoIntento: null
+      proximoIntento: null,
+      ultimoEnvioEn: null,
+      ultimaReconciliacionEn: null,
+      intentosReconciliacion: 0
     };
   },
 
@@ -138,11 +165,23 @@ export const OutboxRepository = {
 
   async getUnconfirmedOrdered(): Promise<LocalOutboxQueue[]> {
     const all = await db.outbox.orderBy('fechaCreacion').toArray();
-    return all.filter((op) => op.estado !== 'confirmado');
+    return all.filter((op) => op.estado !== 'confirmed');
   },
 
   async getAllNonConfirmed(): Promise<LocalOutboxQueue[]> {
     return await this.getUnconfirmedOrdered();
+  },
+
+  async getReconcilableOperations(
+    nowIso: string = new Date().toISOString(),
+    ignoreBackoff = false
+  ): Promise<LocalOutboxQueue[]> {
+    const unconfirmed = await this.getUnconfirmedOrdered();
+    return unconfirmed.filter((op) => {
+      if (op.estado !== 'unknown_result') return false;
+      if (ignoreBackoff || op.proximoIntento === null) return true;
+      return op.proximoIntento <= nowIso;
+    });
   },
 
   async getDispatchableOperations(
@@ -150,13 +189,12 @@ export const OutboxRepository = {
   ): Promise<LocalOutboxQueue[]> {
     const unconfirmed = await this.getUnconfirmedOrdered();
     return unconfirmed.filter((op) => {
-      if (op.estado === 'pendiente') {
+      if (op.estado === 'pending') {
         return true;
       }
       if (
-        op.estado === 'fallido' &&
-        op.proximoIntento !== null &&
-        op.proximoIntento <= nowIso &&
+        op.estado === 'retryable' &&
+        (op.proximoIntento === null || op.proximoIntento <= nowIso) &&
         op.intentos < MAX_PUSH_RETRY_ATTEMPTS
       ) {
         return true;
@@ -177,19 +215,30 @@ export const OutboxRepository = {
     const ops = await db.outbox
       .where('[entidad+idEntidad]')
       .equals([entidad, idEntidad])
-      .filter((op) => op.estado !== 'confirmado')
+      .filter((op) => op.estado !== 'confirmed')
       .toArray();
     return ops.sort((a, b) => a.fechaCreacion.localeCompare(b.fechaCreacion));
   },
 
+  /**
+   * Recupera operaciones atascadas en `processing` tras un cierre abrupto o recarga.
+   * Si la operación ya tenía `ultimoEnvioEn` (o `intentos > 0`), pasa a `unknown_result`
+   * para consultar primero al servidor (`GET /api/sync/operaciones/{idOperacion}`) antes de reenviar.
+   */
   async recoverInterruptedOperations(activeInFlightIds: ReadonlySet<string>): Promise<number> {
-    const stuckOps = await db.outbox.where('estado').equals('en_proceso').toArray();
+    const stuckOps = await db.outbox.where('estado').equals('processing').toArray();
     let recovered = 0;
 
     for (const op of stuckOps) {
       if (!activeInFlightIds.has(op.idOperacion)) {
+        const mayHaveBeenSent = Boolean(op.ultimoEnvioEn) || op.intentos > 0;
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente'
+          estado: mayHaveBeenSent ? 'unknown_result' : 'pending',
+          proximoIntento: null,
+          ultimoError: mayHaveBeenSent
+            ? op.ultimoError ||
+              'La aplicación se cerró tras iniciar el envío. Pendiente de verificación idempotente con el servidor.'
+            : op.ultimoError
         });
         recovered++;
       }
@@ -203,64 +252,110 @@ export const OutboxRepository = {
       const current = await db.outbox.get(idOperacion);
       if (!current) return null;
       if (
-        current.estado === 'confirmado' ||
-        current.estado === 'en_proceso' ||
-        current.estado === 'conflicto'
+        current.estado === 'confirmed' ||
+        current.estado === 'processing' ||
+        current.estado === 'conflict' ||
+        current.estado === 'failed' ||
+        current.estado === 'unknown_result'
       ) {
         return null;
       }
 
+      const now = new Date().toISOString();
       const updated: LocalOutboxQueue = {
         ...current,
-        estado: 'en_proceso'
+        estado: 'processing',
+        ultimoEnvioEn: now
       };
       await db.outbox.put(updated);
       return updated;
     });
   },
 
+  /**
+   * Confirma atómicamente una operación (vía Push, Reconciliación GET o Pull correlacionado),
+   * actualiza la entidad local (`remoteId`, `serverVersion`, `syncStatus`, `deletedAt` si aplica),
+   * resuelve conflictos obsoletos vinculados y encadena `versionBase` en operaciones locales posteriores.
+   */
   async markConfirmed(params: {
     idOperacion: string;
     remoteId?: string | number | null;
     versionServidor?: number | string | null;
+    eliminado?: boolean;
+    aplicadoEn?: string | null;
   }): Promise<void> {
     const existingOp = await db.outbox.get(params.idOperacion);
     if (!existingOp) return;
 
     const targetTable = getEntityTable(existingOp.entidad);
-    const tables = targetTable ? [db.outbox, targetTable] : [db.outbox];
+    const tables = targetTable
+      ? [db.outbox, db.syncConflicts, targetTable]
+      : [db.outbox, db.syncConflicts];
 
     await db.transaction('rw', tables, async () => {
       const currentOp = await db.outbox.get(params.idOperacion);
       if (!currentOp) return;
 
+      const confirmedAt = params.aplicadoEn ?? new Date().toISOString();
+
       await db.outbox.update(params.idOperacion, {
-        estado: 'confirmado',
+        estado: 'confirmed',
         ultimoError: null,
-        proximoIntento: null
+        proximoIntento: null,
+        ultimaReconciliacionEn: confirmedAt
       });
+
+      // Cerrar cualquier conflicto obsoleto ligado al mismo idOperacion
+      const linkedConflicts = await db.syncConflicts
+        .where('idOperacion')
+        .equals(params.idOperacion)
+        .toArray();
+      for (const c of linkedConflicts) {
+        if (c.estadoResolucion === 'pendiente') {
+          await db.syncConflicts.update(c.idConflicto, {
+            estadoResolucion: 'resuelto_servidor',
+            fechaResolucion: confirmedAt,
+            notasResolucion: 'Reconciliado automáticamente: el servidor confirmó esta operación.'
+          });
+        }
+      }
 
       if (!targetTable) return;
 
       const entity = await targetTable.get(currentOp.idEntidad);
-      if (!entity) return;
 
       const siblingOps = await db.outbox
-        .where('idEntidad')
-        .equals(currentOp.idEntidad)
-        .filter((s) => s.entidad === currentOp.entidad && s.idOperacion !== params.idOperacion)
+        .where('[entidad+idEntidad]')
+        .equals([currentOp.entidad, currentOp.idEntidad])
+        .filter((s) => s.idOperacion !== params.idOperacion && s.estado !== 'confirmed')
         .toArray();
 
-      const hasRemainingConflict = siblingOps.some((s) => s.estado === 'conflicto');
-      const hasRemainingPending = siblingOps.some(
-        (s) => s.estado === 'pendiente' || s.estado === 'en_proceso' || s.estado === 'fallido'
-      );
+      // Encadenar versionBase en operaciones locales posteriores sobre la misma entidad
+      // cuando dependían de la misma versión base de la operación recién confirmada
+      if (params.versionServidor !== undefined && params.versionServidor !== null) {
+        const previousBase = currentOp.versionBase;
+        for (const sibling of siblingOps) {
+          const matchesPreviousChain =
+            (previousBase === null && sibling.versionBase === null) ||
+            (previousBase !== null &&
+              sibling.versionBase !== null &&
+              String(sibling.versionBase) === String(previousBase));
+          if (
+            matchesPreviousChain &&
+            (sibling.estado === 'pending' ||
+              sibling.estado === 'retryable' ||
+              sibling.estado === 'unknown_result')
+          ) {
+            await db.outbox.update(sibling.idOperacion, {
+              versionBase: params.versionServidor
+            });
+          }
+        }
+      }
 
-      const nextSyncStatus: BaseLocalEntity['syncStatus'] = hasRemainingConflict
-        ? 'conflict'
-        : hasRemainingPending
-          ? 'pending'
-          : 'synced';
+      if (!entity) return;
+
+      const nextSyncStatus = resolveEntitySyncStatusFromRemainingOps(siblingOps);
 
       const nextRemoteId =
         params.remoteId !== undefined && params.remoteId !== null
@@ -278,7 +373,59 @@ export const OutboxRepository = {
         syncStatus: nextSyncStatus
       };
 
+      if (params.eliminado === true || currentOp.tipoOperacion === 'DELETE') {
+        entityPatch.deletedAt = entity.deletedAt ?? confirmedAt;
+      }
+
       await targetTable.update(entity.id, entityPatch as unknown as UpdateSpec<BaseLocalEntity>);
+    });
+  },
+
+  async markUnknownResult(params: {
+    idOperacion: string;
+    mensaje: string;
+    nextRetryIso: string | null;
+    incrementReconcileAttempt?: boolean;
+  }): Promise<void> {
+    await db.transaction('rw', [db.outbox], async () => {
+      const currentOp = await db.outbox.get(params.idOperacion);
+      if (!currentOp || currentOp.estado === 'confirmed') return;
+
+      const now = new Date().toISOString();
+      const nextReconcileAttempts = params.incrementReconcileAttempt
+        ? (currentOp.intentosReconciliacion ?? 0) + 1
+        : (currentOp.intentosReconciliacion ?? 0);
+
+      await db.outbox.update(params.idOperacion, {
+        estado: 'unknown_result',
+        ultimoEnvioEn: currentOp.ultimoEnvioEn ?? now,
+        ultimaReconciliacionEn: params.incrementReconcileAttempt
+          ? now
+          : (currentOp.ultimaReconciliacionEn ?? null),
+        intentosReconciliacion: nextReconcileAttempts,
+        ultimoError: params.mensaje,
+        proximoIntento: params.nextRetryIso
+      });
+    });
+  },
+
+  async markReconciledNotFound(params: {
+    idOperacion: string;
+    mensaje?: string;
+  }): Promise<void> {
+    await db.transaction('rw', [db.outbox], async () => {
+      const currentOp = await db.outbox.get(params.idOperacion);
+      if (!currentOp || currentOp.estado === 'confirmed') return;
+
+      const now = new Date().toISOString();
+      await db.outbox.update(params.idOperacion, {
+        estado: 'retryable',
+        ultimaReconciliacionEn: now,
+        ultimoError:
+          params.mensaje ??
+          'El servidor confirmó que la operación no fue aplicada; programada para reintento seguro con el mismo idOperacion.',
+        proximoIntento: null
+      });
     });
   },
 
@@ -306,7 +453,7 @@ export const OutboxRepository = {
       const now = new Date().toISOString();
       const updatedOp: LocalOutboxQueue = {
         ...currentOp,
-        estado: 'conflicto',
+        estado: 'conflict',
         ultimoError: params.mensaje || 'Conflicto de versión con el servidor.',
         proximoIntento: null
       };
@@ -378,7 +525,7 @@ export const OutboxRepository = {
       if (!currentOp) return;
 
       await db.outbox.update(params.idOperacion, {
-        estado: 'fallido',
+        estado: 'failed',
         intentos: currentOp.intentos + 1,
         ultimoError: fullMessage,
         proximoIntento: null
@@ -394,59 +541,101 @@ export const OutboxRepository = {
     });
   },
 
-  async markTransientError(params: {
+  async markRetryable(params: {
     idOperacion: string;
     mensaje: string;
     nextRetryIso: string | null;
   }): Promise<void> {
-    await db.transaction('rw', [db.outbox], async () => {
+    const existingOp = await db.outbox.get(params.idOperacion);
+    if (!existingOp) return;
+
+    const targetTable = getEntityTable(existingOp.entidad);
+    const tables = targetTable ? [db.outbox, targetTable] : [db.outbox];
+
+    await db.transaction('rw', tables, async () => {
       const currentOp = await db.outbox.get(params.idOperacion);
-      if (!currentOp) return;
+      if (!currentOp || currentOp.estado === 'confirmed') return;
 
       const nextAttempts = currentOp.intentos + 1;
       const exhausted = nextAttempts >= MAX_TRANSIENT_PUSH_RETRIES || params.nextRetryIso === null;
 
       await db.outbox.update(params.idOperacion, {
-        estado: 'fallido',
+        estado: exhausted ? 'failed' : 'retryable',
         intentos: nextAttempts,
         ultimoError: exhausted
           ? `${params.mensaje} (Reintentos automáticos agotados: ${nextAttempts}/${MAX_TRANSIENT_PUSH_RETRIES})`
           : params.mensaje,
         proximoIntento: exhausted ? null : params.nextRetryIso
       });
+
+      if (exhausted && targetTable) {
+        const entity = await targetTable.get(currentOp.idEntidad);
+        if (entity && entity.syncStatus !== 'conflict') {
+          await targetTable.update(
+            entity.id,
+            { syncStatus: 'error' } as unknown as UpdateSpec<BaseLocalEntity>
+          );
+        }
+      }
     });
+  },
+
+  async markTransientError(params: {
+    idOperacion: string;
+    mensaje: string;
+    nextRetryIso: string | null;
+  }): Promise<void> {
+    await this.markRetryable(params);
   },
 
   async resetForManualRetry(idOperacion: string): Promise<void> {
     const current = await db.outbox.get(idOperacion);
-    if (!current || current.estado === 'confirmado' || current.estado === 'en_proceso') {
+    if (!current || current.estado === 'confirmed' || current.estado === 'processing') {
       return;
     }
 
+    const wasPreviouslySent =
+      Boolean(current.ultimoEnvioEn) ||
+      current.estado === 'unknown_result' ||
+      (current.estado === 'failed' && !/^Validaci[oó]n rechazada:/i.test(current.ultimoError ?? ''));
+
     await db.outbox.update(idOperacion, {
-      estado: 'pendiente',
+      estado: wasPreviouslySent ? 'unknown_result' : 'pending',
       intentos: 0,
+      intentosReconciliacion: 0,
       ultimoError: null,
       proximoIntento: null
     });
   },
 
   async resetAllFailedForRetry(): Promise<number> {
-    const failedOps = await db.outbox.where('estado').equals('fallido').toArray();
-    if (failedOps.length === 0) return 0;
+    const ops = await db.outbox
+      .filter(
+        (op) =>
+          op.estado === 'failed' ||
+          op.estado === 'retryable' ||
+          op.estado === 'unknown_result'
+      )
+      .toArray();
+    if (ops.length === 0) return 0;
 
     await db.transaction('rw', [db.outbox], async () => {
-      for (const op of failedOps) {
+      for (const op of ops) {
+        const wasPreviouslySent =
+          Boolean(op.ultimoEnvioEn) ||
+          op.estado === 'unknown_result' ||
+          (op.estado === 'failed' && !/^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? ''));
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente',
+          estado: wasPreviouslySent ? 'unknown_result' : 'pending',
           intentos: 0,
+          intentosReconciliacion: 0,
           ultimoError: null,
           proximoIntento: null
         });
       }
     });
 
-    return failedOps.length;
+    return ops.length;
   },
 
   async scheduleManualRetry(idOperacion: string): Promise<void> {
@@ -454,10 +643,8 @@ export const OutboxRepository = {
   },
 
   /**
-   * Descarta una operación fallida no recuperable (ej. 409 de arete duplicado o validación rechazada)
+   * Descarta explícitamente una operación fallida (solo por resolución manual del usuario)
    * y recalcula el estado de sincronización del registro padre en IndexedDB.
-   * Si se descarta un CREATE de un registro que nunca existió en el servidor, descarta en cascada
-   * sus UPDATE/DELETE dependientes para evitar operaciones huérfanas con versionBase nula (HTTP 400).
    */
   async discardOperation(
     idOperacion: string,
@@ -466,8 +653,8 @@ export const OutboxRepository = {
     const existing = await db.outbox.get(idOperacion);
     if (
       !existing ||
-      existing.estado === 'confirmado' ||
-      (!options?.allowInProgress && existing.estado === 'en_proceso')
+      existing.estado === 'confirmed' ||
+      (!options?.allowInProgress && existing.estado === 'processing')
     ) {
       return false;
     }
@@ -490,11 +677,11 @@ export const OutboxRepository = {
         const hasConfirmedServerSync =
           Boolean(entity?.remoteId) ||
           (entity?.serverVersion !== null && entity?.serverVersion !== undefined) ||
-          entityOps.some((op) => op.estado === 'confirmado');
+          entityOps.some((op) => op.estado === 'confirmed');
 
         if (!hasConfirmedServerSync) {
           for (const op of entityOps) {
-            if (op.estado !== 'confirmado') {
+            if (op.estado !== 'confirmed') {
               idsToDelete.add(op.idOperacion);
             }
           }
@@ -515,22 +702,10 @@ export const OutboxRepository = {
       if (!targetTable || !entity) return;
 
       const remainingOps = entityOps.filter(
-        (op) => !idsToDelete.has(op.idOperacion) && op.estado !== 'confirmado'
+        (op) => !idsToDelete.has(op.idOperacion) && op.estado !== 'confirmed'
       );
 
-      const hasConflict = remainingOps.some((op) => op.estado === 'conflicto');
-      const hasFailed = remainingOps.some((op) => op.estado === 'fallido');
-      const hasPending = remainingOps.some(
-        (op) => op.estado === 'pendiente' || op.estado === 'en_proceso'
-      );
-
-      const nextSyncStatus: BaseLocalEntity['syncStatus'] = hasConflict
-        ? 'conflict'
-        : hasFailed
-          ? 'error'
-          : hasPending
-            ? 'pending'
-            : 'synced';
+      const nextSyncStatus = resolveEntitySyncStatusFromRemainingOps(remainingOps);
 
       await targetTable.update(existing.idEntidad, {
         syncStatus: nextSyncStatus
@@ -541,7 +716,7 @@ export const OutboxRepository = {
   },
 
   async discardAllFailedOperations(): Promise<number> {
-    const failedOps = await db.outbox.where('estado').equals('fallido').toArray();
+    const failedOps = await db.outbox.where('estado').equals('failed').toArray();
     if (failedOps.length === 0) return 0;
 
     let discarded = 0;
@@ -572,7 +747,7 @@ export const OutboxRepository = {
 
     await db.outbox.update(idOperacion, {
       estado,
-      intentos: estado === 'fallido' ? existing.intentos + 1 : existing.intentos,
+      intentos: estado === 'failed' || estado === 'retryable' ? existing.intentos + 1 : existing.intentos,
       ultimoError: errorMsg ?? existing.ultimoError
     });
   }

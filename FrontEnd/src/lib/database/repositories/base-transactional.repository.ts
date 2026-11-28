@@ -61,8 +61,15 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
     const activeOps = existingOps.filter((op) =>
       tipoOperacion === 'CREATE'
-        ? op.estado === 'pendiente' || op.estado === 'en_proceso' || op.estado === 'fallido'
-        : op.estado === 'pendiente' || op.estado === 'en_proceso'
+        ? op.estado === 'pending' ||
+          op.estado === 'processing' ||
+          op.estado === 'retryable' ||
+          op.estado === 'unknown_result' ||
+          op.estado === 'failed'
+        : op.estado === 'pending' ||
+          op.estado === 'processing' ||
+          op.estado === 'retryable' ||
+          op.estado === 'unknown_result'
     );
     if (activeOps.length === 0) return false;
 
@@ -200,11 +207,13 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           const hasConfirmedServerSync =
             Boolean(current.remoteId) ||
             (current.serverVersion !== null && current.serverVersion !== undefined) ||
-            entityOutboxOps.some((op) => op.estado === 'confirmado');
+            entityOutboxOps.some(
+              (op) => op.estado === 'confirmed' || op.estado === 'unknown_result'
+            );
 
           if (!hasConfirmedServerSync) {
             const unconfirmedIds = entityOutboxOps
-              .filter((op) => op.estado !== 'confirmado')
+              .filter((op) => op.estado !== 'confirmed')
               .map((op) => op.idOperacion);
             if (unconfirmedIds.length > 0) {
               await db.outbox.bulkDelete(unconfirmedIds);

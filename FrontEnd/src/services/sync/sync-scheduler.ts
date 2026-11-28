@@ -31,6 +31,8 @@ export interface SyncQueueCounts {
   pendingOperationsCount: number;
   confirmedOperationsCount: number;
   failedOperationsCount: number;
+  retryableOperationsCount?: number;
+  unknownResultOperationsCount?: number;
   pendingFilesCount: number;
   failedFilesCount: number;
   pendingConflictsCount: number;
@@ -130,11 +132,15 @@ async function scheduleNextBackoffRetry(): Promise<void> {
   }
 
   try {
-    const failedOps = await db.outbox.where('estado').equals('fallido').toArray();
+    const scheduledOps = await db.outbox
+      .filter((op) => op.estado === 'retryable' || op.estado === 'unknown_result')
+      .toArray();
     let earliestRetryMs: number | null = null;
 
-    for (const op of failedOps) {
-      if (op.proximoIntento && op.intentos < MAX_PUSH_RETRY_ATTEMPTS) {
+    for (const op of scheduledOps) {
+      const canSchedule =
+        op.estado === 'unknown_result' || op.intentos < MAX_PUSH_RETRY_ATTEMPTS;
+      if (op.proximoIntento && canSchedule) {
         const parsedMs = Date.parse(op.proximoIntento);
         if (!Number.isNaN(parsedMs) && (earliestRetryMs === null || parsedMs < earliestRetryMs)) {
           earliestRetryMs = parsedMs;
@@ -310,12 +316,20 @@ async function readCountsFromIndexedDb(): Promise<{
   let pendingOperationsCount = 0;
   let confirmedOperationsCount = 0;
   let failedOperationsCount = 0;
+  let retryableOperationsCount = 0;
+  let unknownResultOperationsCount = 0;
   for (const op of allOutbox) {
-    if (op.estado === 'pendiente' || op.estado === 'en_proceso') {
+    if (op.estado === 'pending' || op.estado === 'processing') {
       pendingOperationsCount++;
-    } else if (op.estado === 'confirmado') {
+    } else if (op.estado === 'retryable') {
+      retryableOperationsCount++;
+      pendingOperationsCount++;
+    } else if (op.estado === 'unknown_result') {
+      unknownResultOperationsCount++;
+      pendingOperationsCount++;
+    } else if (op.estado === 'confirmed') {
       confirmedOperationsCount++;
-    } else if (op.estado === 'fallido') {
+    } else if (op.estado === 'failed') {
       failedOperationsCount++;
     }
   }
@@ -345,6 +359,8 @@ async function readCountsFromIndexedDb(): Promise<{
       pendingOperationsCount,
       confirmedOperationsCount,
       failedOperationsCount,
+      retryableOperationsCount,
+      unknownResultOperationsCount,
       pendingFilesCount,
       failedFilesCount,
       pendingConflictsCount
@@ -778,7 +794,10 @@ export const SyncScheduler = {
       let cycleError: string | null = null;
 
       try {
-        cycleResult = await SyncEngine.sync();
+        cycleResult = await SyncEngine.sync({
+          ignoreReconciliationBackoff:
+            reason === 'online_recovered' || reason === 'manual' || reason === 'startup'
+        });
         if (!cycleResult) {
           const isNowOffline = typeof navigator !== 'undefined' && !navigator.onLine;
           cycleError = isNowOffline

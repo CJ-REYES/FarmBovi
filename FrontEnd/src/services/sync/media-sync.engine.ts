@@ -149,11 +149,11 @@ async function markMediaOutboxConfirmed(
 ): Promise<void> {
   const ops = await OutboxRepository.getByEntity('media', mediaId);
   const targetOps = ops.filter(
-    (op) => op.estado !== 'confirmado' && (!operationType || op.tipoOperacion === operationType)
+    (op) => op.estado !== 'confirmed' && (!operationType || op.tipoOperacion === operationType)
   );
   for (const op of targetOps) {
     await db.outbox.update(op.idOperacion, {
-      estado: 'confirmado',
+      estado: 'confirmed',
       ultimoError: null,
       proximoIntento: null
     });
@@ -258,9 +258,9 @@ async function uploadLocalMediaItem(
       });
       const ops = await OutboxRepository.getByEntity('media', item.id);
       for (const op of ops) {
-        if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+        if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
           await db.outbox.update(op.idOperacion, {
-            estado: 'fallido',
+            estado: 'failed',
             ultimoError: missingMsg,
             proximoIntento: null
           });
@@ -287,9 +287,9 @@ async function uploadLocalMediaItem(
       });
       const ops = await OutboxRepository.getByEntity('media', item.id);
       for (const op of ops) {
-        if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+        if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
           await db.outbox.update(op.idOperacion, {
-            estado: 'fallido',
+            estado: 'failed',
             ultimoError: sizeMsg,
             proximoIntento: null
           });
@@ -324,8 +324,14 @@ async function uploadLocalMediaItem(
       });
       const ops = await OutboxRepository.getByEntity('media', item.id);
       for (const op of ops) {
-        if (op.tipoOperacion === 'CREATE' && op.estado === 'pendiente') {
-          await db.outbox.update(op.idOperacion, { estado: 'en_proceso' });
+        if (
+          op.tipoOperacion === 'CREATE' &&
+          (op.estado === 'pending' || op.estado === 'retryable')
+        ) {
+          await db.outbox.update(op.idOperacion, {
+            estado: 'processing',
+            ultimoEnvioEn: now
+          });
         }
       }
     });
@@ -411,9 +417,9 @@ async function uploadLocalMediaItem(
           });
           const ops = await OutboxRepository.getByEntity('media', item.id);
           for (const op of ops) {
-            if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+            if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
               await db.outbox.update(op.idOperacion, {
-                estado: 'pendiente',
+                estado: 'pending',
                 ultimoError: revertMessage,
                 proximoIntento: null
               });
@@ -462,9 +468,9 @@ async function uploadLocalMediaItem(
 
         const ops = await OutboxRepository.getByEntity('media', item.id);
         for (const op of ops) {
-          if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+          if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
             await db.outbox.update(op.idOperacion, {
-              estado: isPermanent || exhaustedRetries ? 'fallido' : 'pendiente',
+              estado: isPermanent || exhaustedRetries ? 'failed' : 'retryable',
               intentos: op.intentos + 1,
               ultimoError: userFriendlyMessage,
               proximoIntento: nextRetryIso
@@ -496,7 +502,7 @@ export const MediaSyncEngine = {
     const stuckOps = await db.outbox
       .where('entidad')
       .equals('media')
-      .filter((op) => op.estado === 'en_proceso')
+      .filter((op) => op.estado === 'processing')
       .toArray();
 
     let recovered = 0;
@@ -516,7 +522,7 @@ export const MediaSyncEngine = {
     for (const op of stuckOps) {
       if (!inFlightMediaIds.has(op.idEntidad)) {
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente'
+          estado: 'pending'
         });
       }
     }
@@ -572,9 +578,9 @@ export const MediaSyncEngine = {
           });
           const ops = await OutboxRepository.getByEntity('media', item.id);
           for (const op of ops) {
-            if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+            if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
               await db.outbox.update(op.idOperacion, {
-                estado: 'pendiente',
+                estado: 'pending',
                 intentos: 0,
                 proximoIntento: null,
                 ultimoError: null
@@ -611,9 +617,9 @@ export const MediaSyncEngine = {
         });
         const ops = await OutboxRepository.getByEntity('media', item.id);
         for (const op of ops) {
-          if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmado') {
+          if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
             await db.outbox.update(op.idOperacion, {
-              estado: 'pendiente',
+              estado: 'pending',
               intentos: 0,
               proximoIntento: null,
               ultimoError: null
@@ -839,7 +845,7 @@ export const MediaSyncEngine = {
       const mediaDeleteOps = await db.outbox
         .where('entidad')
         .equals('media')
-        .filter((op) => op.tipoOperacion === 'DELETE' && op.estado !== 'confirmado' && op.estado !== 'fallido')
+        .filter((op) => op.tipoOperacion === 'DELETE' && op.estado !== 'confirmed' && op.estado !== 'failed')
         .toArray();
 
       for (const op of mediaDeleteOps) {
@@ -906,7 +912,7 @@ export const MediaSyncEngine = {
           } else if (status === 403) {
             const msg = 'No tienes permisos en el rancho para eliminar esta fotografía del servidor.';
             await db.outbox.update(op.idOperacion, {
-              estado: 'fallido',
+              estado: 'failed',
               intentos: op.intentos + 1,
               ultimoError: msg,
               proximoIntento: null
@@ -926,7 +932,7 @@ export const MediaSyncEngine = {
               err instanceof ApiError ? err.retryAfterMs : null
             );
             await db.outbox.update(op.idOperacion, {
-              estado: nextAttempt >= MAX_MEDIA_UPLOAD_RETRIES ? 'fallido' : 'pendiente',
+              estado: nextAttempt >= MAX_MEDIA_UPLOAD_RETRIES ? 'failed' : 'retryable',
               intentos: nextAttempt,
               ultimoError: msg,
               proximoIntento: nextAttempt >= MAX_MEDIA_UPLOAD_RETRIES ? null : nextRetry

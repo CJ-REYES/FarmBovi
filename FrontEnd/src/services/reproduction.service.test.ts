@@ -170,7 +170,7 @@ describe('ReproductionService — Integración REST + sincronización offline-fi
         resultado: null,
         observaciones: null
       },
-      estado: 'pendiente',
+      estado: 'pending',
       intentos: 0,
       ultimoError: null,
       proximoIntento: null,

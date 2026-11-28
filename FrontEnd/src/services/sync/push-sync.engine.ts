@@ -9,7 +9,8 @@ import type {
 } from '../../lib/database/schema';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
-  OutboxRepository
+  OutboxRepository,
+  resolveEntitySyncStatusFromRemainingOps
 } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import { isValidGuid } from '../cattle.validation';
@@ -29,6 +30,9 @@ export interface PushCycleSummary {
     | 'nothing_to_push';
   confirmedCount: number;
   alreadyProcessedCount: number;
+  reconciledConfirmedCount?: number;
+  reconciledNotFoundCount?: number;
+  unknownResultCount?: number;
   conflictCount: number;
   validationErrorCount: number;
   transientErrorCount: number;
@@ -317,23 +321,181 @@ export const PushSyncEngine = {
    * Ejecuta un ciclo completo de sincronización saliente (Push) garantizando
    * exclusión mutua para evitar envíos paralelos duplicados.
    */
-  async pushPendingOperations(): Promise<PushCycleSummary> {
+  async pushPendingOperations(options?: {
+    ignoreReconciliationBackoff?: boolean;
+  }): Promise<PushCycleSummary> {
     if (activePushPromise) {
       return await activePushPromise;
     }
 
-    activePushPromise = this.executePushCycle().finally(() => {
+    activePushPromise = this.executePushCycle(options).finally(() => {
       activePushPromise = null;
     });
 
     return await activePushPromise;
   },
 
-  async executePushCycle(): Promise<PushCycleSummary> {
+  /**
+   * Reconcilia operaciones en estado `unknown_result` consultando explícitamente
+   * `GET /api/sync/operaciones/{idOperacion}` antes de intentar reenviarlas por Push.
+   */
+  async reconcileUnknownResultOperations(
+    summary: PushCycleSummary,
+    authorizedRanchIds: ReadonlySet<string> | null,
+    ignoreBackoff = false
+  ): Promise<'continue' | 'offline' | 'auth_required' | 'network_down'> {
+    const reconcilableOps = (
+      await OutboxRepository.getReconcilableOperations(new Date().toISOString(), ignoreBackoff)
+    ).filter((op) => BACKEND_PUSH_SUPPORTED_ENTITIES.has(op.entidad));
+
+    if (reconcilableOps.length === 0) {
+      return 'continue';
+    }
+
+    const orderedOps = [...reconcilableOps].sort((a, b) => {
+      const prioA = ENTITY_SYNC_PRIORITY[a.entidad] ?? 99;
+      const prioB = ENTITY_SYNC_PRIORITY[b.entidad] ?? 99;
+      if (prioA !== prioB) return prioA - prioB;
+      return a.fechaCreacion.localeCompare(b.fechaCreacion);
+    });
+
+    for (const op of orderedOps) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return 'offline';
+      }
+
+      if (inFlightOperationIds.has(op.idOperacion)) {
+        continue;
+      }
+
+      const entityTable = getEntityTable(op.entidad);
+      const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
+      const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
+
+      if (
+        authorizedRanchIds !== null &&
+        op.entidad !== 'ranches' &&
+        resolvedRanchId &&
+        !authorizedRanchIds.has(resolvedRanchId)
+      ) {
+        summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
+        continue;
+      }
+
+      inFlightOperationIds.add(op.idOperacion);
+      try {
+        const probe = await SyncHttpClient.getOperationStatus(op.idOperacion, op.idEntidad);
+
+        if (probe.status === 'AUTH_REQUIRED') {
+          summary.authErrorCount = (summary.authErrorCount ?? 0) + 1;
+          await OutboxRepository.markUnknownResult({
+            idOperacion: op.idOperacion,
+            mensaje:
+              probe.mensaje ||
+              'Sesión expirada (401). Inicia sesión nuevamente para verificar esta operación.',
+            nextRetryIso: null,
+            incrementReconcileAttempt: false
+          });
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message: probe.mensaje || 'Sesión expirada durante reconciliación.',
+            code: 401,
+            ranchId: resolvedRanchId
+          });
+          return 'auth_required';
+        }
+
+        if (probe.status === 'APPLIED') {
+          await this.applyConfirmedOutcome(
+            op,
+            {
+              idOperacion: op.idOperacion,
+              entidad: probe.entidad ?? op.entidad,
+              idEntidad: op.idEntidad,
+              resultado: 'ALREADY_PROCESSED',
+              remoteId: probe.idRegistro ?? latestEntity?.remoteId ?? op.idEntidad,
+              versionServidor: probe.versionServidor ?? null,
+              estadoServidor: probe.estadoServidor ?? null,
+              procesadoEnServidor: probe.aplicadoEn ?? undefined
+            },
+            probe.eliminado === true
+          );
+          await SyncMetadataRepository.recordSuccess(op.entidad, 'push', resolvedRanchId);
+          summary.confirmedCount++;
+          summary.alreadyProcessedCount++;
+          summary.reconciledConfirmedCount = (summary.reconciledConfirmedCount ?? 0) + 1;
+          continue;
+        }
+
+        if (probe.status === 'NOT_FOUND') {
+          await OutboxRepository.markReconciledNotFound({
+            idOperacion: op.idOperacion,
+            mensaje:
+              'Reconciliación confirmada: el servidor no registró la operación. Lista para reintento seguro con el mismo idOperacion.'
+          });
+          summary.reconciledNotFoundCount = (summary.reconciledNotFoundCount ?? 0) + 1;
+          continue;
+        }
+
+        if (probe.status === 'FORBIDDEN') {
+          await OutboxRepository.markUnknownResult({
+            idOperacion: op.idOperacion,
+            mensaje:
+              probe.mensaje ||
+              'Sin permisos para consultar esta operación en el rancho seleccionado.',
+            nextRetryIso: null,
+            incrementReconcileAttempt: true
+          });
+          summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
+          continue;
+        }
+
+        // UNKNOWN: servidor no disponible o respuesta no concluyente -> conservar en `unknown_result`
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          await OutboxRepository.markUnknownResult({
+            idOperacion: op.idOperacion,
+            mensaje:
+              'Sin conexión durante la reconciliación. Se verificará automáticamente al recuperar red.',
+            nextRetryIso: null,
+            incrementReconcileAttempt: false
+          });
+          summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
+          return 'offline';
+        }
+
+        const backoffMs = this.calculateBackoffMs(op.intentosReconciliacion ?? 0);
+        const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
+        await OutboxRepository.markUnknownResult({
+          idOperacion: op.idOperacion,
+          mensaje:
+            probe.mensaje ||
+            'No se pudo determinar el estado de la operación en el servidor. Se volverá a consultar automáticamente.',
+          nextRetryIso,
+          incrementReconcileAttempt: true
+        });
+        summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
+
+        if (probe.codigoHttp === 0) {
+          return 'network_down';
+        }
+      } finally {
+        inFlightOperationIds.delete(op.idOperacion);
+      }
+    }
+
+    return 'continue';
+  },
+
+  async executePushCycle(options?: {
+    ignoreReconciliationBackoff?: boolean;
+  }): Promise<PushCycleSummary> {
     const summary: PushCycleSummary = {
       status: 'completed',
       confirmedCount: 0,
       alreadyProcessedCount: 0,
+      reconciledConfirmedCount: 0,
+      reconciledNotFoundCount: 0,
+      unknownResultCount: 0,
       conflictCount: 0,
       validationErrorCount: 0,
       transientErrorCount: 0,
@@ -346,16 +508,8 @@ export const PushSyncEngine = {
       return { ...summary, status: 'offline' };
     }
 
-    // Recuperar operaciones que quedaron en 'en_proceso' tras un cierre inesperado
+    // Recuperar operaciones que quedaron en 'processing' tras cierre inesperado (-> 'unknown_result' si ya se enviaron)
     await OutboxRepository.recoverInterruptedOperations(inFlightOperationIds);
-
-    const allDispatchableOps = await OutboxRepository.getDispatchableOperations();
-    const dispatchableOps = allDispatchableOps.filter((op) =>
-      BACKEND_PUSH_SUPPORTED_ENTITIES.has(op.entidad)
-    );
-    if (dispatchableOps.length === 0) {
-      return { ...summary, status: 'nothing_to_push' };
-    }
 
     // Verificar si el endpoint real de Push existe en el backend; nunca simular confirmación
     const availability = SyncHttpClient.getEndpointAvailability();
@@ -365,6 +519,35 @@ export const PushSyncEngine = {
 
     // Leer ranchos autorizados de la sesión activa (si existe) para no enviar ops de otra cuenta
     const authorizedRanchIds = readAuthorizedSessionRanchIds();
+
+    // FASE 1: Reconciliar operaciones cuyo resultado quedó desconocido (`unknown_result`)
+    const reconcileOutcome = await this.reconcileUnknownResultOperations(
+      summary,
+      authorizedRanchIds,
+      options?.ignoreReconciliationBackoff === true
+    );
+    if (reconcileOutcome === 'offline') {
+      return { ...summary, status: 'offline' };
+    }
+    if (reconcileOutcome === 'auth_required') {
+      return { ...summary, status: 'auth_required' };
+    }
+    if (reconcileOutcome === 'network_down') {
+      return summary;
+    }
+
+    // FASE 2: Despachar operaciones `pending` y `retryable` (incluyendo las recién marcadas NOT_FOUND)
+    const allDispatchableOps = await OutboxRepository.getDispatchableOperations();
+    const dispatchableOps = allDispatchableOps.filter((op) =>
+      BACKEND_PUSH_SUPPORTED_ENTITIES.has(op.entidad)
+    );
+    if (dispatchableOps.length === 0) {
+      const didReconcileWork =
+        (summary.reconciledConfirmedCount ?? 0) > 0 ||
+        (summary.reconciledNotFoundCount ?? 0) > 0 ||
+        (summary.unknownResultCount ?? 0) > 0;
+      return { ...summary, status: didReconcileWork ? 'completed' : 'nothing_to_push' };
+    }
 
     // Agrupar por entidad exacta `${entidad}:${idEntidad}` conservando orden cronológico estricto
     const entityStreams = new Map<string, LocalOutboxQueue[]>();
@@ -390,9 +573,9 @@ export const PushSyncEngine = {
       const firstOp = streamOps[0];
 
       // Verificar si existen operaciones previas no confirmadas para la misma entidad
-      // (ej. un conflicto abierto, un error de validación previo o un backoff pendiente)
+      // (ej. un conflicto abierto, un error de validación previo, `unknown_result` o backoff pendiente)
       const allEntityOps = await OutboxRepository.getByEntity(firstOp.entidad, firstOp.idEntidad);
-      const unconfirmedEntityOps = allEntityOps.filter((op) => op.estado !== 'confirmado');
+      const unconfirmedEntityOps = allEntityOps.filter((op) => op.estado !== 'confirmed');
 
       let blockedByEarlierUnconfirmed = false;
 
@@ -402,9 +585,6 @@ export const PushSyncEngine = {
           continue;
         }
 
-        // Si la primera operación no confirmada de esta entidad es distinta de `op`,
-        // significa que hay una operación anterior bloqueada (conflicto/validación/backoff):
-        // no se puede adelantar `op` porque rompería el orden causal de la entidad.
         if (
           unconfirmedEntityOps.length > 0 &&
           unconfirmedEntityOps[0].idOperacion !== op.idOperacion
@@ -419,13 +599,15 @@ export const PushSyncEngine = {
           continue;
         }
 
-        // Si durante el ciclo se perdió la conexión, detener el envío sin perder operaciones
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           summary.status = 'offline';
           return summary;
         }
 
-        const outcome = await this.processSingleOperation(op, authorizedRanchIds);
+        // Releer la operación desde IndexedDB por si una operación anterior confirmada en este ciclo
+        // actualizó su `versionBase` encadenada.
+        const freshOp = (await db.outbox.get(op.idOperacion)) ?? op;
+        const outcome = await this.processSingleOperation(freshOp, authorizedRanchIds);
 
         if (outcome === 'ACCEPTED') {
           summary.confirmedCount++;
@@ -444,8 +626,13 @@ export const PushSyncEngine = {
           summary.status = 'offline';
           return summary;
         } else if (outcome === 'NETWORK_DOWN') {
+          summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
           summary.transientErrorCount++;
           return summary;
+        } else if (outcome === 'UNKNOWN_RESULT') {
+          summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
+          summary.transientErrorCount++;
+          blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'FOREIGN_RANCH_SKIPPED') {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
           blockedByEarlierUnconfirmed = true;
@@ -474,12 +661,14 @@ export const PushSyncEngine = {
     | 'CONFLICT'
     | 'VALIDATION_ERROR'
     | 'TRANSIENT_ERROR'
+    | 'UNKNOWN_RESULT'
     | 'AUTH_ERROR'
     | 'OFFLINE_INTERRUPTED'
     | 'NETWORK_DOWN'
     | 'FOREIGN_RANCH_SKIPPED'
   > {
     inFlightOperationIds.add(op.idOperacion);
+    let dispatchedToNetwork = false;
 
     try {
       const acquired = await OutboxRepository.markInProgress(op.idOperacion);
@@ -487,8 +676,6 @@ export const PushSyncEngine = {
         return 'TRANSIENT_ERROR';
       }
 
-      // Leer el registro local más reciente para obtener remoteId o serverVersion actualizados
-      // por operaciones previas de la misma entidad confirmadas en este mismo ciclo
       const entityTable = getEntityTable(op.entidad);
       const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
 
@@ -497,8 +684,6 @@ export const PushSyncEngine = {
           ? op.versionBase
           : (latestEntity?.serverVersion ?? null);
 
-      // Protección contra operaciones huérfanas sin versionBase (p. ej. DELETE/UPDATE heredados
-      // cuyo CREATE nunca se confirmó en el servidor o fue descartado): evita HTTP 400 repetidos.
       if (op.tipoOperacion === 'DELETE' && effectiveVersionBase === null && !latestEntity?.remoteId) {
         await OutboxRepository.discardOperation(op.idOperacion, { allowInProgress: true });
         return 'ALREADY_PROCESSED';
@@ -525,8 +710,6 @@ export const PushSyncEngine = {
 
       const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
 
-      // Protección multi-usuario: si hay sesión activa con ranchos autorizados y la operación
-      // pertenece a un rancho ajeno (p. ej. cambio de cuenta), conservarla intacta sin enviarla ni quemar reintentos.
       if (
         authorizedRanchIds !== null &&
         op.entidad !== 'ranches' &&
@@ -534,7 +717,7 @@ export const PushSyncEngine = {
         !authorizedRanchIds.has(resolvedRanchId)
       ) {
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente',
+          estado: 'pending',
           proximoIntento: null
         });
         return 'FOREIGN_RANCH_SKIPPED';
@@ -558,8 +741,7 @@ export const PushSyncEngine = {
         return 'TRANSIENT_ERROR';
       }
 
-      // Asegurar que `idDispositivo` y `idRancho` queden persistidos en el registro de Outbox
-      // antes del primer envío para garantizar el mismo hash de idempotencia entre reinicios.
+      // Persistir `idDispositivo` y `idRancho` antes del primer envío para estabilidad del HashSolicitud
       const stableDeviceId = op.idDispositivo || getOrCreateDeviceId();
       const outboxMetaPatch: Partial<LocalOutboxQueue> = {};
       if (resolvedRanchId && op.idRancho !== resolvedRanchId) {
@@ -573,7 +755,7 @@ export const PushSyncEngine = {
       }
 
       const effectiveOp: LocalOutboxQueue = {
-        ...op,
+        ...acquired,
         versionBase: effectiveVersionBase,
         idRancho: resolvedRanchId ?? op.idRancho ?? null,
         idDispositivo: stableDeviceId
@@ -585,15 +767,16 @@ export const PushSyncEngine = {
         resolvedRanchId
       );
 
+      dispatchedToNetwork = true;
       const result = await SyncHttpClient.sendOperation(dto);
 
-      // 1. Expiración de JWT (401): pausar limpiamente sin quemar intentos ni borrar la operación
+      // 1. Expiración de JWT (401): rechazada antes de procesar -> pausar limpiamente en 'pending'
       if (result.codigoHttp === 401) {
         const authMessage =
           result.mensaje?.trim() ||
           'Sesión expirada (401). Inicia sesión nuevamente para continuar sincronizando.';
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente',
+          estado: 'pending',
           ultimoError: authMessage,
           proximoIntento: null
         });
@@ -606,18 +789,19 @@ export const PushSyncEngine = {
         return 'AUTH_ERROR';
       }
 
-      // 2. Caída de conexión durante el envío Push: revertir a 'pendiente' intacta para reintentar al reconectar
+      // 2. Caída de conexión tras iniciar el envío Push: pasar a `unknown_result` (no asumir ni aplicada ni perdida)
       if (
-        result.resultado === 'TRANSIENT_ERROR' &&
+        (result.resultado === 'UNKNOWN_RESULT' || result.resultado === 'TRANSIENT_ERROR') &&
         typeof navigator !== 'undefined' &&
         !navigator.onLine
       ) {
         const offlineMessage =
-          'Conexión perdida durante el envío. La operación permanece intacta y se reintentará al reconectar.';
-        await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente',
-          ultimoError: offlineMessage,
-          proximoIntento: null
+          'Conexión perdida durante el envío. La operación queda en verificación (unknown_result) para reconciliar con el servidor al reconectar.';
+        await OutboxRepository.markUnknownResult({
+          idOperacion: op.idOperacion,
+          mensaje: offlineMessage,
+          nextRetryIso: null,
+          incrementReconcileAttempt: false
         });
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
@@ -657,6 +841,21 @@ export const PushSyncEngine = {
           });
           return 'VALIDATION_ERROR';
         }
+        case 'UNKNOWN_RESULT': {
+          await this.applyUnknownResultOutcome(effectiveOp, result);
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message:
+              result.mensaje?.trim() ||
+              'Respuesta no recibida del servidor; la operación queda en estado unknown_result para reconciliación.',
+            code: result.codigoHttp ?? null,
+            ranchId: resolvedRanchId
+          });
+          if (result.codigoHttp === 0) {
+            return 'NETWORK_DOWN';
+          }
+          return 'UNKNOWN_RESULT';
+        }
         case 'TRANSIENT_ERROR':
         default: {
           await this.applyTransientErrorOutcome(effectiveOp, result);
@@ -667,8 +866,6 @@ export const PushSyncEngine = {
             code: result.codigoHttp ?? null,
             ranchId: resolvedRanchId
           });
-          // Si el servidor es inalcanzable (status 0), detener el resto del lote en este ciclo
-          // para no consumir reintentos en cascada sobre operaciones independientes.
           if (result.codigoHttp === 0) {
             return 'NETWORK_DOWN';
           }
@@ -679,11 +876,43 @@ export const PushSyncEngine = {
       const errorMessage =
         err instanceof Error
           ? err.message
-          : 'Error inesperado durante el envío de la operación.';
+          : 'Error inesperado durante el envío o confirmación local de la operación.';
+
+      // Escenario I / fallo tras el envío (incluida falla de confirmación local en IndexedDB):
+      // preservar la operación como `unknown_result` para que el próximo ciclo la reconcilie con el servidor.
+      if (dispatchedToNetwork) {
+        const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+        const nextRetryIso = isOfflineNow
+          ? null
+          : new Date(Date.now() + this.calculateBackoffMs(op.intentosReconciliacion ?? 0)).toISOString();
+        try {
+          await OutboxRepository.markUnknownResult({
+            idOperacion: op.idOperacion,
+            mensaje: isOfflineNow
+              ? 'Conexión perdida durante la confirmación local. Pendiente de reconciliación al reconectar.'
+              : `No se pudo completar la confirmación local (${errorMessage}). Pendiente de reconciliación.`,
+            nextRetryIso,
+            incrementReconcileAttempt: false
+          });
+        } catch {
+          // Si la BD también falló en el rollback, `recoverInterruptedOperations` moverá `processing` -> `unknown_result`
+        }
+        try {
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message: errorMessage,
+            ranchId: op.idRancho ?? null
+          });
+        } catch {
+          // Ignorar fallo secundario de metadata
+        }
+        return isOfflineNow ? 'OFFLINE_INTERRUPTED' : 'UNKNOWN_RESULT';
+      }
+
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         await db.outbox.update(op.idOperacion, {
-          estado: 'pendiente',
-          ultimoError: 'Conexión perdida durante el envío.',
+          estado: 'pending',
+          ultimoError: 'Conexión perdida antes del envío.',
           proximoIntento: null
         });
         return 'OFFLINE_INTERRUPTED';
@@ -707,53 +936,47 @@ export const PushSyncEngine = {
   },
 
   /**
-   * Marca la operación como 'confirmado' en db.outbox y actualiza el registro local
-   * existente (por su UUID) con remoteId y serverVersion sin duplicar registros.
+   * Marca la operación como 'confirmed' en db.outbox y actualiza el registro local
+   * existente (por su UUID) con remoteId y serverVersion sin duplicar registros,
+   * encadenando versionBase en operaciones locales posteriores de la misma entidad.
    */
   async applyConfirmedOutcome(
     op: LocalOutboxQueue,
+    result: SyncOperationResultDto,
+    eliminado = false
+  ): Promise<void> {
+    await OutboxRepository.markConfirmed({
+      idOperacion: op.idOperacion,
+      remoteId: result.remoteId,
+      versionServidor: result.versionServidor,
+      eliminado: eliminado || op.tipoOperacion === 'DELETE',
+      aplicadoEn: result.procesadoEnServidor ?? null
+    });
+  },
+
+  async applyUnknownResultOutcome(
+    op: LocalOutboxQueue,
     result: SyncOperationResultDto
   ): Promise<void> {
-    const entityTable = getEntityTable(op.entidad);
-    const tablesToLock = entityTable ? [db.outbox, entityTable] : [db.outbox];
+    const rawMessage =
+      result.mensaje?.trim() ||
+      'No se recibió confirmación del servidor tras el envío; se consultará su estado antes de reintentar.';
+    const backoffMs =
+      result.retryAfterMs && result.retryAfterMs > 0
+        ? result.retryAfterMs
+        : this.calculateBackoffMs(op.intentosReconciliacion ?? 0);
+    const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
 
-    await db.transaction('rw', tablesToLock, async () => {
-      await db.outbox.update(op.idOperacion, {
-        estado: 'confirmado',
-        ultimoError: null,
-        proximoIntento: null
-      });
-
-      if (!entityTable) return;
-
-      const localRecord = await entityTable.get(op.idEntidad);
-      if (!localRecord) return;
-
-      // Verificar si quedan operaciones posteriores aún sin confirmar para esta misma entidad
-      const remainingOps = await db.outbox
-        .where('idEntidad')
-        .equals(op.idEntidad)
-        .filter((item) => item.entidad === op.entidad && item.estado !== 'confirmado')
-        .count();
-
-      const updates: Partial<BaseLocalEntity> = {
-        syncStatus: remainingOps === 0 ? 'synced' : 'pending'
-      };
-
-      if (result.remoteId !== null && result.remoteId !== undefined) {
-        updates.remoteId = result.remoteId;
-      }
-
-      if (result.versionServidor !== null && result.versionServidor !== undefined) {
-        updates.serverVersion = result.versionServidor;
-      }
-
-      await entityTable.update(op.idEntidad, updates as unknown as UpdateSpec<BaseLocalEntity>);
+    await OutboxRepository.markUnknownResult({
+      idOperacion: op.idOperacion,
+      mensaje: rawMessage,
+      nextRetryIso,
+      incrementReconcileAttempt: false
     });
   },
 
   /**
-   * Conserva la operación en estado 'conflicto', crea un conflicto persistente
+   * Conserva la operación en estado 'conflict', crea un conflicto persistente
    * en db.syncConflicts y marca la entidad local como 'conflict' sin borrar cambios.
    */
   async applyConflictOutcome(
@@ -772,7 +995,7 @@ export const PushSyncEngine = {
         'Conflicto de versión: el registro fue modificado en el servidor.';
 
       await db.outbox.update(op.idOperacion, {
-        estado: 'conflicto',
+        estado: 'conflict',
         intentos: op.intentos + 1,
         ultimoError: message,
         proximoIntento: null
@@ -792,7 +1015,7 @@ export const PushSyncEngine = {
         remoteId: result.remoteId ?? localRecord?.remoteId ?? null,
         operacionLocal: {
           ...op,
-          estado: 'conflicto',
+          estado: 'conflict',
           intentos: op.intentos + 1,
           ultimoError: message,
           proximoIntento: null
@@ -832,8 +1055,8 @@ export const PushSyncEngine = {
   },
 
   /**
-   * Registra el error de validación en db.outbox sin crear un conflicto de sincronización
-   * y sin programar reintentos automáticos infinitos (proximoIntento = null).
+   * Registra el error de validación definitivo (`failed`) en db.outbox sin crear conflicto
+   * y sin eliminar la operación automáticamente.
    */
   async applyValidationErrorOutcome(
     op: LocalOutboxQueue,
@@ -845,7 +1068,7 @@ export const PushSyncEngine = {
 
     await db.transaction('rw', tablesToLock, async () => {
       await db.outbox.update(op.idOperacion, {
-        estado: 'fallido',
+        estado: 'failed',
         intentos: op.intentos + 1,
         ultimoError: formattedMessage,
         proximoIntento: null
@@ -854,8 +1077,13 @@ export const PushSyncEngine = {
       if (entityTable) {
         const localRecord = await entityTable.get(op.idEntidad);
         if (localRecord) {
+          const siblingOps = await db.outbox
+            .where('[entidad+idEntidad]')
+            .equals([op.entidad, op.idEntidad])
+            .filter((item) => item.estado !== 'confirmed')
+            .toArray();
           const entityUpdates: Partial<BaseLocalEntity> = {
-            syncStatus: 'error'
+            syncStatus: resolveEntitySyncStatusFromRemainingOps(siblingOps)
           };
           await entityTable.update(
             op.idEntidad,
@@ -867,39 +1095,31 @@ export const PushSyncEngine = {
   },
 
   /**
-   * Conserva la operación intacta con su mismo idOperacion y programa el siguiente
-   * reintento mediante espera progresiva hasta alcanzar MAX_PUSH_RETRY_ATTEMPTS.
+   * Conserva la operación intacta con su mismo idOperacion en estado `retryable`
+   * y programa el siguiente reintento con espera exponencial hasta MAX_PUSH_RETRY_ATTEMPTS
+   * (pasando a `failed` si se agotan los reintentos).
    */
   async applyTransientErrorOutcome(
     op: LocalOutboxQueue,
     result: SyncOperationResultDto
   ): Promise<void> {
-    const nextAttempts = op.intentos + 1;
     const rawMessage =
       result.mensaje?.trim() || 'Error temporal de red o disponibilidad del servidor.';
-
-    if (nextAttempts >= MAX_PUSH_RETRY_ATTEMPTS) {
-      await db.outbox.update(op.idOperacion, {
-        estado: 'fallido',
-        intentos: nextAttempts,
-        ultimoError: `Límite de ${MAX_PUSH_RETRY_ATTEMPTS} reintentos alcanzado. Último error: ${rawMessage}`,
-        proximoIntento: null
-      });
-      return;
-    }
 
     const backoffMs =
       result.retryAfterMs && result.retryAfterMs > 0
         ? result.retryAfterMs
         : this.calculateBackoffMs(op.intentos);
 
-    const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
+    const nextRetryIso =
+      op.intentos + 1 >= MAX_PUSH_RETRY_ATTEMPTS
+        ? null
+        : new Date(Date.now() + backoffMs).toISOString();
 
-    await db.outbox.update(op.idOperacion, {
-      estado: 'fallido',
-      intentos: nextAttempts,
-      ultimoError: rawMessage,
-      proximoIntento: nextRetryIso
+    await OutboxRepository.markRetryable({
+      idOperacion: op.idOperacion,
+      mensaje: rawMessage,
+      nextRetryIso
     });
   }
 };

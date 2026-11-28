@@ -127,11 +127,12 @@ class ReproductionTransactionalRepository extends BaseTransactionalRepository<Lo
     const entityOps = await db.outbox
       .where('idEntidad')
       .equals(existing.id)
-      .filter((op) => op.entidad === 'reproductionRecords' && op.estado !== 'confirmado')
+      .filter((op) => op.entidad === 'reproductionRecords' && op.estado !== 'confirmed')
       .toArray();
 
     const hasFailedOps =
-      existing.syncStatus === 'error' || entityOps.some((op) => op.estado === 'fallido');
+      existing.syncStatus === 'error' ||
+      entityOps.some((op) => op.estado === 'failed' || op.estado === 'retryable');
 
     if (!hasFailedOps) {
       return await this.update(existing.id, changes, payload);
@@ -214,7 +215,7 @@ class ReproductionTransactionalRepository extends BaseTransactionalRepository<Lo
           await db.outbox
             .where('entidad')
             .equals('reproductionRecords')
-            .filter((op) => op.estado !== 'confirmado')
+            .filter((op) => op.estado !== 'confirmed')
             .toArray()
         ).map((op) => op.idEntidad)
       );

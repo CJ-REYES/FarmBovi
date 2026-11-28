@@ -211,7 +211,7 @@ describe('PhotoCaptureService — Validaciones, Blob en IndexedDB y cola pendien
     const outboxOps = await OutboxRepository.getByEntity('media', saved.photo.id);
     expect(outboxOps).toHaveLength(1);
     expect(outboxOps[0].tipoOperacion).toBe('CREATE');
-    expect(outboxOps[0].estado).toBe('pendiente');
+    expect(outboxOps[0].estado).toBe('pending');
     expect(outboxOps[0].idRancho).toBe(RANCH_ID);
 
     // Simular cierre y reapertura de la aplicación
@@ -284,7 +284,7 @@ describe('PhotoCaptureService — Validaciones, Blob en IndexedDB y cola pendien
 
     const ops = await OutboxRepository.getByEntity('media', saved.photo.id);
     expect(ops).toHaveLength(1);
-    expect(ops[0].estado).toBe('confirmado');
+    expect(ops[0].estado).toBe('confirmed');
 
     window.sessionStorage.clear();
     vi.restoreAllMocks();

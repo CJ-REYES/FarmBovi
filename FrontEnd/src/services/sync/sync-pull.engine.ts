@@ -3,6 +3,7 @@ import { ApiError } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
+import { resolveEntitySyncStatusFromRemainingOps } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type {
   BaseLocalEntity,
@@ -32,6 +33,7 @@ export interface PullEntitySummary {
   pagesProcessed: number;
   appliedCount: number;
   deletedCount: number;
+  reconciledCount?: number;
   conflictCount: number;
   skippedPendingCount: number;
   retriesPerformed?: number;
@@ -91,6 +93,7 @@ function waitMs(ms: number): Promise<void> {
 interface BatchApplyMetrics {
   appliedCount: number;
   deletedCount: number;
+  reconciledCount: number;
   conflictCount: number;
   skippedPendingCount: number;
   committedCheckpoint: LocalSyncCheckpoint;
@@ -135,6 +138,7 @@ export const SyncPullEngine = {
     return await db.transaction('rw', tables, async () => {
       let appliedCount = 0;
       let deletedCount = 0;
+      let reconciledCount = 0;
       let conflictCount = 0;
       let skippedPendingCount = 0;
 
@@ -164,7 +168,14 @@ export const SyncPullEngine = {
             isRemoteDelete
           });
 
-          if (outcome === 'conflict_recorded') {
+          if (outcome === 'reconciled_by_operation_id') {
+            reconciledCount++;
+            if (isRemoteDelete) {
+              deletedCount++;
+            } else {
+              appliedCount++;
+            }
+          } else if (outcome === 'conflict_recorded') {
             conflictCount++;
           } else if (outcome === 'convergent_delete_confirmed') {
             deletedCount++;
@@ -229,6 +240,7 @@ export const SyncPullEngine = {
       return {
         appliedCount,
         deletedCount,
+        reconciledCount,
         conflictCount,
         skippedPendingCount,
         committedCheckpoint: nextCheckpoint
@@ -276,15 +288,17 @@ export const SyncPullEngine = {
     const ops = await db.outbox
       .where('idEntidad')
       .equals(idEntidad)
-      .filter((op) => op.entidad === entidad && op.estado !== 'confirmado')
+      .filter((op) => op.entidad === entidad && op.estado !== 'confirmed')
       .toArray();
     return ops.sort((a, b) => a.fechaCreacion.localeCompare(b.fechaCreacion));
   },
 
   /**
-   * Protege registros con mutaciones locales pendientes:
-   * - Nunca sobrescribe los datos locales del usuario.
-   * - Si la versión o eliminación remota difiere de la base local, registra un conflicto persistente.
+   * Protege registros con mutaciones locales pendientes y reconcilia cambios propios:
+   * 1. Si `change.idOperacion` coincide con una operación local en Outbox, confirma esa operación
+   *    sin generar conflicto falso y sin sobrescribir modificaciones locales posteriores no confirmadas.
+   * 2. Nunca sobrescribe modificaciones locales pendientes de otro origen.
+   * 3. Si la versión o eliminación remota proviene de otro dispositivo y diverge, registra conflicto.
    */
   async handlePendingLocalCollision(params: {
     entidad: SyncEntityName;
@@ -293,11 +307,105 @@ export const SyncPullEngine = {
     pendingOps: LocalOutboxQueue[];
     change: SyncRemoteChangeItemDto<Record<string, unknown>>;
     isRemoteDelete: boolean;
-  }): Promise<'conflict_recorded' | 'convergent_delete_confirmed' | 'preserved_pending'> {
+  }): Promise<
+    | 'reconciled_by_operation_id'
+    | 'conflict_recorded'
+    | 'convergent_delete_confirmed'
+    | 'preserved_pending'
+  > {
     const { entidad, entityTable, existing, pendingOps, change, isRemoteDelete } = params;
     const headOp = pendingOps[0];
 
-    // Caso convergente: ambos dispositivos eliminaron el mismo registro
+    // 1. Correlación exacta por `idOperacion`: este cambio remoto corresponde a nuestra propia operación local
+    const matchedLocalOp = change.idOperacion
+      ? pendingOps.find((op) => op.idOperacion === change.idOperacion)
+      : undefined;
+
+    if (matchedLocalOp) {
+      const now = new Date().toISOString();
+      await db.outbox.update(matchedLocalOp.idOperacion, {
+        estado: 'confirmed',
+        ultimoError: null,
+        proximoIntento: null,
+        ultimaReconciliacionEn: now
+      });
+
+      // Cerrar cualquier conflicto obsoleto vinculado a esa misma operación
+      const linkedConflicts = await db.syncConflicts
+        .where('idOperacion')
+        .equals(matchedLocalOp.idOperacion)
+        .toArray();
+      for (const c of linkedConflicts) {
+        if (c.estadoResolucion === 'pendiente') {
+          await db.syncConflicts.update(c.idConflicto, {
+            estadoResolucion: 'resuelto_servidor',
+            fechaResolucion: now,
+            notasResolucion: 'Reconciliado vía Pull: idOperacion confirmado por el servidor.'
+          });
+        }
+      }
+
+      const remainingOps = pendingOps.filter(
+        (op) => op.idOperacion !== matchedLocalOp.idOperacion
+      );
+
+      // Encadenar versionBase en operaciones locales posteriores pendientes sobre el mismo registro
+      for (const sibling of remainingOps) {
+        const matchesChain =
+          (matchedLocalOp.versionBase === null && sibling.versionBase === null) ||
+          (matchedLocalOp.versionBase !== null &&
+            sibling.versionBase !== null &&
+            String(sibling.versionBase) === String(matchedLocalOp.versionBase));
+        if (
+          matchesChain &&
+          (sibling.estado === 'pending' ||
+            sibling.estado === 'retryable' ||
+            sibling.estado === 'unknown_result')
+        ) {
+          await db.outbox.update(sibling.idOperacion, {
+            versionBase: change.versionServidor
+          });
+        }
+      }
+
+      if (remainingOps.length === 0) {
+        if (isRemoteDelete) {
+          const tombstonePatch: Partial<BaseLocalEntity> = {
+            remoteId: change.remoteId,
+            deletedAt: existing.deletedAt || change.actualizadoEnServidor,
+            updatedAt: change.actualizadoEnServidor,
+            serverVersion: change.versionServidor,
+            syncStatus: 'synced'
+          };
+          await entityTable.update(
+            existing.id,
+            tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
+          );
+        } else {
+          const mappedRecord = await mapRemoteChangeToLocalEntity(entidad, change, existing);
+          await entityTable.put({
+            ...mappedRecord,
+            syncStatus: 'synced'
+          });
+        }
+      } else {
+        // Hay modificaciones locales posteriores aún no enviadas: NO sobrescribir sus campos;
+        // actualizar únicamente metadatos de versión y remoteId.
+        const metadataPatch: Partial<BaseLocalEntity> = {
+          remoteId: change.remoteId,
+          serverVersion: change.versionServidor,
+          syncStatus: resolveEntitySyncStatusFromRemainingOps(remainingOps)
+        };
+        await entityTable.update(
+          existing.id,
+          metadataPatch as unknown as UpdateSpec<BaseLocalEntity>
+        );
+      }
+
+      return 'reconciled_by_operation_id';
+    }
+
+    // 2. Caso convergente: ambos dispositivos eliminaron el mismo registro
     if (isRemoteDelete && (existing.deletedAt || headOp?.tipoOperacion === 'DELETE')) {
       const tombstonePatch: Partial<BaseLocalEntity> = {
         remoteId: change.remoteId,
@@ -314,7 +422,7 @@ export const SyncPullEngine = {
       for (const op of pendingOps) {
         if (op.tipoOperacion === 'DELETE') {
           await db.outbox.update(op.idOperacion, {
-            estado: 'confirmado',
+            estado: 'confirmed',
             ultimoError: null,
             proximoIntento: null
           });
@@ -348,7 +456,7 @@ export const SyncPullEngine = {
       return 'preserved_pending';
     }
 
-    // Divergencia real: conservar ambas versiones (local intacta + remota en syncConflicts)
+    // 3. Divergencia real (otro dispositivo modificó el registro): conservar ambas versiones
     const now = new Date().toISOString();
     const conflictType: ConflictType = isRemoteDelete
       ? 'DELETED_ON_SERVER'
@@ -375,7 +483,7 @@ export const SyncPullEngine = {
       tipoOperacion: existing.deletedAt ? 'DELETE' : 'UPDATE',
       versionBase: baseVersion,
       payload: existing,
-      estado: 'conflicto',
+      estado: 'conflict',
       fechaCreacion: now,
       intentos: 0,
       ultimoError: conflictMessage,
@@ -384,7 +492,7 @@ export const SyncPullEngine = {
 
     if (headOp) {
       await db.outbox.update(headOp.idOperacion, {
-        estado: 'conflicto',
+        estado: 'conflict',
         ultimoError: conflictMessage,
         proximoIntento: null
       });
@@ -401,7 +509,7 @@ export const SyncPullEngine = {
       entidad,
       idEntidad: existing.id,
       remoteId: change.remoteId,
-      operacionLocal: { ...syntheticOperation, estado: 'conflicto', ultimoError: conflictMessage },
+      operacionLocal: { ...syntheticOperation, estado: 'conflict', ultimoError: conflictMessage },
       datosLocales: toRecordObject(headOp?.payload ?? existing),
       versionBase: baseVersion,
       estadoServidor: isRemoteDelete
@@ -440,6 +548,7 @@ export const SyncPullEngine = {
       pagesProcessed: 0,
       appliedCount: 0,
       deletedCount: 0,
+      reconciledCount: 0,
       conflictCount: 0,
       skippedPendingCount: 0,
       retriesPerformed: 0,
@@ -524,6 +633,7 @@ export const SyncPullEngine = {
         summary.pagesProcessed++;
         summary.appliedCount += batchMetrics.appliedCount;
         summary.deletedCount += batchMetrics.deletedCount;
+        summary.reconciledCount = (summary.reconciledCount ?? 0) + batchMetrics.reconciledCount;
         summary.conflictCount += batchMetrics.conflictCount;
         summary.skippedPendingCount += batchMetrics.skippedPendingCount;
 

@@ -267,6 +267,26 @@ class ReproductionSyncServerSimulator {
       return this.handlePush(body);
     }
 
+    const opStatusMatch = url.pathname.match(/\/sync\/operaciones\/([^/]+)$/);
+    if (opStatusMatch && method === 'GET') {
+      const idOperacion = decodeURIComponent(opStatusMatch[1]);
+      const prev = this.processedOps.get(idOperacion);
+      if (!prev) {
+        return this.json(404, {
+          idOperacion,
+          estado: 'not_found',
+          aplicada: false,
+          consultadoEn: new Date().toISOString()
+        });
+      }
+      return this.json(200, {
+        ...prev,
+        estado: 'applied',
+        aplicada: true,
+        consultadoEn: new Date().toISOString()
+      });
+    }
+
     if (url.pathname.endsWith('/sync/cambios') && method === 'GET') {
       return this.handlePull(url.searchParams);
     }
@@ -694,7 +714,7 @@ describe('Reproducción E2E — Captura offline -> Push -> Pull en Dispositivo B
     const failedCycle = await PushSyncEngine.pushPendingOperations();
     expect(failedCycle.transientErrorCount).toBeGreaterThanOrEqual(1);
     const opAfter503 = await OutboxRepository.getByOperationId(firstOpId);
-    expect(opAfter503?.estado).not.toBe('confirmado');
+    expect(opAfter503?.estado).not.toBe('confirmed');
     expect(opAfter503?.idOperacion).toBe(firstOpId);
 
     // Reintento exitoso -> confirma las 3 operaciones en total sin duplicar registros

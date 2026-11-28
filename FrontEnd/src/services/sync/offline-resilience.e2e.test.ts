@@ -202,27 +202,33 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(snapOffline.isOnline).toBe(false);
     expect(snapOffline.state).toBe('offline');
 
-    // La operación sigue pendiente con el mismo idOperacion y 0 intentos quemados
+    // La operación queda en unknown_result con el mismo idOperacion y 0 intentos quemados
     const opAfterDrop = await db.outbox.get(originalOpId);
-    expect(opAfterDrop?.estado).toBe('pendiente');
+    expect(opAfterDrop?.estado).toBe('unknown_result');
     expect(opAfterDrop?.intentos).toBe(0);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('pending');
 
-    // Intento 2: regresa el internet -> envía el mismo idOperacion y confirma
+    // Intento 2: regresa el internet -> reconcilia via GET (NOT_FOUND -> retryable), reenvía el mismo idOperacion y confirma
+    const statusSpy = vi.spyOn(SyncHttpClient, 'getOperationStatus').mockResolvedValueOnce({
+      idOperacion: originalOpId,
+      status: 'NOT_FOUND',
+      codigoHttp: 404
+    });
     setNavigatorOnline(true);
     const recoveredCycle = await SyncScheduler.triggerSync('online_recovered');
     expect(recoveredCycle?.allTasksCompleted).toBe(true);
+    expect(statusSpy).toHaveBeenCalledWith(originalOpId, created.lot.id);
     expect(sendSpy).toHaveBeenCalledTimes(2);
     expect(sentOpIds[0]).toBe(originalOpId);
     expect(sentOpIds[1]).toBe(originalOpId);
 
     const opAfterRecovery = await db.outbox.get(originalOpId);
-    expect(opAfterRecovery?.estado).toBe('confirmado');
+    expect(opAfterRecovery?.estado).toBe('confirmed');
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('synced');
     expect(SyncScheduler.getSnapshot().state).toBe('synced');
   });
 
-  it('2. Reinicio del navegador tras operación/media interrumpida: recupera en_proceso y subiendo, mantiene idOperacion + idDispositivo e idempotencia ALREADY_PROCESSED', async () => {
+  it('2. Reinicio del navegador tras operación/media interrumpida: recupera processing y subiendo, mantiene idOperacion + idDispositivo e idempotencia ALREADY_PROCESSED', async () => {
     await seedRanch(RANCH_A, 'Rancho Reinicio');
     const created = await LotService.create({
       idRancho: RANCH_A,
@@ -232,9 +238,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     });
     const op = (await db.outbox.where('idEntidad').equals(created.lot.id).first())!;
 
-    // Simular cierre abrupto del navegador dejando Outbox en 'en_proceso' y Media en 'subiendo'
+    // Simular cierre abrupto del navegador dejando Outbox en 'processing' (sin envío previo) y Media en 'subiendo'
     await db.outbox.update(op.idOperacion, {
-      estado: 'en_proceso',
+      estado: 'processing',
       idDispositivo: null
     });
 
@@ -262,7 +268,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     setNavigatorOnline(false);
     await SyncScheduler.handleAppStartup();
 
-    expect((await db.outbox.get(op.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op.idOperacion))?.estado).toBe('pending');
     expect((await db.media.get(mediaId))?.estadoArchivo).toBe('pendiente_subida');
 
     // Al volver a estar en línea, reenvía con idDispositivo persistido y recibe ALREADY_PROCESSED
@@ -291,7 +297,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
 
     // Verificar que idDispositivo quedó persistido en IndexedDB y no hubo duplicados
     const persistedOp = await db.outbox.get(op.idOperacion);
-    expect(persistedOp?.estado).toBe('confirmado');
+    expect(persistedOp?.estado).toBe('confirmed');
     expect(persistedOp?.idDispositivo).toBe(capturedDeviceId);
     expect(await db.lots.count()).toBe(1);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('synced');
@@ -432,7 +438,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(firstPush.confirmedCount).toBe(0);
 
     const opAfter503 = await db.outbox.get(op.idOperacion);
-    expect(opAfter503?.estado).toBe('fallido');
+    expect(opAfter503?.estado).toBe('retryable');
     expect(opAfter503?.intentos).toBe(1);
     expect(opAfter503?.proximoIntento).toBeTruthy();
 
@@ -500,9 +506,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(pullSpy).not.toHaveBeenCalled();
 
     // Ninguna de las 2 operaciones quemó intentos ni se borró
-    expect((await db.outbox.get(op1.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op1.idOperacion))?.estado).toBe('pending');
     expect((await db.outbox.get(op1.idOperacion))?.intentos).toBe(0);
-    expect((await db.outbox.get(op2.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op2.idOperacion))?.estado).toBe('pending');
     expect((await db.outbox.get(op2.idOperacion))?.intentos).toBe(0);
 
     expect(SyncScheduler.getSnapshot().authRequired).toBe(true);
@@ -734,7 +740,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(pushSummary.skippedForeignRanchCount).toBe(1);
 
     const opA = await db.outbox.where('idEntidad').equals(pendingLotA.lot.id).first();
-    expect(opA?.estado).toBe('pendiente');
+    expect(opA?.estado).toBe('pending');
     expect(opA?.intentos).toBe(0);
   });
 
@@ -893,12 +899,12 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     const summary = await PushSyncEngine.pushPendingOperations();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(summary.confirmedCount).toBe(0);
-    expect(summary.transientErrorCount).toBe(1);
+    expect(summary.unknownResultCount).toBe(1);
 
-    // La operación sigue en Outbox (NO confirmada, NO eliminada) y el lote sigue pending
+    // La operación sigue en Outbox en unknown_result (NO confirmada, NO eliminada) y el lote sigue pending
     const persistedOp = await db.outbox.get(op.idOperacion);
     expect(persistedOp).toBeDefined();
-    expect(persistedOp?.estado).toBe('fallido');
+    expect(persistedOp?.estado).toBe('unknown_result');
     expect(persistedOp?.ultimoError).toMatch(/Respuesta del servidor no válida/i);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('pending');
   });

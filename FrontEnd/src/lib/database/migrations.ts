@@ -23,26 +23,61 @@ export function computeStableNegativeId(uuid: string): number {
   return -positive;
 }
 
-function normalizeLegacyOutboxState(rawState: unknown): OutboxOperationState {
-  switch (rawState) {
+export function migrateLegacyOutboxStateV7(
+  rawState: unknown,
+  context?: {
+    ultimoError?: string | null;
+    proximoIntento?: string | null;
+    intentos?: number;
+  }
+): OutboxOperationState {
+  const current = typeof rawState === 'string' ? rawState : 'pending';
+  const lastErr = typeof context?.ultimoError === 'string' ? context.ultimoError : '';
+  const hasRetrySchedule =
+    typeof context?.proximoIntento === 'string' && context.proximoIntento.trim().length > 0;
+  const attempts =
+    typeof context?.intentos === 'number' && Number.isFinite(context.intentos)
+      ? context.intentos
+      : 0;
+
+  switch (current) {
     case 'pendiente':
     case 'pending':
-      return 'pendiente';
+      return 'pending';
     case 'en_proceso':
-    case 'syncing':
-      return 'en_proceso';
+      // Si quedó en proceso tras cierre inesperado antes de v7, el servidor pudo haberla aplicado: reconciliar primero
+      return 'unknown_result';
+    case 'processing':
+      return 'processing';
     case 'confirmado':
     case 'confirmed':
     case 'synced':
-      return 'confirmado';
+      return 'confirmed';
     case 'conflicto':
     case 'conflict':
-      return 'conflicto';
-    case 'fallido':
+      return 'conflict';
+    case 'retryable':
+      return 'retryable';
+    case 'unknown_result':
+      return 'unknown_result';
     case 'failed':
-      return 'fallido';
+      return 'failed';
+    case 'fallido': {
+      const isExplicitValidationError = /^Validaci[oó]n rechazada:/i.test(lastErr);
+      if (isExplicitValidationError) {
+        return 'failed';
+      }
+      if (hasRetrySchedule && attempts < 8) {
+        return 'retryable';
+      }
+      if (attempts > 0) {
+        // Fallo de transporte/servidor agotado antes de existir reconciliación: verificar contra servidor primero
+        return 'unknown_result';
+      }
+      return 'failed';
+    }
     default:
-      return 'pendiente';
+      return 'pending';
   }
 }
 
@@ -142,7 +177,7 @@ export function configureMigrations(db: Dexie): void {
           tipoOperacion: normalizeLegacyOperationType(raw.tipoOperacion || raw.operation),
           versionBase: (raw.versionBase as number | string | null | undefined) ?? null,
           payload: raw.payload ?? null,
-          estado: normalizeLegacyOutboxState(raw.estado || raw.status),
+          estado: migrateLegacyOutboxStateV7(raw.estado || raw.status),
           fechaCreacion: String(raw.fechaCreacion || raw.createdAt || now),
           intentos: typeof raw.intentos === 'number'
             ? raw.intentos
@@ -421,5 +456,73 @@ export function configureMigrations(db: Dexie): void {
           }
         }
       }
+    });
+
+  // v7 (Reconciliación Transaccional de Operaciones):
+  // Migra de forma segura los estados legados en español del Outbox al ciclo de vida canónico
+  // de 7 estados (`pending`, `processing`, `confirmed`, `retryable`, `failed`, `conflict`, `unknown_result`)
+  // e inicializa campos de trazabilidad de envío y reconciliación sin perder operaciones.
+  db.version(7)
+    .stores({
+      ranches: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      cattle:
+        'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, estado, syncStatus, updatedAt, createdAt',
+      weighings:
+        'id, localNumericId, remoteId, ranchId, cattleId, sourceAnalysisJobId, fecha, syncStatus, updatedAt',
+      healthRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, tipo, fecha, syncStatus, updatedAt',
+      treatments:
+        'id, localNumericId, remoteId, ranchId, eventoSanitarioId, cattleId, estado, fechaInicio, syncStatus, updatedAt',
+      feedingRecords:
+        'id, localNumericId, remoteId, ranchId, lotId, cattleId, fecha, syncStatus, updatedAt',
+      reproductionRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, evento, fecha, syncStatus, updatedAt',
+      lots: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      movements: 'id, localNumericId, remoteId, ranchId, cattleId, fecha, syncStatus, updatedAt',
+      genealogy:
+        'id, localNumericId, remoteId, ranchId, cattleId, padreId, madreId, syncStatus, updatedAt',
+      alerts:
+        'id, localNumericId, remoteId, ranchId, cattleId, lotId, treatmentId, tipo, prioridad, estado, leida, fecha, syncStatus, updatedAt',
+      media:
+        'id, remoteId, ranchId, cattleId, idEntidadRelacionada, tipo, estadoArchivo, idOperacionSubida, fechaCaptura, syncStatus, updatedAt',
+      weighingAnalysisJobs:
+        'idTrabajo, idMedia, idBovino, ranchId, idPesajeConfirmado, estado, proximoIntento, fechaCreacion, actualizadoEn',
+      outbox:
+        'id, &idOperacion, entidad, idEntidad, [entidad+idEntidad], tipoOperacion, estado, fechaCreacion, proximoIntento',
+      syncConflicts:
+        'idConflicto, idOperacion, entidad, idEntidad, tipoConflicto, estadoResolucion, fechaDeteccion',
+      syncCheckpoints: 'entidad, cursorOpaco, actualizadoEn',
+      syncMetadata: 'entityName'
+    })
+    .upgrade(async (tx) => {
+      const outboxTable = tx.table<Record<string, unknown>, string>('outbox');
+      await outboxTable.toCollection().modify((raw) => {
+        const current = typeof raw.estado === 'string' ? raw.estado : 'pending';
+        const lastErr = typeof raw.ultimoError === 'string' ? raw.ultimoError : '';
+        const proximoIntento =
+          typeof raw.proximoIntento === 'string' ? raw.proximoIntento : null;
+        const attempts = typeof raw.intentos === 'number' && Number.isFinite(raw.intentos) ? raw.intentos : 0;
+
+        const nextState = migrateLegacyOutboxStateV7(current, {
+          ultimoError: lastErr,
+          proximoIntento,
+          intentos: attempts
+        });
+        raw.estado = nextState;
+
+        if (nextState === 'unknown_result' || nextState === 'failed') {
+          raw.proximoIntento = null;
+        }
+
+        if (raw.ultimoEnvioEn === undefined) {
+          raw.ultimoEnvioEn = attempts > 0 || raw.estado === 'unknown_result' ? (raw.fechaCreacion ?? null) : null;
+        }
+        if (raw.ultimaReconciliacionEn === undefined) {
+          raw.ultimaReconciliacionEn = null;
+        }
+        if (raw.intentosReconciliacion === undefined) {
+          raw.intentosReconciliacion = 0;
+        }
+      });
     });
 }

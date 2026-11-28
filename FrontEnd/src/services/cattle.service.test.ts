@@ -120,7 +120,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
     const ops = await OutboxRepository.getByEntity('cattle', result.animal.id);
     expect(ops).toHaveLength(1);
     expect(ops[0].tipoOperacion).toBe('CREATE');
-    expect(ops[0].estado).toBe('pendiente');
+    expect(ops[0].estado).toBe('pending');
     expect(ops[0].payload).toMatchObject({
       idAnimal: result.animal.id,
       idRancho: RANCH_ID,
@@ -401,7 +401,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
       idRancho: RANCH_ID,
       payload: { idAnimal: orphanId, arete: 'ORF-01' }
     });
-    await db.outbox.update(createOp.idOperacion, { estado: 'fallido', ultimoError: 'Arete duplicado' });
+    await db.outbox.update(createOp.idOperacion, { estado: 'failed', ultimoError: 'Arete duplicado' });
 
     await OutboxRepository.enqueue({
       entidad: 'cattle',

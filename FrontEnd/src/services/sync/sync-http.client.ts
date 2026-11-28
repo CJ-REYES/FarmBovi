@@ -14,12 +14,14 @@ import type {
   SyncBatchPushResponseDto,
   SyncConflictFieldDiffDto,
   SyncEndpointsConfig,
+  SyncOperationReconciliationResultDto,
   SyncOperationRequestDto,
   SyncOperationResultDto,
   SyncPullRequestDto,
   SyncPullResponseDto
 } from '../../types/sync-contracts';
 import {
+  validateOperationStatusResponse,
   validateSyncBatchPushResponse,
   validateSyncOperationResult,
   validateSyncPullResponse
@@ -1069,12 +1071,26 @@ function mapHttpErrorToOperationResult(
       };
     }
 
-    // 408, 429, 500, 502, 503, 504, status 0 (red/timeout) o respuestas malformadas
+    // 429 Too Many Requests: rechazado antes de aplicar -> reintento seguro con Retry-After
+    if (err.status === 429) {
+      return {
+        idOperacion: dto.idOperacion,
+        entidad: dto.entidad,
+        idEntidad: dto.idEntidad,
+        resultado: 'TRANSIENT_ERROR',
+        mensaje: err.message,
+        codigoHttp: err.status,
+        retryAfterMs: err.retryAfterMs
+      };
+    }
+
+    // 0 (red/timeout/respuesta perdida), 408, 500, 502, 503, 504: el servidor pudo haber aplicado la operación
+    // antes de perder la respuesta -> clasificar como UNKNOWN_RESULT para reconciliar vía GET antes de reenviar.
     return {
       idOperacion: dto.idOperacion,
       entidad: dto.entidad,
       idEntidad: dto.idEntidad,
-      resultado: 'TRANSIENT_ERROR',
+      resultado: 'UNKNOWN_RESULT',
       mensaje: err.message,
       codigoHttp: err.status,
       retryAfterMs: err.retryAfterMs
@@ -1085,7 +1101,7 @@ function mapHttpErrorToOperationResult(
     idOperacion: dto.idOperacion,
     entidad: dto.entidad,
     idEntidad: dto.idEntidad,
-    resultado: 'TRANSIENT_ERROR',
+    resultado: 'UNKNOWN_RESULT',
     mensaje:
       err instanceof Error
         ? err.message
@@ -1175,8 +1191,8 @@ export const SyncHttpClient = {
           idOperacion: dto.idOperacion,
           entidad: dto.entidad,
           idEntidad: dto.idEntidad,
-          resultado: 'TRANSIENT_ERROR',
-          mensaje: `Respuesta del servidor no válida: ${validation.reason}`,
+          resultado: 'UNKNOWN_RESULT',
+          mensaje: `Respuesta del servidor no válida tras el envío (requiere reconciliación): ${validation.reason}`,
           codigoHttp: response.status
         };
       }
@@ -1187,6 +1203,110 @@ export const SyncHttpClient = {
       };
     } catch (err) {
       return mapHttpErrorToOperationResult(dto, err);
+    }
+  },
+
+  /**
+   * Consulta el resultado idempotente definitivo de una operación individual en el servidor
+   * (`GET /api/sync/operaciones/{idOperacion}`) para reconciliar operaciones en `unknown_result`.
+   */
+  async getOperationStatus(
+    idOperacion: string,
+    fallbackEntityId?: string
+  ): Promise<SyncOperationReconciliationResultDto> {
+    if (!configuredEndpoints.pushEndpoint) {
+      throw new SyncEndpointNotConfiguredError('push');
+    }
+
+    const basePushPath = configuredEndpoints.pushEndpoint.replace(/\/+$/, '');
+    const statusUrl = `${basePushPath}/${encodeURIComponent(idOperacion)}`;
+
+    try {
+      const response = await apiRequest<unknown>(statusUrl, {
+        method: 'GET',
+        headers: {
+          'X-Idempotency-Key': idOperacion
+        }
+      });
+
+      const validation = validateOperationStatusResponse(
+        response.data,
+        idOperacion,
+        fallbackEntityId
+      );
+      if (!validation.valid) {
+        return {
+          idOperacion,
+          status: 'UNKNOWN',
+          codigoHttp: response.status,
+          mensaje: `Respuesta de reconciliación no concluyente: ${validation.reason}`
+        };
+      }
+
+      return {
+        ...validation.value,
+        codigoHttp: response.status
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          return {
+            idOperacion,
+            status: 'AUTH_REQUIRED',
+            codigoHttp: 401,
+            mensaje: 'Sesión expirada (401). Inicia sesión nuevamente para reconciliar operaciones.'
+          };
+        }
+
+        if (err.status === 403) {
+          return {
+            idOperacion,
+            status: 'FORBIDDEN',
+            codigoHttp: 403,
+            mensaje: 'Sin permisos sobre el rancho de la operación consultada.'
+          };
+        }
+
+        if (err.status === 404) {
+          // Solo confiar en 404 si el cuerpo cumple estrictamente el contrato `EstadoOperacionSyncResponse`
+          // (`estado: "not_found"`, `aplicada: false`, `idOperacion` coincidente). Un 404 genérico de
+          // proxy/CDN/gateway NO confirma que la operación no se haya aplicado y se mantiene en UNKNOWN.
+          const validation = validateOperationStatusResponse(
+            err.data,
+            idOperacion,
+            fallbackEntityId
+          );
+          if (validation.valid && validation.value.status === 'NOT_FOUND') {
+            return {
+              ...validation.value,
+              codigoHttp: 404
+            };
+          }
+          return {
+            idOperacion,
+            status: 'UNKNOWN',
+            codigoHttp: 404,
+            mensaje:
+              'HTTP 404 sin contrato estructurado de reconciliación; se conserva resultado desconocido para reintentar consulta.'
+          };
+        }
+
+        return {
+          idOperacion,
+          status: 'UNKNOWN',
+          codigoHttp: err.status,
+          mensaje: err.message
+        };
+      }
+
+      return {
+        idOperacion,
+        status: 'UNKNOWN',
+        mensaje:
+          err instanceof Error
+            ? err.message
+            : 'No fue posible consultar el estado de la operación en el servidor.'
+      };
     }
   },
 

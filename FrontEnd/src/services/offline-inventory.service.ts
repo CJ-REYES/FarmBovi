@@ -57,7 +57,13 @@ export const OfflineInventoryService = {
       db.genealogy.filter((r) => !r.deletedAt).count(),
       db.alerts.filter((r) => !r.deletedAt).count(),
       db.outbox
-        .filter((op) => op.estado === 'pendiente' || op.estado === 'en_proceso')
+        .filter(
+          (op) =>
+            op.estado === 'pending' ||
+            op.estado === 'processing' ||
+            op.estado === 'retryable' ||
+            op.estado === 'unknown_result'
+        )
         .count(),
       StorageManager.checkIsPersisted(),
       StorageManager.getStorageEstimate()
