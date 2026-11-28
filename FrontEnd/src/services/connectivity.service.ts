@@ -1,4 +1,4 @@
-import { BACKEND_ROUTES, buildApiUrl, buildSafeHeaders } from '../lib/api';
+import { BACKEND_ROUTES, apiProbeEndpoint, buildApiUrl } from '../lib/api';
 
 export interface ConnectivityProbeResult {
   isOnline: boolean;
@@ -57,13 +57,7 @@ export const ConnectivityService = {
     }
 
     try {
-      const response = await fetch(checkedEndpoint, {
-        method: 'GET',
-        headers: buildSafeHeaders(),
-        credentials: 'include',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(timeoutMs)
-      });
+      const response = await apiProbeEndpoint(checkedEndpoint, timeoutMs);
 
       const contentType = response.headers.get('Content-Type') || '';
       const isBadGateway =

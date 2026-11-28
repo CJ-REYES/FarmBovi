@@ -65,7 +65,7 @@ describe('Protección de Rutas del Frontend (ProtectedRoute y PublicOnlyRoute)',
       expect(router.state.location.pathname).toBe('/login');
     });
     expect(
-      screen.getByRole('heading', { name: /Inicia sesión en FarmBovi/i })
+      screen.getByRole('heading', { name: /Inicia sesión en GanaBivi/i })
     ).toBeInTheDocument();
   });
 

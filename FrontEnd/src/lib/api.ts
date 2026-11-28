@@ -47,14 +47,22 @@ import type {
   ChangePasswordRequestDto,
   CreateUsuarioRanchoPayload,
   CreateUsuarioRequestDto,
+  DeviceSessionSummaryDto,
   LoginRequestDto,
   LoginResponseDto,
   RegisterRequestDto,
+  RevalidateSessionResponseDto,
   SessionInfoResponseDto,
   UpdateProfileRequestDto,
   UserConfig,
   UsuarioResponseDto
 } from '../types/auth';
+
+import {
+  AuthTokenStore,
+  getApiCredentialsMode,
+  isTokenOrExpiryExpired
+} from './auth-storage';
 
 export const API_BASE_URL = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
@@ -69,6 +77,11 @@ export const BACKEND_ROUTES = {
   AUTH_LOGIN: '/auth/login',
   AUTH_REGISTER: '/auth/register',
   AUTH_SESSION: '/auth/session',
+  AUTH_REFRESH: '/auth/refresh',
+  AUTH_REVALIDATE: '/auth/revalidate',
+  AUTH_SESSIONS: '/auth/sessions',
+  AUTH_DEVICES_REGISTER: '/auth/devices/register',
+  AUTH_SECURITY_EVENTS: '/auth/security-events',
   AUTH_LOGOUT: '/auth/logout',
   MEDIA: '/media',
   BOVISCALE: '/boviscale',
@@ -89,23 +102,78 @@ export const BACKEND_ROUTES = {
   SYNC_AUDIT: '/sync/auditoria'
 } as const;
 
+export type ApiErrorCategory =
+  | 'authentication'
+  | 'authorization'
+  | 'connectivity'
+  | 'validation'
+  | 'conflict'
+  | 'server'
+  | 'unknown';
+
+export type UnauthorizedReason = 'expired' | 'unauthorized';
+
+export function classifyHttpError(status: number): ApiErrorCategory {
+  if (status === 0) return 'connectivity';
+  if (status === 401) return 'authentication';
+  if (status === 403) return 'authorization';
+  if (status === 400 || status === 422) return 'validation';
+  if (status === 409) return 'conflict';
+  if (status >= 500) return 'server';
+  return 'unknown';
+}
+
+function extractErrorCode(parsedBody: unknown): string | null {
+  if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+    const rec = parsedBody as Record<string, unknown>;
+    if (typeof rec.errorCode === 'string' && rec.errorCode.trim().length > 0) {
+      return rec.errorCode.trim();
+    }
+    if (typeof rec.codigo === 'string' && rec.codigo.trim().length > 0) {
+      return rec.codigo.trim();
+    }
+  }
+  return null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly data: unknown;
   readonly retryAfterMs: number | null;
+  readonly category: ApiErrorCategory;
+  readonly errorCode: string | null;
 
   constructor(
     message: string,
     status: number,
     data?: unknown,
     retryAfterMs: number | null = null,
-    cause?: unknown
+    cause?: unknown,
+    errorCode?: string | null
   ) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'ApiError';
     this.status = status;
     this.data = data;
     this.retryAfterMs = retryAfterMs;
+    this.category = classifyHttpError(status);
+    this.errorCode = errorCode !== undefined ? errorCode : extractErrorCode(data);
+  }
+
+  get isAuthError(): boolean {
+    return this.category === 'authentication';
+  }
+
+  get isForbiddenError(): boolean {
+    return this.category === 'authorization';
+  }
+
+  get isConnectivityError(): boolean {
+    return this.category === 'connectivity';
+  }
+
+  get isValidationError(): boolean {
+    return this.category === 'validation';
   }
 }
 
@@ -122,15 +190,43 @@ function parseRetryAfterHeader(headerValue: string | null): number | null {
   return null;
 }
 
-type UnauthorizedHandler = () => void;
+type UnauthorizedHandler = (reason: UnauthorizedReason) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let authEpoch = 1;
+let lastHandledUnauthorizedEpoch = 0;
 
 /**
  * Registra un manejador invocado cuando una petición autenticada recibe HTTP 401
- * desde el Backend (token expirado o revocado).
+ * desde el Backend (token expirado o revocado). Se garantiza ejecución única por época
+ * de autenticación para evitar ciclos infinitos de reintentos o logouts en cascada.
  */
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
+}
+
+/**
+ * Restablece la época de autenticación tras un login/restauración exitosa para permitir
+ * manejar futuros 401 reales sin bloquear notificaciones posteriores.
+ */
+export function notifyAuthenticatedSessionEstablished(): void {
+  authEpoch += 1;
+}
+
+function triggerUnauthorizedOnce(reason: UnauthorizedReason): void {
+  if (lastHandledUnauthorizedEpoch === authEpoch) {
+    return;
+  }
+  lastHandledUnauthorizedEpoch = authEpoch;
+  unauthorizedHandler?.(reason);
+}
+
+function isPublicAuthPath(path: string): boolean {
+  return (
+    path === BACKEND_ROUTES.AUTH_LOGIN ||
+    path === BACKEND_ROUTES.AUTH_REGISTER ||
+    path === BACKEND_ROUTES.AUTH_REFRESH ||
+    path === BACKEND_ROUTES.AUTH_LOGOUT
+  );
 }
 
 /**
@@ -140,26 +236,23 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
 export const PERSISTED_SESSION_META_KEY = 'farmbovi_session_meta';
 
 /**
- * Obtiene el token JWT en memoria/sessionStorage (nunca en localStorage ni IndexedDB).
+ * Obtiene el token JWT centralizado (memoria / sessionStorage en Web/PWA).
+ * Nunca se almacena en localStorage ni en IndexedDB.
  */
 export function readSessionAuthToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return (
-      window.sessionStorage.getItem('farmbovi_access_token') ||
-      window.sessionStorage.getItem('auth_token')
-    );
-  } catch {
-    return null;
-  }
+  return AuthTokenStore.getAccessToken();
 }
 
 /**
- * Indica si existe una sesión autenticada vigente, ya sea mediante token Bearer en la
- * pestaña activa o mediante cookie HttpOnly persistente + metadatos vigentes en la PWA.
+ * Indica si existe una sesión autenticada vigente en Web/PWA:
+ * - Token Bearer vigente en memoria/sessionStorage.
+ * - O sesión respaldada por cookie HttpOnly + metadatos vigentes.
  */
 export function hasActiveAuthSession(): boolean {
-  if (readSessionAuthToken()) return true;
+  const token = AuthTokenStore.getAccessToken();
+  if (token) {
+    return !isTokenOrExpiryExpired(token);
+  }
   if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
     const rawMeta = window.localStorage.getItem(PERSISTED_SESSION_META_KEY);
@@ -270,6 +363,35 @@ export interface ApiRequestOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   allowEmptyResponse?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface ApiBlobRequestOptions {
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  triggerUnauthorizedOn401?: boolean;
+}
+
+function buildAbortSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) {
+    return timeoutSignal;
+  }
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  return externalSignal;
+}
+
+function detectUnauthorizedReason(
+  parsedBody: unknown,
+  wwwAuthenticate: string | null
+): UnauthorizedReason {
+  const code = extractErrorCode(parsedBody);
+  if (code === 'AUTH_TOKEN_EXPIRED') return 'expired';
+  if (wwwAuthenticate && /expired/i.test(wwwAuthenticate)) return 'expired';
+  return 'unauthorized';
 }
 
 export async function apiRequest<T>(
@@ -279,6 +401,22 @@ export async function apiRequest<T>(
   const url = buildApiUrl(path);
   const method = options.method || 'GET';
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
+
+  // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401
+  if (!isPublicAuthPath(path)) {
+    const activeToken = AuthTokenStore.getAccessToken();
+    if (activeToken && isTokenOrExpiryExpired(activeToken)) {
+      triggerUnauthorizedOnce('expired');
+      throw new ApiError(
+        'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+        401,
+        null,
+        null,
+        undefined,
+        'AUTH_TOKEN_EXPIRED'
+      );
+    }
+  }
 
   const headers = buildSafeHeaders(
     hasJsonBody
@@ -291,7 +429,7 @@ export async function apiRequest<T>(
     response = await fetch(url, {
       method,
       headers,
-      credentials: 'include',
+      credentials: getApiCredentialsMode(),
       cache: 'no-store',
       body:
         options.body === undefined
@@ -299,7 +437,7 @@ export async function apiRequest<T>(
           : options.body instanceof FormData
             ? options.body
             : JSON.stringify(options.body),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 12000)
+      signal: buildAbortSignal(options.timeoutMs ?? 12000, options.signal)
     });
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'TimeoutError';
@@ -310,7 +448,8 @@ export async function apiRequest<T>(
       0,
       null,
       null,
-      err
+      err,
+      isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
     );
   }
 
@@ -329,41 +468,47 @@ export async function apiRequest<T>(
   }
 
   let parsedBody: unknown = null;
+  let parseError: unknown = null;
   if (rawText.trim().length > 0) {
     try {
       parsedBody = JSON.parse(rawText) as unknown;
-    } catch (parseErr) {
-      if (!response.ok) {
-        throw new ApiError(
-          extractErrorMessage(null, rawText, response.status),
-          response.status,
-          rawText,
-          retryAfterMs,
-          parseErr
-        );
-      }
-      throw new ApiError(
-        'Respuesta JSON malformada recibida desde el servidor.',
-        response.status,
-        null,
-        retryAfterMs,
-        parseErr
-      );
+    } catch (err) {
+      parseError = err;
     }
   }
 
   if (!response.ok) {
+    const errorCode = extractErrorCode(parsedBody);
     if (
       response.status === 401 &&
       (Boolean(headers.Authorization) || hasActiveAuthSession()) &&
-      path !== BACKEND_ROUTES.AUTH_LOGIN &&
-      path !== BACKEND_ROUTES.AUTH_REGISTER &&
-      path !== BACKEND_ROUTES.AUTH_LOGOUT
+      !isPublicAuthPath(path)
     ) {
-      unauthorizedHandler?.();
+      const reason = detectUnauthorizedReason(
+        parsedBody,
+        response.headers.get('WWW-Authenticate')
+      );
+      triggerUnauthorizedOnce(reason);
     }
     const safeMessage = extractErrorMessage(parsedBody, rawText, response.status);
-    throw new ApiError(safeMessage, response.status, parsedBody, retryAfterMs);
+    throw new ApiError(
+      safeMessage,
+      response.status,
+      parseError ? rawText : parsedBody,
+      retryAfterMs,
+      parseError ?? undefined,
+      errorCode
+    );
+  }
+
+  if (parseError) {
+    throw new ApiError(
+      'Respuesta JSON malformada recibida desde el servidor.',
+      response.status,
+      null,
+      retryAfterMs,
+      parseError
+    );
   }
 
   if (!options.allowEmptyResponse && parsedBody === null) {
@@ -380,6 +525,93 @@ export async function apiRequest<T>(
     data: parsedBody as T,
     headers: response.headers
   };
+}
+
+/**
+ * Cliente unificado para descargar contenido binario protegido (fotos privadas de animales,
+ * imágenes incrustadas en reportes PDF, etc.) adjuntando siempre `Authorization: Bearer`
+ * y respetando el modo de credenciales de la PWA (`credentials: 'include'`).
+ */
+export async function apiFetchBlob(
+  urlOrPath: string,
+  options: ApiBlobRequestOptions = {}
+): Promise<Blob> {
+  const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
+  const activeToken = AuthTokenStore.getAccessToken();
+  if (activeToken && isTokenOrExpiryExpired(activeToken)) {
+    if (options.triggerUnauthorizedOn401 !== false) {
+      triggerUnauthorizedOnce('expired');
+    }
+    throw new ApiError(
+      'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+      401,
+      null,
+      null,
+      undefined,
+      'AUTH_TOKEN_EXPIRED'
+    );
+  }
+
+  const headers = buildSafeHeaders({
+    Accept: 'image/*, application/octet-stream',
+    ...options.headers
+  });
+
+  let response: Response;
+  try {
+    response = await fetch(targetUrl, {
+      method: 'GET',
+      headers,
+      credentials: getApiCredentialsMode(),
+      cache: 'no-store',
+      signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal)
+    });
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    throw new ApiError(
+      isTimeout
+        ? 'Tiempo de espera agotado al descargar el recurso.'
+        : 'No fue posible establecer conexión con el servidor.',
+      0,
+      null,
+      null,
+      err,
+      isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
+    );
+  }
+
+  if (!response.ok) {
+    if (
+      response.status === 401 &&
+      options.triggerUnauthorizedOn401 !== false &&
+      (Boolean(headers.Authorization) || hasActiveAuthSession())
+    ) {
+      triggerUnauthorizedOnce(
+        detectUnauthorizedReason(null, response.headers.get('WWW-Authenticate'))
+      );
+    }
+    throw new ApiError(`Error HTTP ${response.status} al descargar el recurso.`, response.status);
+  }
+
+  return await response.blob();
+}
+
+/**
+ * Sonda ligera centralizada para comprobar conectividad real contra el Backend sin
+ * disparar cierres de sesión automáticos cuando el usuario aún no está autenticado.
+ */
+export async function apiProbeEndpoint(
+  urlOrPath: string,
+  timeoutMs = 5000
+): Promise<Response> {
+  const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
+  return await fetch(targetUrl, {
+    method: 'GET',
+    headers: buildSafeHeaders(),
+    credentials: getApiCredentialsMode(),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs)
+  });
 }
 
 export const cattleApi = {
@@ -464,12 +696,18 @@ export const lotsApi = {
 
 export const authApi = {
   async login(input: LoginRequestDto): Promise<LoginResponseDto> {
+    const body: Record<string, unknown> = {
+      correo: input.correo.trim().toLowerCase(),
+      contrasena: input.contrasena
+    };
+    if (input.idDispositivo) body.idDispositivo = input.idDispositivo;
+    if (input.nombreDispositivo) body.nombreDispositivo = input.nombreDispositivo;
+    if (input.plataforma) body.plataforma = input.plataforma;
+    if (input.versionApp) body.versionApp = input.versionApp;
+
     const res = await apiRequest<LoginResponseDto>(BACKEND_ROUTES.AUTH_LOGIN, {
       method: 'POST',
-      body: {
-        correo: input.correo.trim().toLowerCase(),
-        contrasena: input.contrasena
-      }
+      body
     });
     return res.data;
   },
@@ -493,9 +731,70 @@ export const authApi = {
     return res.data;
   },
 
-  async logout(): Promise<void> {
+  async refresh(refreshToken: string, idDispositivo?: string | null): Promise<LoginResponseDto> {
+    const res = await apiRequest<LoginResponseDto>(BACKEND_ROUTES.AUTH_REFRESH, {
+      method: 'POST',
+      body: {
+        refreshToken,
+        ...(idDispositivo ? { idDispositivo } : {})
+      }
+    });
+    return res.data;
+  },
+
+  async revalidate(input?: {
+    ranchosConocidosCliente?: string[];
+    idDispositivo?: string | null;
+  }): Promise<RevalidateSessionResponseDto> {
+    const res = await apiRequest<RevalidateSessionResponseDto>(BACKEND_ROUTES.AUTH_REVALIDATE, {
+      method: 'POST',
+      body: {
+        ranchosConocidosCliente: input?.ranchosConocidosCliente ?? [],
+        ...(input?.idDispositivo ? { idDispositivo: input.idDispositivo } : {})
+      }
+    });
+    return res.data;
+  },
+
+  async listSessions(): Promise<DeviceSessionSummaryDto[]> {
+    const res = await apiRequest<DeviceSessionSummaryDto[]>(BACKEND_ROUTES.AUTH_SESSIONS, {
+      method: 'GET'
+    });
+    return Array.isArray(res.data) ? res.data : [];
+  },
+
+  async revokeSession(idSesion: string): Promise<void> {
+    await apiRequest<unknown>(`${BACKEND_ROUTES.AUTH_SESSIONS}/${idSesion}/revoke`, {
+      method: 'POST',
+      allowEmptyResponse: true
+    });
+  },
+
+  async revokeAllSessions(incluirActual = true): Promise<void> {
+    await apiRequest<unknown>(`${BACKEND_ROUTES.AUTH_SESSIONS}/revoke-all`, {
+      method: 'POST',
+      body: { incluirActual },
+      allowEmptyResponse: true
+    });
+  },
+
+  async registerDevice(input: {
+    idDispositivo: string;
+    nombreDispositivo?: string;
+    plataforma?: string;
+    versionApp?: string;
+  }): Promise<unknown> {
+    const res = await apiRequest<unknown>(BACKEND_ROUTES.AUTH_DEVICES_REGISTER, {
+      method: 'POST',
+      body: input
+    });
+    return res.data;
+  },
+
+  async logout(refreshToken?: string | null): Promise<void> {
     await apiRequest<unknown>(BACKEND_ROUTES.AUTH_LOGOUT, {
       method: 'POST',
+      body: refreshToken ? { refreshToken } : undefined,
       allowEmptyResponse: true
     });
   }
