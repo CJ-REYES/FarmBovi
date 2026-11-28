@@ -45,6 +45,10 @@ public sealed class FarmDbContext(
     public DbSet<ArchivoMultimedia> ArchivosMultimedia => Set<ArchivoMultimedia>();
     public DbSet<RegistroSyncServidor> RegistrosSyncServidor => Set<RegistroSyncServidor>();
     public DbSet<CambioServidor> CambiosServidor => Set<CambioServidor>();
+    public DbSet<DispositivoUsuario> DispositivosUsuario => Set<DispositivoUsuario>();
+    public DbSet<SesionDispositivo> SesionesDispositivo => Set<SesionDispositivo>();
+    public DbSet<TokenRenovacionHistorial> TokensRenovacionHistorial => Set<TokenRenovacionHistorial>();
+    public DbSet<EventoSeguridadSesion> EventosSeguridadSesion => Set<EventoSeguridadSesion>();
 
     public void SetPendingPushMetadata(PushTraceMetadata metadata) =>
         _pendingPushMetadata = metadata;
@@ -452,12 +456,14 @@ public sealed class FarmDbContext(
             e.Property(x => x.Sexo).HasMaxLength(15).IsRequired();
             e.Property(x => x.FechaNacimiento).HasColumnType("date");
             e.Property(x => x.FechaIngreso).HasColumnType("date").IsRequired();
-            e.Property(x => x.Procedencia).HasMaxLength(250).IsRequired();
+            e.Property(x => x.Procedencia).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ProcedenciaDetalleJson).HasColumnType("longtext");
             e.Property(x => x.Estado).HasMaxLength(25).IsRequired();
             e.Property(x => x.FechaSalida).HasColumnType("date");
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => new { x.IdRancho, x.Arete }).IsUnique();
+            e.HasIndex(x => x.Procedencia);
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLote).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
@@ -717,6 +723,88 @@ public sealed class FarmDbContext(
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdSemental).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DispositivoUsuario>(e =>
+        {
+            e.ToTable("DispositivoUsuario");
+            e.HasKey(x => x.IdDispositivoUsuario);
+            e.Property(x => x.IdDispositivoUsuario).HasColumnType("char(36)").ValueGeneratedNever();
+            e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.IdentificadorCliente).HasMaxLength(120).IsRequired();
+            e.Property(x => x.NombreDispositivo).HasMaxLength(120).IsRequired();
+            e.Property(x => x.Plataforma).HasMaxLength(40).IsRequired();
+            e.Property(x => x.VersionApp).HasMaxLength(40);
+            e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
+            e.Property(x => x.RegistradoEnUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.UltimaActividadUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.RevocadoEnUtc).HasPrecision(6);
+            e.Property(x => x.MotivoRevocacion).HasMaxLength(200);
+            e.HasIndex(x => new { x.IdUsuario, x.IdentificadorCliente }).IsUnique();
+            e.HasIndex(x => new { x.IdUsuario, x.Estado });
+            e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SesionDispositivo>(e =>
+        {
+            e.ToTable("SesionDispositivo");
+            e.HasKey(x => x.IdSesion);
+            e.Property(x => x.IdSesion).HasColumnType("char(36)").ValueGeneratedNever();
+            e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.IdDispositivoUsuario).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.FamiliaTokenId).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.RefreshTokenHash).HasColumnType("char(64)").HasMaxLength(64).IsRequired();
+            e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
+            e.Property(x => x.CreadaEnUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.UltimaRevalidacionUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.ExpiraEnUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.RevocadaEnUtc).HasPrecision(6);
+            e.Property(x => x.MotivoRevocacion).HasMaxLength(200);
+            e.Property(x => x.IpOrigen).HasMaxLength(64);
+            e.Property(x => x.UserAgent).HasMaxLength(256);
+            e.Property(x => x.VersionRegistro).IsConcurrencyToken();
+            e.HasIndex(x => x.RefreshTokenHash).IsUnique();
+            e.HasIndex(x => new { x.IdUsuario, x.Estado });
+            e.HasIndex(x => new { x.IdDispositivoUsuario, x.Estado });
+            e.HasIndex(x => x.FamiliaTokenId);
+            e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<DispositivoUsuario>().WithMany().HasForeignKey(x => x.IdDispositivoUsuario).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TokenRenovacionHistorial>(e =>
+        {
+            e.ToTable("TokenRenovacionHistorial");
+            e.HasKey(x => x.IdHistorial);
+            e.Property(x => x.IdHistorial).HasColumnType("char(36)").ValueGeneratedNever();
+            e.Property(x => x.IdSesion).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.FamiliaTokenId).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.TokenHash).HasColumnType("char(64)").HasMaxLength(64).IsRequired();
+            e.Property(x => x.ConsumidoEnUtc).HasPrecision(6).IsRequired();
+            e.Property(x => x.ExpiraEnUtc).HasPrecision(6).IsRequired();
+            e.HasIndex(x => x.TokenHash).IsUnique();
+            e.HasIndex(x => x.FamiliaTokenId);
+            e.HasIndex(x => x.IdSesion);
+            e.HasOne<SesionDispositivo>().WithMany().HasForeignKey(x => x.IdSesion).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<EventoSeguridadSesion>(e =>
+        {
+            e.ToTable("EventoSeguridadSesion");
+            e.HasKey(x => x.IdEvento);
+            e.Property(x => x.IdEvento).HasColumnType("char(36)").ValueGeneratedNever();
+            e.Property(x => x.IdUsuario).HasColumnType("char(36)");
+            e.Property(x => x.IdSesion).HasColumnType("char(36)");
+            e.Property(x => x.IdDispositivoUsuario).HasColumnType("char(36)");
+            e.Property(x => x.TipoEvento).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Detalle).HasMaxLength(500).IsRequired();
+            e.Property(x => x.IpOrigen).HasMaxLength(64);
+            e.Property(x => x.OcurrioEnUtc).HasPrecision(6).IsRequired();
+            e.HasIndex(x => new { x.IdUsuario, x.OcurrioEnUtc });
+            e.HasIndex(x => new { x.TipoEvento, x.OcurrioEnUtc });
+            e.HasIndex(x => x.IdSesion);
+            e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

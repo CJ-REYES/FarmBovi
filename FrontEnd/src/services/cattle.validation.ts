@@ -1,4 +1,14 @@
-import type { AnimalEstado, CattleInput, CattleSex, LotOption, RanchOption } from '../types/cattle';
+import {
+  normalizeProcedenciaCode,
+  TIPO_NACIMIENTO_OPTIONS,
+  type AnimalEstado,
+  type AnimalProcedencia,
+  type AnimalProcedenciaDetalle,
+  type CattleInput,
+  type CattleSex,
+  type LotOption,
+  type RanchOption
+} from '../types/cattle';
 
 export type CattleValidationField =
   | 'idRancho'
@@ -9,6 +19,7 @@ export type CattleValidationField =
   | 'fechaNacimiento'
   | 'fechaIngreso'
   | 'procedencia'
+  | 'procedenciaDetalle'
   | 'estado'
   | 'fechaSalida'
   | 'observaciones';
@@ -74,6 +85,99 @@ export function normalizeAnimalEstado(raw: string | null | undefined): AnimalEst
   return 'Activo';
 }
 
+const VALID_BIRTH_TYPES = new Set<string>(TIPO_NACIMIENTO_OPTIONS.map((o) => o.value));
+
+function trimOrNull(val: string | null | undefined): string | null {
+  if (!val) return null;
+  const t = val.trim();
+  return t.length > 0 ? t : null;
+}
+
+export function normalizeProcedenciaDetalle(
+  procedencia: AnimalProcedencia | null,
+  raw: AnimalProcedenciaDetalle | null | undefined
+): AnimalProcedenciaDetalle | null {
+  if (!procedencia || procedencia === 'PROPIO' || !raw) return null;
+
+  const clean: AnimalProcedenciaDetalle = {};
+  switch (procedencia) {
+    case 'COMPRADO': {
+      const fechaCompra = toDateInputValue(raw.fechaCompra) || null;
+      const proveedor = trimOrNull(raw.proveedor);
+      const precioCompra =
+        typeof raw.precioCompra === 'number' && !Number.isNaN(raw.precioCompra)
+          ? Math.round(raw.precioCompra * 100) / 100
+          : null;
+      const documentoReferencia = trimOrNull(raw.documentoReferencia);
+      const ranchoOrigen = trimOrNull(raw.ranchoOrigen);
+      if (fechaCompra) clean.fechaCompra = fechaCompra;
+      if (proveedor) clean.proveedor = proveedor;
+      if (precioCompra !== null) clean.precioCompra = precioCompra;
+      if (documentoReferencia) clean.documentoReferencia = documentoReferencia;
+      if (ranchoOrigen) clean.ranchoOrigen = ranchoOrigen;
+      break;
+    }
+    case 'NACIDO': {
+      const idMadre = trimOrNull(raw.idMadre);
+      const referenciaMadre = trimOrNull(raw.referenciaMadre);
+      const idPadre = trimOrNull(raw.idPadre);
+      const referenciaPadre = trimOrNull(raw.referenciaPadre);
+      const tipoNacimiento = trimOrNull(raw.tipoNacimiento);
+      const notasGenealogia = trimOrNull(raw.notasGenealogia);
+      if (idMadre) clean.idMadre = idMadre;
+      if (referenciaMadre) clean.referenciaMadre = referenciaMadre;
+      if (idPadre) clean.idPadre = idPadre;
+      if (referenciaPadre) clean.referenciaPadre = referenciaPadre;
+      if (tipoNacimiento) clean.tipoNacimiento = tipoNacimiento;
+      if (notasGenealogia) clean.notasGenealogia = notasGenealogia;
+      break;
+    }
+    case 'DONADO': {
+      const fechaRecepcion = toDateInputValue(raw.fechaRecepcion) || null;
+      const donante = trimOrNull(raw.donante);
+      const documentoReferencia = trimOrNull(raw.documentoReferencia);
+      if (fechaRecepcion) clean.fechaRecepcion = fechaRecepcion;
+      if (donante) clean.donante = donante;
+      if (documentoReferencia) clean.documentoReferencia = documentoReferencia;
+      break;
+    }
+    case 'TRANSFERIDO': {
+      const ranchoOrigen = trimOrNull(raw.ranchoOrigen);
+      const fechaTransferencia = toDateInputValue(raw.fechaTransferencia) || null;
+      const idMovimientoOrigen = trimOrNull(raw.idMovimientoOrigen);
+      if (ranchoOrigen) clean.ranchoOrigen = ranchoOrigen;
+      if (fechaTransferencia) clean.fechaTransferencia = fechaTransferencia;
+      if (idMovimientoOrigen) clean.idMovimientoOrigen = idMovimientoOrigen;
+      break;
+    }
+    case 'INTERCAMBIO': {
+      const contraparte = trimOrNull(raw.contraparte);
+      const fechaIntercambio = toDateInputValue(raw.fechaIntercambio) || null;
+      const descripcionIntercambio = trimOrNull(raw.descripcionIntercambio);
+      if (contraparte) clean.contraparte = contraparte;
+      if (fechaIntercambio) clean.fechaIntercambio = fechaIntercambio;
+      if (descripcionIntercambio) clean.descripcionIntercambio = descripcionIntercambio;
+      break;
+    }
+    case 'HEREDADO': {
+      const fechaHerencia = toDateInputValue(raw.fechaHerencia) || null;
+      const titularOrigen = trimOrNull(raw.titularOrigen);
+      const documentoReferencia = trimOrNull(raw.documentoReferencia);
+      if (fechaHerencia) clean.fechaHerencia = fechaHerencia;
+      if (titularOrigen) clean.titularOrigen = titularOrigen;
+      if (documentoReferencia) clean.documentoReferencia = documentoReferencia;
+      break;
+    }
+    case 'OTRO': {
+      const descripcionOtro = trimOrNull(raw.descripcionOtro);
+      if (descripcionOtro) clean.descripcionOtro = descripcionOtro;
+      break;
+    }
+  }
+
+  return Object.keys(clean).length > 0 ? clean : null;
+}
+
 export function normalizeCattleInput(input: CattleInput): CattleInput {
   const estado = normalizeAnimalEstado(input.estado);
   const fechaNacimiento = toDateInputValue(input.fechaNacimiento) || null;
@@ -83,6 +187,12 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
     ? (rawFechaSalida ?? getTodayDateString())
     : null;
   const observaciones = input.observaciones?.trim() || null;
+  const canonicalProcedencia = normalizeProcedenciaCode(input.procedencia);
+  const procedencia = canonicalProcedencia ?? input.procedencia.trim();
+  const procedenciaDetalle = normalizeProcedenciaDetalle(
+    canonicalProcedencia,
+    input.procedenciaDetalle
+  );
 
   return {
     idRancho: input.idRancho.trim(),
@@ -92,7 +202,8 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
     sexo: normalizeAnimalSex(input.sexo),
     fechaNacimiento,
     fechaIngreso,
-    procedencia: input.procedencia.trim(),
+    procedencia,
+    procedenciaDetalle,
     estado,
     fechaSalida,
     observaciones
@@ -182,10 +293,106 @@ export function validateCattleInput(
     errors.fechaIngreso = 'La fecha de ingreso no puede ser anterior a la fecha de nacimiento.';
   }
 
+  const canonicalProcedencia = normalizeProcedenciaCode(procedencia);
+  const detalle = input.procedenciaDetalle ?? null;
   if (!procedencia) {
     errors.procedencia = 'La procedencia del animal es obligatoria.';
-  } else if (procedencia.length > ANIMAL_FIELD_LIMITS.procedenciaMax) {
-    errors.procedencia = `La procedencia no puede exceder ${ANIMAL_FIELD_LIMITS.procedenciaMax} caracteres.`;
+  } else if (!canonicalProcedencia) {
+    errors.procedencia =
+      'Selecciona una procedencia válida del catálogo (PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO).';
+  } else {
+    switch (canonicalProcedencia) {
+      case 'COMPRADO': {
+        const fc = toDateInputValue(detalle?.fechaCompra);
+        if (detalle?.fechaCompra && !fc) {
+          errors.procedenciaDetalle = 'La fecha de compra no tiene un formato válido.';
+        } else if (fc && fechaIngreso && fc > fechaIngreso) {
+          errors.procedenciaDetalle = 'La fecha de compra no puede ser posterior a la fecha de ingreso.';
+        } else if (
+          detalle?.precioCompra !== null &&
+          detalle?.precioCompra !== undefined &&
+          (Number.isNaN(detalle.precioCompra) || detalle.precioCompra < 0)
+        ) {
+          errors.procedenciaDetalle = 'El precio de compra debe ser mayor o igual a cero.';
+        }
+        break;
+      }
+      case 'NACIDO': {
+        if (detalle?.idMadre && !isValidGuid(detalle.idMadre)) {
+          errors.procedenciaDetalle = 'El identificador de la madre debe ser un UUID válido.';
+        } else if (detalle?.idPadre && !isValidGuid(detalle.idPadre)) {
+          errors.procedenciaDetalle = 'El identificador del padre debe ser un UUID válido.';
+        } else if (detalle?.idMadre && detalle?.idPadre && detalle.idMadre === detalle.idPadre) {
+          errors.procedenciaDetalle = 'La madre y el padre no pueden ser el mismo animal.';
+        } else if (detalle?.tipoNacimiento && !VALID_BIRTH_TYPES.has(detalle.tipoNacimiento)) {
+          errors.procedenciaDetalle = 'Selecciona un tipo de nacimiento válido del catálogo.';
+        }
+        break;
+      }
+      case 'DONADO': {
+        const fr = toDateInputValue(detalle?.fechaRecepcion);
+        if (!fr) {
+          errors.procedenciaDetalle = 'La fecha de recepción es obligatoria para animales donados.';
+        } else if (fechaIngreso && fr > fechaIngreso) {
+          errors.procedenciaDetalle =
+            'La fecha de recepción no puede ser posterior a la fecha de ingreso.';
+        } else if (!trimOrNull(detalle?.donante)) {
+          errors.procedenciaDetalle =
+            'La persona o entidad donante es obligatoria para animales donados.';
+        }
+        break;
+      }
+      case 'TRANSFERIDO': {
+        const ft = toDateInputValue(detalle?.fechaTransferencia);
+        if (!trimOrNull(detalle?.ranchoOrigen)) {
+          errors.procedenciaDetalle =
+            'El rancho de origen es obligatorio para animales transferidos.';
+        } else if (!ft) {
+          errors.procedenciaDetalle =
+            'La fecha de transferencia es obligatoria para animales transferidos.';
+        } else if (fechaIngreso && ft > fechaIngreso) {
+          errors.procedenciaDetalle =
+            'La fecha de transferencia no puede ser posterior a la fecha de ingreso.';
+        }
+        break;
+      }
+      case 'INTERCAMBIO': {
+        const fi = toDateInputValue(detalle?.fechaIntercambio);
+        if (!trimOrNull(detalle?.contraparte)) {
+          errors.procedenciaDetalle = 'La contraparte es obligatoria para procedencia INTERCAMBIO.';
+        } else if (!fi) {
+          errors.procedenciaDetalle = 'La fecha del intercambio es obligatoria.';
+        } else if (fechaIngreso && fi > fechaIngreso) {
+          errors.procedenciaDetalle =
+            'La fecha del intercambio no puede ser posterior a la fecha de ingreso.';
+        } else if (!trimOrNull(detalle?.descripcionIntercambio)) {
+          errors.procedenciaDetalle = 'La descripción del intercambio es obligatoria.';
+        }
+        break;
+      }
+      case 'HEREDADO': {
+        const fh = toDateInputValue(detalle?.fechaHerencia);
+        if (!fh) {
+          errors.procedenciaDetalle = 'La fecha de herencia es obligatoria.';
+        } else if (fechaIngreso && fh > fechaIngreso) {
+          errors.procedenciaDetalle =
+            'La fecha de herencia no puede ser posterior a la fecha de ingreso.';
+        } else if (!trimOrNull(detalle?.titularOrigen)) {
+          errors.procedenciaDetalle =
+            'La persona o titular de origen es obligatoria para animales heredados.';
+        }
+        break;
+      }
+      case 'OTRO': {
+        if (!trimOrNull(detalle?.descripcionOtro)) {
+          errors.procedenciaDetalle =
+            'Para procedencia OTRO es obligatorio especificar una descripción.';
+        }
+        break;
+      }
+      case 'PROPIO':
+        break;
+    }
   }
 
   if (!estado) {

@@ -123,7 +123,7 @@ describe('cattle.validation', () => {
       })
     );
     expect(normalized.arete).toBe('MX-200');
-    expect(normalized.procedencia).toBe('Compra');
+    expect(normalized.procedencia).toBe('COMPRADO');
     expect(normalized.fechaSalida).toBeNull();
   });
 

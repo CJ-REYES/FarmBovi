@@ -108,8 +108,8 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
     await user.type(screen.getByLabelText(/Arete \/ Identificación/i), 'MX-9080');
     await user.selectOptions(screen.getByLabelText(/^Sexo/i), 'Macho');
     await user.selectOptions(screen.getByLabelText(/^Raza/i), 'Angus');
-    await user.clear(screen.getByLabelText(/Procedencia/i));
-    await user.type(screen.getByLabelText(/Procedencia/i), 'Compra local');
+    await user.selectOptions(screen.getByLabelText(/Procedencia/i), 'COMPRADO');
+    await user.type(screen.getByLabelText(/Proveedor o vendedor/i), 'Compra local');
     await user.type(screen.getByLabelText(/Fecha de Nacimiento/i), '2024-06-01');
     await user.type(screen.getByLabelText(/Observaciones/i), 'Sano al ingreso');
 

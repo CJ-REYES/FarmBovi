@@ -1,3 +1,6 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json;
+
 namespace FarmBovi.Api.Models;
 
 public sealed class Animal
@@ -11,6 +14,17 @@ public sealed class Animal
     public DateTime? FechaNacimiento { get; set; }
     public DateTime FechaIngreso { get; set; }
     public string Procedencia { get; set; } = string.Empty;
+    public string? ProcedenciaDetalleJson { get; set; }
+
+    [NotMapped]
+    public ProcedenciaDetalleDto? ProcedenciaDetalle
+    {
+        get => ProcedenciaAnimalCatalog.DeserializeDetail(ProcedenciaDetalleJson);
+        set => ProcedenciaDetalleJson = value is null
+            ? null
+            : JsonSerializer.Serialize(value, ProcedenciaAnimalCatalog.JsonOptions);
+    }
+
     public string Estado { get; set; } = string.Empty;
     public DateTime? FechaSalida { get; set; }
     public string? Observaciones { get; set; }

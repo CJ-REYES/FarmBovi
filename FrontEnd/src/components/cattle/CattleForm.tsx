@@ -24,10 +24,14 @@ import {
 } from '../../services/cattle.validation';
 import {
   ANIMAL_ESTADOS,
-  ANIMAL_PROCEDENCIAS_PREDEFINIDAS,
+  ANIMAL_PROCEDENCIA_CATALOG,
   ANIMAL_RAZAS_PREDEFINIDAS,
   ANIMAL_SEXOS,
+  normalizeProcedenciaCode,
+  TIPO_NACIMIENTO_OPTIONS,
   type AnimalEstado,
+  type AnimalProcedencia,
+  type AnimalProcedenciaDetalle,
   type CattleInput,
   type CattleSex
 } from '../../types/cattle';
@@ -43,7 +47,8 @@ function createInitialFormState(defaultRanchId = ''): CattleInput {
     sexo: 'Hembra',
     fechaNacimiento: null,
     fechaIngreso: getTodayDateString(),
-    procedencia: 'Propio',
+    procedencia: 'PROPIO',
+    procedenciaDetalle: null,
     estado: 'Activo',
     fechaSalida: null,
     observaciones: null
@@ -95,6 +100,12 @@ export default function CattleForm() {
         setSelectedBreedOption(isPredefinedBreed ? record.raza : OTHER_BREED_VALUE);
         setCustomBreed(isPredefinedBreed ? '' : record.raza);
 
+        const normalizedProc = normalizeProcedenciaCode(record.procedencia) ?? 'OTRO';
+        const fallbackDetail =
+          !normalizeProcedenciaCode(record.procedencia) && record.procedencia
+            ? { ...(record.procedenciaDetalle ?? {}), descripcionOtro: record.procedencia }
+            : (record.procedenciaDetalle ?? null);
+
         setFormData({
           idRancho: record.idRancho,
           idLote: record.idLote,
@@ -103,7 +114,8 @@ export default function CattleForm() {
           sexo: normalizeAnimalSex(record.sexo),
           fechaNacimiento: toDateInputValue(record.fechaNacimiento) || null,
           fechaIngreso: toDateInputValue(record.fechaIngreso) || getTodayDateString(),
-          procedencia: record.procedencia || 'Propio',
+          procedencia: normalizedProc,
+          procedenciaDetalle: fallbackDetail,
           estado: normalizeAnimalEstado(record.estado),
           fechaSalida: toDateInputValue(record.fechaSalida) || null,
           observaciones: record.observaciones ?? null
@@ -131,6 +143,36 @@ export default function CattleForm() {
     if (!effectiveRanchId) return [];
     return lots.filter((lot) => lot.idRancho === effectiveRanchId);
   }, [lots, effectiveRanchId]);
+
+  const activeRanchFemales = useMemo(
+    () =>
+      cattle.filter(
+        (a) => !a.deletedAt && a.id !== id && a.idRancho === effectiveRanchId && a.sexo === 'Hembra'
+      ),
+    [cattle, effectiveRanchId, id]
+  );
+
+  const activeRanchMales = useMemo(
+    () =>
+      cattle.filter(
+        (a) => !a.deletedAt && a.id !== id && a.idRancho === effectiveRanchId && a.sexo === 'Macho'
+      ),
+    [cattle, effectiveRanchId, id]
+  );
+
+  const selectedProcedencia: AnimalProcedencia =
+    normalizeProcedenciaCode(formData.procedencia) ?? 'PROPIO';
+
+  const updateProcedenciaDetalle = (patch: Partial<AnimalProcedenciaDetalle>) => {
+    setFormData((prev) => ({
+      ...prev,
+      procedenciaDetalle: {
+        ...(prev.procedenciaDetalle ?? {}),
+        ...patch
+      }
+    }));
+    clearFieldError('procedenciaDetalle');
+  };
 
   const clearFieldError = (field: keyof CattleValidationErrors) => {
     setFieldErrors((prev) => {
@@ -584,29 +626,35 @@ export default function CattleForm() {
                   htmlFor="cattle-procedencia"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Procedencia <span className="text-status-error">*</span>
+                  Procedencia (origen histórico) <span className="text-status-error">*</span>
                 </label>
-                <input
+                <select
                   id="cattle-procedencia"
-                  type="text"
                   name="procedencia"
-                  list="cattle-procedencia-list"
                   required
-                  maxLength={ANIMAL_FIELD_LIMITS.procedenciaMax}
-                  value={formData.procedencia}
+                  value={selectedProcedencia}
                   onChange={(e) => {
-                    setFormData((prev) => ({ ...prev, procedencia: e.target.value }));
+                    const nextProc = e.target.value as AnimalProcedencia;
+                    setFormData((prev) => ({
+                      ...prev,
+                      procedencia: nextProc,
+                      procedenciaDetalle: nextProc === 'PROPIO' ? null : {}
+                    }));
                     clearFieldError('procedencia');
+                    clearFieldError('procedenciaDetalle');
                   }}
-                  placeholder="Ej. Propio, Compra, Traslado…"
                   aria-invalid={Boolean(fieldErrors.procedencia)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none"
-                />
-                <datalist id="cattle-procedencia-list">
-                  {ANIMAL_PROCEDENCIAS_PREDEFINIDAS.map((item) => (
-                    <option key={item} value={item} />
+                >
+                  {ANIMAL_PROCEDENCIA_CATALOG.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
                   ))}
-                </datalist>
+                </select>
+                <p className="text-[11px] text-brand-slate/60">
+                  {ANIMAL_PROCEDENCIA_CATALOG.find((c) => c.value === selectedProcedencia)?.description}
+                </p>
                 {fieldErrors.procedencia && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
                     {fieldErrors.procedencia}
@@ -614,6 +662,385 @@ export default function CattleForm() {
                 )}
               </div>
             </div>
+
+            {/* Campos condicionales tipados según procedencia */}
+            {selectedProcedencia !== 'PROPIO' && (
+              <div className="rounded-xl bg-surface-app/75 border border-border-light p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border-light pb-2">
+                  <h3 className="text-[13px] font-bold text-brand-forest">
+                    Detalles de procedencia:{' '}
+                    {ANIMAL_PROCEDENCIA_CATALOG.find((c) => c.value === selectedProcedencia)?.label}
+                  </h3>
+                  <span className="text-[11px] text-brand-slate/60">
+                    Origen histórico independiente de la propiedad actual
+                  </span>
+                </div>
+
+                {fieldErrors.procedenciaDetalle && (
+                  <p role="alert" className="text-[12px] text-status-error font-medium">
+                    {fieldErrors.procedenciaDetalle}
+                  </p>
+                )}
+
+                {selectedProcedencia === 'COMPRADO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-fecha-compra" className="block text-[12px] font-semibold text-brand-slate">
+                        Fecha de compra
+                      </label>
+                      <input
+                        id="proc-fecha-compra"
+                        type="date"
+                        value={formData.procedenciaDetalle?.fechaCompra ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ fechaCompra: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-proveedor" className="block text-[12px] font-semibold text-brand-slate">
+                        Proveedor o vendedor
+                      </label>
+                      <input
+                        id="proc-proveedor"
+                        type="text"
+                        maxLength={150}
+                        placeholder="Ej. Ganadería San José"
+                        value={formData.procedenciaDetalle?.proveedor ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ proveedor: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-precio" className="block text-[12px] font-semibold text-brand-slate">
+                        Precio de compra
+                      </label>
+                      <input
+                        id="proc-precio"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder="0.00"
+                        value={formData.procedenciaDetalle?.precioCompra ?? ''}
+                        onChange={(e) =>
+                          updateProcedenciaDetalle({
+                            precioCompra: e.target.value === '' ? null : Number(e.target.value)
+                          })
+                        }
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-doc-compra" className="block text-[12px] font-semibold text-brand-slate">
+                        Documento o referencia
+                      </label>
+                      <input
+                        id="proc-doc-compra"
+                        type="text"
+                        maxLength={120}
+                        placeholder="Ej. Factura / Guía REEMO"
+                        value={formData.procedenciaDetalle?.documentoReferencia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ documentoReferencia: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <label htmlFor="proc-rancho-origen-compra" className="block text-[12px] font-semibold text-brand-slate">
+                        Unidad o rancho de origen
+                      </label>
+                      <input
+                        id="proc-rancho-origen-compra"
+                        type="text"
+                        maxLength={150}
+                        placeholder="Nombre del rancho vendedor"
+                        value={formData.procedenciaDetalle?.ranchoOrigen ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ ranchoOrigen: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'NACIDO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-madre" className="block text-[12px] font-semibold text-brand-slate">
+                        Madre (en rancho)
+                      </label>
+                      <select
+                        id="proc-madre"
+                        value={formData.procedenciaDetalle?.idMadre ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ idMadre: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      >
+                        <option value="">Sin especificar</option>
+                        {activeRanchFemales.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.arete} ({f.raza})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-padre" className="block text-[12px] font-semibold text-brand-slate">
+                        Padre (si se conoce)
+                      </label>
+                      <select
+                        id="proc-padre"
+                        value={formData.procedenciaDetalle?.idPadre ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ idPadre: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      >
+                        <option value="">Sin especificar</option>
+                        {activeRanchMales.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.arete} ({m.raza})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-tipo-nacimiento" className="block text-[12px] font-semibold text-brand-slate">
+                        Tipo de nacimiento
+                      </label>
+                      <select
+                        id="proc-tipo-nacimiento"
+                        value={formData.procedenciaDetalle?.tipoNacimiento ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ tipoNacimiento: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      >
+                        <option value="">Sin especificar</option>
+                        {TIPO_NACIMIENTO_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-notas-gen" className="block text-[12px] font-semibold text-brand-slate">
+                        Datos / notas de genealogía
+                      </label>
+                      <input
+                        id="proc-notas-gen"
+                        type="text"
+                        maxLength={400}
+                        placeholder="Ej. Registro de parto / referencia externa"
+                        value={formData.procedenciaDetalle?.notasGenealogia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ notasGenealogia: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'DONADO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-fecha-recepcion" className="block text-[12px] font-semibold text-brand-slate">
+                        Fecha de recepción <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-fecha-recepcion"
+                        type="date"
+                        required
+                        value={formData.procedenciaDetalle?.fechaRecepcion ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ fechaRecepcion: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-donante" className="block text-[12px] font-semibold text-brand-slate">
+                        Persona o entidad donante <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-donante"
+                        type="text"
+                        required
+                        maxLength={150}
+                        placeholder="Nombre del donante o institución"
+                        value={formData.procedenciaDetalle?.donante ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ donante: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <label htmlFor="proc-doc-donado" className="block text-[12px] font-semibold text-brand-slate">
+                        Documento de referencia (opcional)
+                      </label>
+                      <input
+                        id="proc-doc-donado"
+                        type="text"
+                        maxLength={120}
+                        placeholder="Acta o folio de donación"
+                        value={formData.procedenciaDetalle?.documentoReferencia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ documentoReferencia: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'TRANSFERIDO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-rancho-transfer" className="block text-[12px] font-semibold text-brand-slate">
+                        Rancho de origen <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-rancho-transfer"
+                        type="text"
+                        required
+                        maxLength={150}
+                        placeholder="Rancho o unidad productiva de origen"
+                        value={formData.procedenciaDetalle?.ranchoOrigen ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ ranchoOrigen: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-fecha-transfer" className="block text-[12px] font-semibold text-brand-slate">
+                        Fecha de transferencia <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-fecha-transfer"
+                        type="date"
+                        required
+                        value={formData.procedenciaDetalle?.fechaTransferencia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ fechaTransferencia: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <label htmlFor="proc-id-mov" className="block text-[12px] font-semibold text-brand-slate">
+                        Identificador del movimiento
+                      </label>
+                      <input
+                        id="proc-id-mov"
+                        type="text"
+                        maxLength={80}
+                        placeholder="Ej. MOV-2026-004 o UUID de traslado"
+                        value={formData.procedenciaDetalle?.idMovimientoOrigen ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ idMovimientoOrigen: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'INTERCAMBIO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-contraparte" className="block text-[12px] font-semibold text-brand-slate">
+                        Contraparte <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-contraparte"
+                        type="text"
+                        required
+                        maxLength={150}
+                        placeholder="Productor o ganadería contraparte"
+                        value={formData.procedenciaDetalle?.contraparte ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ contraparte: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-fecha-intercambio" className="block text-[12px] font-semibold text-brand-slate">
+                        Fecha del intercambio <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-fecha-intercambio"
+                        type="date"
+                        required
+                        value={formData.procedenciaDetalle?.fechaIntercambio ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ fechaIntercambio: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <label htmlFor="proc-desc-intercambio" className="block text-[12px] font-semibold text-brand-slate">
+                        Descripción del intercambio <span className="text-status-error">*</span>
+                      </label>
+                      <textarea
+                        id="proc-desc-intercambio"
+                        rows={2}
+                        required
+                        maxLength={400}
+                        placeholder="Detalla animales o bienes intercambiados"
+                        value={formData.procedenciaDetalle?.descripcionIntercambio ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ descripcionIntercambio: e.target.value })}
+                        className="w-full px-3 py-2 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'HEREDADO' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label htmlFor="proc-fecha-herencia" className="block text-[12px] font-semibold text-brand-slate">
+                        Fecha <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-fecha-herencia"
+                        type="date"
+                        required
+                        value={formData.procedenciaDetalle?.fechaHerencia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ fechaHerencia: e.target.value || null })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="proc-titular-origen" className="block text-[12px] font-semibold text-brand-slate">
+                        Persona o titular de origen <span className="text-status-error">*</span>
+                      </label>
+                      <input
+                        id="proc-titular-origen"
+                        type="text"
+                        required
+                        maxLength={150}
+                        placeholder="Nombre del titular o sucesión"
+                        value={formData.procedenciaDetalle?.titularOrigen ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ titularOrigen: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <label htmlFor="proc-doc-herencia" className="block text-[12px] font-semibold text-brand-slate">
+                        Documento de referencia (opcional)
+                      </label>
+                      <input
+                        id="proc-doc-herencia"
+                        type="text"
+                        maxLength={120}
+                        placeholder="Escritura o acta de sucesión"
+                        value={formData.procedenciaDetalle?.documentoReferencia ?? ''}
+                        onChange={(e) => updateProcedenciaDetalle({ documentoReferencia: e.target.value })}
+                        className="w-full min-h-[40px] px-3 bg-surface-white border border-border-light rounded-md text-[13px]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedProcedencia === 'OTRO' && (
+                  <div className="space-y-1">
+                    <label htmlFor="proc-desc-otro" className="block text-[12px] font-semibold text-brand-slate">
+                      Descripción de procedencia <span className="text-status-error">*</span>
+                    </label>
+                    <textarea
+                      id="proc-desc-otro"
+                      rows={2}
+                      required
+                      maxLength={400}
+                      placeholder="Describe el origen específico del animal"
+                      value={formData.procedenciaDetalle?.descripcionOtro ?? ''}
+                      onChange={(e) => updateProcedenciaDetalle({ descripcionOtro: e.target.value })}
+                      className="w-full px-3 py-2 bg-surface-white border border-border-light rounded-md text-[13px]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Sección 3: Fechas y Estado Operativo */}

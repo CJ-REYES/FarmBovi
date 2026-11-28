@@ -26,7 +26,7 @@ import {
   X
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
-import type { Cattle } from '../../types/cattle';
+import { getProcedenciaLabel, type Cattle } from '../../types/cattle';
 import type {
   LocalGenealogy,
   LocalHealthRecord,
@@ -590,7 +590,61 @@ export default function CattleDetailPage() {
                   <dt className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
                     Procedencia
                   </dt>
-                  <dd className="font-medium text-brand-slate mt-0.5">{animal.procedencia}</dd>
+                  <dd className="font-medium text-brand-slate mt-0.5 space-y-1">
+                    <div>{getProcedenciaLabel(animal.procedencia)}</div>
+                    {animal.procedenciaDetalle && (
+                      <div className="text-[12px] text-brand-slate/75 space-y-0.5">
+                        {animal.procedenciaDetalle.proveedor && (
+                          <div>Proveedor: {animal.procedenciaDetalle.proveedor}</div>
+                        )}
+                        {animal.procedenciaDetalle.fechaCompra && (
+                          <div>Fecha de compra: {formatDateDisplay(animal.procedenciaDetalle.fechaCompra)}</div>
+                        )}
+                        {animal.procedenciaDetalle.precioCompra !== null &&
+                          animal.procedenciaDetalle.precioCompra !== undefined && (
+                            <div>Precio: ${animal.procedenciaDetalle.precioCompra.toFixed(2)}</div>
+                          )}
+                        {animal.procedenciaDetalle.ranchoOrigen && (
+                          <div>Rancho de origen: {animal.procedenciaDetalle.ranchoOrigen}</div>
+                        )}
+                        {animal.procedenciaDetalle.donante && (
+                          <div>Donante: {animal.procedenciaDetalle.donante}</div>
+                        )}
+                        {animal.procedenciaDetalle.fechaRecepcion && (
+                          <div>Recepción: {formatDateDisplay(animal.procedenciaDetalle.fechaRecepcion)}</div>
+                        )}
+                        {animal.procedenciaDetalle.fechaTransferencia && (
+                          <div>
+                            Transferencia: {formatDateDisplay(animal.procedenciaDetalle.fechaTransferencia)}
+                          </div>
+                        )}
+                        {animal.procedenciaDetalle.idMovimientoOrigen && (
+                          <div>Movimiento: {animal.procedenciaDetalle.idMovimientoOrigen}</div>
+                        )}
+                        {animal.procedenciaDetalle.contraparte && (
+                          <div>Contraparte: {animal.procedenciaDetalle.contraparte}</div>
+                        )}
+                        {animal.procedenciaDetalle.descripcionIntercambio && (
+                          <div>Intercambio: {animal.procedenciaDetalle.descripcionIntercambio}</div>
+                        )}
+                        {animal.procedenciaDetalle.titularOrigen && (
+                          <div>Titular de origen: {animal.procedenciaDetalle.titularOrigen}</div>
+                        )}
+                        {animal.procedenciaDetalle.tipoNacimiento && (
+                          <div>Tipo de nacimiento: {animal.procedenciaDetalle.tipoNacimiento}</div>
+                        )}
+                        {animal.procedenciaDetalle.notasGenealogia && (
+                          <div>Genealogía: {animal.procedenciaDetalle.notasGenealogia}</div>
+                        )}
+                        {animal.procedenciaDetalle.documentoReferencia && (
+                          <div>Documento: {animal.procedenciaDetalle.documentoReferencia}</div>
+                        )}
+                        {animal.procedenciaDetalle.descripcionOtro && (
+                          <div>Detalle: {animal.procedenciaDetalle.descripcionOtro}</div>
+                        )}
+                      </div>
+                    )}
+                  </dd>
                 </div>
                 <div className="col-span-2">
                   <dt className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
