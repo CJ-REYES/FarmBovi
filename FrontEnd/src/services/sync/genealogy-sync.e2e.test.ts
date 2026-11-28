@@ -840,7 +840,8 @@ describe('Genealogía Offline-First Sync E2E — Push, Pull, Conflictos, Reinten
       ranchId: RANCH_B,
       retryDelayMs: 0
     });
-    expect(unauthorizedPull.status).toBe('transaction_failed');
+    expect(unauthorizedPull.status).toBe('forbidden');
+    expect(unauthorizedPull.httpStatus).toBe(403);
     expect(await CheckpointRepository.getCursor('genealogy')).toBe(prevCursor);
   });
 });

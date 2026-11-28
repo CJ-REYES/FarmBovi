@@ -1,7 +1,10 @@
 import type {
   OutboxOperationType,
-  SyncEntityName
+  SyncEntityName,
+  SyncErrorCategory
 } from '../lib/database/schema';
+
+export type SyncErrorClassification = SyncErrorCategory;
 
 /**
  * Resultados posibles reconocidos para una operación enviada al servidor.
@@ -11,10 +14,17 @@ import type {
 export type SyncOperationOutcome =
   | 'ACCEPTED'          // Operación aplicada por primera vez en el servidor
   | 'ALREADY_PROCESSED' // Idempotencia: idOperacion ya había sido procesado antes
-  | 'CONFLICT'          // Versión base desactualizada (HTTP 409 o rechazo optimista)
-  | 'VALIDATION_ERROR'  // Error de negocio o esquema (HTTP 400 / 422)
-  | 'TRANSIENT_ERROR'   // Error transitorio explícito donde el servidor no aplicó la operación (ej. 429)
-  | 'UNKNOWN_RESULT';   // Respuesta perdida, timeout, 5xx o caída tras el envío: requiere reconciliación
+  | 'CONFLICT'          // Versión base desactualizada o baja remota (HTTP 409)
+  | 'VALIDATION_ERROR'  // Error de negocio o esquema (HTTP 400 / 422 / 409 restricción)
+  | 'AUTH_EXPIRED'      // Sesión expirada o revocada (HTTP 401)
+  | 'FORBIDDEN'         // Permisos insuficientes sobre el rancho (HTTP 403)
+  | 'NOT_FOUND'         // Recurso o referencia inexistente en servidor (HTTP 404)
+  | 'RATE_LIMITED'      // Cuota/rate-limit (HTTP 429 con Retry-After)
+  | 'SERVER_ERROR'      // Error interno o indisponibilidad del servidor (HTTP 5xx)
+  | 'NETWORK_ERROR'     // Caída de red / sin conectividad (status 0)
+  | 'TIMEOUT'           // Tiempo de espera agotado (TimeoutError / HTTP 408)
+  | 'TRANSIENT_ERROR'   // Alias compatible para errores transitorios genéricos
+  | 'UNKNOWN_RESULT';   // Respuesta perdida o no concluyente tras el envío: requiere reconciliación
 
 export type SyncOperationReconciliationStatus =
   | 'APPLIED'       // Servidor confirma que idOperacion fue aplicada (200 OK con contrato válido)
@@ -37,6 +47,8 @@ export interface SyncOperationReconciliationResultDto {
   aplicadoEn?: string | null;
   consultadoEn?: string | null;
   codigoHttp?: number;
+  categoriaError?: SyncErrorClassification;
+  retryAfterMs?: number | null;
   mensaje?: string;
 }
 
@@ -86,6 +98,7 @@ export interface SyncOperationResultDto {
   camposModificados?: SyncConflictFieldDiffDto[];
   mensaje?: string;
   erroresCampos?: Record<string, string[]>;
+  categoriaError?: SyncErrorClassification;
   codigoHttp?: number;
   retryAfterMs?: number | null;
   procesadoEnServidor?: string;

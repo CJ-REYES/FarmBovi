@@ -2,8 +2,10 @@ export type ClientRuntime = 'pwa' | 'mobile-browser' | 'desktop-browser';
 
 export const ACCESS_TOKEN_STORAGE_KEY = 'farmbovi_access_token';
 export const LEGACY_ACCESS_TOKEN_STORAGE_KEY = 'auth_token';
+export const REFRESH_TOKEN_STORAGE_KEY = 'farmbovi_refresh_token';
 
 let inMemoryToken: string | null = null;
+let inMemoryRefreshToken: string | null = null;
 
 /**
  * Detecta si la aplicación corre como PWA instalada (`display-mode: standalone`).
@@ -148,6 +150,49 @@ export const AuthTokenStore = {
 
   clearAccessToken(): void {
     this.setAccessToken(null);
+  },
+
+  getRefreshToken(): string | null {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        const stored = window.sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+        if (stored) {
+          inMemoryRefreshToken = stored;
+          return stored;
+        }
+        inMemoryRefreshToken = null;
+        return null;
+      } catch {
+        // Fallback a memoria si sessionStorage está restringido
+      }
+    }
+    return inMemoryRefreshToken;
+  },
+
+  setRefreshToken(token: string | null): void {
+    const clean = token && token.trim().length > 0 ? token.trim() : null;
+    inMemoryRefreshToken = clean;
+
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      try {
+        if (clean) {
+          window.sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, clean);
+        } else {
+          window.sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+        }
+      } catch {
+        // Ignorar si sessionStorage no está disponible
+      }
+    }
+  },
+
+  clearRefreshToken(): void {
+    this.setRefreshToken(null);
+  },
+
+  clearAllTokens(): void {
+    this.setAccessToken(null);
+    this.setRefreshToken(null);
   },
 
   hasValidAccessToken(): boolean {

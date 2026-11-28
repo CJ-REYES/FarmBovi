@@ -568,7 +568,8 @@ describe('Pesaje Pull E2E — Alta, actualización, baja, paginación, reintento
       ranchId: RANCH_B,
       retryDelayMs: 0
     });
-    expect(unauthorized.status).toBe('transaction_failed');
+    expect(unauthorized.status).toBe('forbidden');
+    expect(unauthorized.httpStatus).toBe(403);
     expect(await CheckpointRepository.getCursor('weighings')).toBe(prevCursor);
   });
 

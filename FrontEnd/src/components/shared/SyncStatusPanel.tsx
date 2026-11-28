@@ -57,6 +57,9 @@ export default function SyncStatusPanel() {
   const {
     state,
     stateLabel,
+    connectivityState,
+    connectivityLabel,
+    syncStateLabel,
     statusDetail,
     isOnline,
     isSyncing,
@@ -65,6 +68,7 @@ export default function SyncStatusPanel() {
     lastCycleResult,
     triggerManualSync,
     retryFailedOperations,
+    reconcileExhaustedOperations,
     refreshStatus
   } = useSyncStatus();
 
@@ -225,6 +229,16 @@ export default function SyncStatusPanel() {
             </h3>
             <span
               className={`text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full ${
+                connectivityState === 'online'
+                  ? 'bg-status-success/15 text-status-success'
+                  : 'bg-brand-slate/15 text-brand-slate'
+              }`}
+              title="Estado de conectividad de red"
+            >
+              Red: {connectivityLabel}
+            </span>
+            <span
+              className={`text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full ${
                 state === 'synced'
                   ? 'bg-status-success/15 text-status-success'
                   : state === 'conflict'
@@ -237,8 +251,9 @@ export default function SyncStatusPanel() {
                           ? 'bg-brand-slate/15 text-brand-slate'
                           : 'bg-status-warning/15 text-amber-800'
               }`}
+              title={`Estado de sincronización: ${syncStateLabel}`}
             >
-              {stateLabel}
+              {syncStateLabel || stateLabel}
             </span>
           </div>
           <p className="text-[12px] text-brand-slate/75">{statusDetail}</p>
@@ -257,6 +272,18 @@ export default function SyncStatusPanel() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {(counts.exhaustedOperationsCount ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => void reconcileExhaustedOperations().then(reloadPending)}
+              disabled={isSyncing || isRetryingAll || isDiscardingAll || !isOnline}
+              className="inline-flex items-center justify-center gap-1.5 bg-surface-white border border-status-info/40 text-status-info hover:bg-status-info/10 px-3 py-2 rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+              title="Verificar estado en el servidor y reintentar operaciones con reintentos agotados"
+            >
+              <RotateCcw size={14} />
+              Reconciliar agotadas ({counts.exhaustedOperationsCount})
+            </button>
+          )}
           {counts.failedOperationsCount > 0 && (
             <>
               <button
@@ -531,8 +558,19 @@ export default function SyncStatusPanel() {
                       </p>
                       <p className="text-[11px] text-brand-slate/65 break-words">
                         Intentos: {op.intentos}
+                        {op.ultimoCodigoHttp ? ` · HTTP ${op.ultimoCodigoHttp}` : ''}
+                        {op.categoriaError ? ` (${op.categoriaError})` : ''}
                         {op.ultimoError ? ` — ${op.ultimoError}` : ''}
                       </p>
+                      {op.erroresValidacion && Object.keys(op.erroresValidacion).length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-[10px] text-status-error list-disc list-inside">
+                          {Object.entries(op.erroresValidacion).map(([campo, msgs]) => (
+                            <li key={campo}>
+                              <strong>{campo}:</strong> {msgs.join(', ')}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       {op.proximoIntento &&
                         (op.estado === 'retryable' || op.estado === 'unknown_result') && (
                           <p className="text-[10px] text-brand-slate/50">

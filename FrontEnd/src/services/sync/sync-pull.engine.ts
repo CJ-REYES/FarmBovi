@@ -11,9 +11,11 @@ import type {
   LocalOutboxQueue,
   LocalSyncCheckpoint,
   LocalSyncConflict,
-  SyncEntityName
+  SyncEntityName,
+  SyncErrorCategory
 } from '../../lib/database/schema';
 import type { SyncPullResponseDto, SyncRemoteChangeItemDto } from '../../types/sync-contracts';
+import { classifySyncError, computeBackoffWithJitterMs } from './sync-error-classifier';
 import { SyncHttpClient } from './sync-http.client';
 import { getSyncEntityTable, mapRemoteChangeToLocalEntity } from './sync-pull.mapper';
 
@@ -22,6 +24,7 @@ export type PullEntityStatus =
   | 'already_running'
   | 'offline'
   | 'auth_required'
+  | 'forbidden'
   | 'endpoint_not_configured'
   | 'pagination_stalled'
   | 'transaction_failed';
@@ -40,6 +43,7 @@ export interface PullEntitySummary {
   previousCursor: string | null;
   currentCursor: string | null;
   httpStatus?: number;
+  errorCategory?: SyncErrorCategory;
   errorMessage?: string;
 }
 
@@ -77,10 +81,8 @@ function toRecordObject(value: unknown): Record<string, unknown> {
 }
 
 function isTransientPullError(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500;
-  }
-  return err instanceof Error && /network|fetch|timeout|conexión/i.test(err.message);
+  const policy = classifySyncError(err, { phase: 'pull' });
+  return policy.retryable;
 }
 
 function waitMs(ms: number): Promise<void> {
@@ -603,8 +605,10 @@ export const SyncPullEngine = {
               ranchId: options.ranchId
             });
           } catch (fetchErr) {
+            const policy = classifySyncError(fetchErr, { phase: 'pull' });
             const canRetry =
               attempt < maxRetriesPerPage &&
+              policy.retryable &&
               isTransientPullError(fetchErr) &&
               (typeof navigator === 'undefined' || navigator.onLine);
 
@@ -614,11 +618,14 @@ export const SyncPullEngine = {
 
             attempt++;
             summary.retriesPerformed = (summary.retriesPerformed ?? 0) + 1;
-            const retryAfter =
-              fetchErr instanceof ApiError && fetchErr.retryAfterMs && fetchErr.retryAfterMs > 0
-                ? Math.min(fetchErr.retryAfterMs, 5000)
-                : baseRetryDelayMs * Math.pow(2, attempt - 1);
-            await waitMs(retryAfter);
+            const retryDelayMs = computeBackoffWithJitterMs({
+              attempt: attempt - 1,
+              baseMs: baseRetryDelayMs,
+              maxMs: 5_000,
+              retryAfterMs: policy.retryAfterMs,
+              maxRetryAfterMs: 5_000
+            });
+            await waitMs(retryDelayMs);
           }
         }
 
@@ -673,29 +680,49 @@ export const SyncPullEngine = {
         CheckpointRepository.extractCursorForRanch(persistedAfterFailure, options.ranchId) ??
         previousCursor;
 
+      const policy = classifySyncError(err, { phase: 'pull' });
       const message =
         err instanceof Error ? err.message : 'Error al procesar lote incremental.';
       summary.errorMessage = message;
+      summary.errorCategory = policy.category;
 
       if (err instanceof ApiError) {
         summary.httpStatus = err.status;
-        if (err.status === 401) {
+        if (policy.category === 'AUTH_EXPIRED' || err.status === 401) {
           summary.status = 'auth_required';
           await SyncMetadataRepository.recordError(entidad, {
             phase: 'pull',
             message:
               'Sesión expirada (401). Inicia sesión nuevamente para descargar cambios.',
             code: 401,
+            category: 'AUTH_EXPIRED',
             ranchId: options.ranchId
           });
           return summary;
         }
-        if (err.status === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        if (policy.category === 'FORBIDDEN' || err.status === 403) {
+          summary.status = 'forbidden';
+          await SyncMetadataRepository.recordError(entidad, {
+            phase: 'pull',
+            message:
+              message ||
+              'Permisos insuficientes sobre el rancho (403). Tus datos locales permanecen intactos.',
+            code: 403,
+            category: 'FORBIDDEN',
+            ranchId: options.ranchId
+          });
+          return summary;
+        }
+        if (
+          (policy.category === 'NETWORK_ERROR' && err.status === 0) ||
+          (typeof navigator !== 'undefined' && !navigator.onLine)
+        ) {
           summary.status = 'offline';
           await SyncMetadataRepository.recordError(entidad, {
             phase: 'pull',
             message: 'Conexión perdida durante la descarga incremental.',
             code: 0,
+            category: 'NETWORK_ERROR',
             ranchId: options.ranchId
           });
           return summary;
@@ -705,6 +732,7 @@ export const SyncPullEngine = {
           phase: 'pull',
           message,
           code: err.status,
+          category: policy.category,
           ranchId: options.ranchId
         });
         return summary;
@@ -716,6 +744,7 @@ export const SyncPullEngine = {
           phase: 'pull',
           message: 'Conexión perdida durante la descarga incremental.',
           code: 0,
+          category: 'NETWORK_ERROR',
           ranchId: options.ranchId
         });
         return summary;
@@ -725,6 +754,7 @@ export const SyncPullEngine = {
       await SyncMetadataRepository.recordError(entidad, {
         phase: 'pull',
         message,
+        category: policy.category,
         ranchId: options.ranchId
       });
       return summary;
@@ -744,6 +774,7 @@ export const SyncPullEngine = {
       if (
         entityResult.status === 'offline' ||
         entityResult.status === 'auth_required' ||
+        entityResult.status === 'forbidden' ||
         entityResult.status === 'endpoint_not_configured' ||
         (entityResult.status === 'transaction_failed' &&
           (entityResult.httpStatus === 401 ||

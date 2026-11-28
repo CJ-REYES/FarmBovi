@@ -159,7 +159,9 @@ export const SyncEngine = {
           const pushHasDataChanges =
             push.confirmedCount > 0 ||
             push.conflictCount > 0 ||
-            push.validationErrorCount > 0;
+            push.validationErrorCount > 0 ||
+            (push.forbiddenCount ?? 0) > 0 ||
+            (push.notFoundErrorCount ?? 0) > 0;
 
           // Si el JWT expiró (401) o se cayó la red durante Push, detener de inmediato sin lanzar Pull
           if (push.status === 'auth_required' || push.status === 'offline') {
@@ -207,6 +209,8 @@ export const SyncEngine = {
             (push.status === 'completed' || push.status === 'nothing_to_push') &&
             push.transientErrorCount === 0 &&
             (push.unknownResultCount ?? 0) === 0 &&
+            (push.forbiddenCount ?? 0) === 0 &&
+            (push.notFoundErrorCount ?? 0) === 0 &&
             push.validationErrorCount === 0 &&
             push.conflictCount === 0;
 

@@ -283,6 +283,18 @@ export interface LocalWeighingAnalysisJob {
   completadoEn?: string | null;
 }
 
+export type SyncErrorCategory =
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'AUTH_EXPIRED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'VALIDATION_ERROR'
+  | 'RATE_LIMITED'
+  | 'SERVER_ERROR'
+  | 'UNKNOWN';
+
 export interface LocalOutboxQueue {
   id: string;
   idOperacion: string;
@@ -306,6 +318,16 @@ export interface LocalOutboxQueue {
   ultimaReconciliacionEn?: string | null;
   /** Número de consultas de reconciliación realizadas mientras la operación está en `unknown_result`. */
   intentosReconciliacion?: number;
+  /** Clasificación tipada del último error ocurrido sobre esta operación. */
+  categoriaError?: SyncErrorCategory | null;
+  /** Último código HTTP recibido del servidor (0 para error de red/timeout). */
+  ultimoCodigoHttp?: number | null;
+  /** Detalle de validación por campo conservado en respuestas HTTP 422/400. */
+  erroresValidacion?: Record<string, string[]> | null;
+  /** Indica si la operación requiere acción explícita del usuario/administrador (403, 404, 409, 422 o reintentos agotados). */
+  requiereIntervencion?: boolean;
+  /** Indica si la operación agotó el límite de reintentos automáticos y está lista para reconciliación manual/recuperación. */
+  reintentosAgotados?: boolean;
 }
 
 export interface LocalSyncConflict {
@@ -350,6 +372,8 @@ export interface LocalSyncMetadata {
   lastRanchId?: string | null;
   lastError?: string | null;
   lastErrorCode?: number | string | null;
+  lastErrorCategory?: SyncErrorCategory | null;
+  lastOperationId?: string | null;
   lastErrorPhase?: 'push' | 'pull' | 'media' | null;
   lastErrorAt?: string | null;
   consecutiveFailures?: number;

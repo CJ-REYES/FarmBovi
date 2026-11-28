@@ -7,6 +7,7 @@ import {
 export function useSyncStatus(): SyncSchedulerSnapshot & {
   triggerManualSync: () => ReturnType<typeof SyncScheduler.triggerManualSync>;
   retryFailedOperations: () => ReturnType<typeof SyncScheduler.retryFailedOperations>;
+  reconcileExhaustedOperations: () => ReturnType<typeof SyncScheduler.reconcileExhaustedOperations>;
   refreshStatus: () => ReturnType<typeof SyncScheduler.refreshState>;
 } {
   const snapshot = useSyncExternalStore(
@@ -19,6 +20,7 @@ export function useSyncStatus(): SyncSchedulerSnapshot & {
     ...snapshot,
     triggerManualSync: () => SyncScheduler.triggerManualSync(),
     retryFailedOperations: () => SyncScheduler.retryFailedOperations(),
+    reconcileExhaustedOperations: () => SyncScheduler.reconcileExhaustedOperations(),
     refreshStatus: () => SyncScheduler.refreshState()
   };
 }

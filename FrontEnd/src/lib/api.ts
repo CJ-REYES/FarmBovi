@@ -106,6 +106,9 @@ export type ApiErrorCategory =
   | 'authentication'
   | 'authorization'
   | 'connectivity'
+  | 'timeout'
+  | 'not_found'
+  | 'rate_limit'
   | 'validation'
   | 'conflict'
   | 'server'
@@ -113,10 +116,13 @@ export type ApiErrorCategory =
 
 export type UnauthorizedReason = 'expired' | 'unauthorized';
 
-export function classifyHttpError(status: number): ApiErrorCategory {
+export function classifyHttpError(status: number, errorCode?: string | null): ApiErrorCategory {
+  if (errorCode === 'NET_TIMEOUT' || status === 408) return 'timeout';
   if (status === 0) return 'connectivity';
   if (status === 401) return 'authentication';
   if (status === 403) return 'authorization';
+  if (status === 404) return 'not_found';
+  if (status === 429) return 'rate_limit';
   if (status === 400 || status === 422) return 'validation';
   if (status === 409) return 'conflict';
   if (status >= 500) return 'server';
@@ -156,8 +162,8 @@ export class ApiError extends Error {
     this.status = status;
     this.data = data;
     this.retryAfterMs = retryAfterMs;
-    this.category = classifyHttpError(status);
     this.errorCode = errorCode !== undefined ? errorCode : extractErrorCode(data);
+    this.category = classifyHttpError(status, this.errorCode);
   }
 
   get isAuthError(): boolean {
@@ -170,6 +176,14 @@ export class ApiError extends Error {
 
   get isConnectivityError(): boolean {
     return this.category === 'connectivity';
+  }
+
+  get isTimeoutError(): boolean {
+    return this.category === 'timeout';
+  }
+
+  get isRateLimitError(): boolean {
+    return this.category === 'rate_limit';
   }
 
   get isValidationError(): boolean {
@@ -191,7 +205,10 @@ function parseRetryAfterHeader(headerValue: string | null): number | null {
 }
 
 type UnauthorizedHandler = (reason: UnauthorizedReason) => void;
+type TokenRefreshHandler = () => Promise<boolean>;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let tokenRefreshHandler: TokenRefreshHandler | null = null;
+let refreshInFlightPromise: Promise<boolean> | null = null;
 let authEpoch = 1;
 let lastHandledUnauthorizedEpoch = 0;
 
@@ -202,6 +219,33 @@ let lastHandledUnauthorizedEpoch = 0;
  */
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
+}
+
+/**
+ * Registra un renovador single-flight de JWT (p. ej. `POST /api/auth/refresh`) que
+ * se intenta automáticamente una sola vez antes de declarar expirada la sesión.
+ */
+export function registerTokenRefreshHandler(handler: TokenRefreshHandler | null): void {
+  tokenRefreshHandler = handler;
+}
+
+async function attemptSingleFlightTokenRefresh(): Promise<boolean> {
+  if (!tokenRefreshHandler) {
+    return false;
+  }
+  if (refreshInFlightPromise) {
+    return await refreshInFlightPromise;
+  }
+  refreshInFlightPromise = (async () => {
+    try {
+      return await tokenRefreshHandler();
+    } catch {
+      return false;
+    } finally {
+      refreshInFlightPromise = null;
+    }
+  })();
+  return await refreshInFlightPromise;
 }
 
 /**
@@ -364,6 +408,8 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   allowEmptyResponse?: boolean;
   signal?: AbortSignal;
+  /** Interno: evita reintentar renovación de JWT más de una vez por petición. */
+  _skipAuthRefresh?: boolean;
 }
 
 export interface ApiBlobRequestOptions {
@@ -402,19 +448,25 @@ export async function apiRequest<T>(
   const method = options.method || 'GET';
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
 
-  // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401
+  // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401:
+  // si existe renovador registrado (refresh token), renovar en single-flight antes de abortar.
   if (!isPublicAuthPath(path)) {
     const activeToken = AuthTokenStore.getAccessToken();
     if (activeToken && isTokenOrExpiryExpired(activeToken)) {
-      triggerUnauthorizedOnce('expired');
-      throw new ApiError(
-        'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
-        401,
-        null,
-        null,
-        undefined,
-        'AUTH_TOKEN_EXPIRED'
-      );
+      const refreshed = !options._skipAuthRefresh
+        ? await attemptSingleFlightTokenRefresh()
+        : false;
+      if (!refreshed) {
+        triggerUnauthorizedOnce('expired');
+        throw new ApiError(
+          'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+          401,
+          null,
+          null,
+          undefined,
+          'AUTH_TOKEN_EXPIRED'
+        );
+      }
     }
   }
 
@@ -479,6 +531,27 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     const errorCode = extractErrorCode(parsedBody);
+    if (
+      response.status === 401 &&
+      !isPublicAuthPath(path) &&
+      !options._skipAuthRefresh &&
+      tokenRefreshHandler !== null &&
+      (Boolean(headers.Authorization) || hasActiveAuthSession() || Boolean(AuthTokenStore.getRefreshToken()))
+    ) {
+      const refreshed = await attemptSingleFlightTokenRefresh();
+      if (refreshed) {
+        const sanitizedHeaders = options.headers ? { ...options.headers } : undefined;
+        if (sanitizedHeaders && 'Authorization' in sanitizedHeaders) {
+          delete sanitizedHeaders.Authorization;
+        }
+        return await apiRequest<T>(path, {
+          ...options,
+          headers: sanitizedHeaders,
+          _skipAuthRefresh: true
+        });
+      }
+    }
+
     if (
       response.status === 401 &&
       (Boolean(headers.Authorization) || hasActiveAuthSession()) &&

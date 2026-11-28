@@ -4,6 +4,7 @@ import {
   authApi,
   notifyAuthenticatedSessionEstablished,
   ranchesApi,
+  registerTokenRefreshHandler,
   registerUnauthorizedHandler,
   usuariosApi
 } from '../lib/api';
@@ -867,7 +868,7 @@ export const AuthService = {
   async lockNativeSession(): Promise<void> {
     const prevUserId = currentSession?.idUsuario;
     SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
+    AuthTokenStore.clearAllTokens();
     currentSession = null;
     activeRanchId = null;
     downloadedLocalRanchIds = new Set<string>();
@@ -883,7 +884,7 @@ export const AuthService = {
    */
   async switchNativeAccount(targetUserId: string): Promise<void> {
     SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
+    AuthTokenStore.clearAllTokens();
     currentSession = null;
     activeRanchId = null;
     downloadedLocalRanchIds = new Set<string>();
@@ -1099,6 +1100,9 @@ export const AuthService = {
       correo: cleanEmail,
       contrasena
     });
+    if (res.refreshToken) {
+      AuthTokenStore.setRefreshToken(res.refreshToken);
+    }
     const session = buildSessionFromLoginResponse(res, cleanEmail);
 
     currentSession = session;
@@ -1202,21 +1206,64 @@ export const AuthService = {
     return profile;
   },
 
+  /**
+   * Intenta renovar el JWT expirado usando `POST /api/auth/refresh` (rotación segura de refresh token).
+   * Conserva intacto el Outbox local si la renovación falla.
+   */
+  async tryRefreshSession(): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return false;
+    }
+    const refreshToken = AuthTokenStore.getRefreshToken();
+    if (!refreshToken) {
+      return false;
+    }
+    try {
+      const deviceId =
+        typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage.getItem('farmbovi_device_id')
+          : null;
+      const res = await authApi.refresh(refreshToken, deviceId);
+      if (!res?.token) {
+        AuthTokenStore.clearRefreshToken();
+        return false;
+      }
+      AuthTokenStore.setAccessToken(res.token);
+      if (res.refreshToken) {
+        AuthTokenStore.setRefreshToken(res.refreshToken);
+      }
+      const fallbackEmail = currentSession?.correo ?? res.correo ?? '';
+      const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
+      notifyAuthenticatedSessionEstablished();
+      needsOnlineRevalidationFlag = false;
+      emit(refreshedSession);
+      void SyncScheduler.refreshState(true);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        AuthTokenStore.clearRefreshToken();
+      }
+      return false;
+    }
+  },
+
   logout(options?: { skipServerCall?: boolean }): void {
     const prevUserId = currentSession?.idUsuario;
     const wasOnlineSession = currentSession?.authMode !== 'offline-local';
+    const refreshToken = AuthTokenStore.getRefreshToken();
     const shouldNotifyServer =
       !options?.skipServerCall &&
       wasOnlineSession &&
       typeof navigator !== 'undefined' &&
       navigator.onLine;
     SyncCrossTabLock.forceReleaseLocalLease();
+    AuthTokenStore.clearRefreshToken();
     emit(null);
     if (prevUserId && OfflineUnlockService.getSnapshot().enrolledAccounts.some((a) => a.userId === prevUserId)) {
       void OfflineUnlockService.lockSession(prevUserId);
     }
     if (shouldNotifyServer) {
-      void authApi.logout().catch(() => undefined);
+      void authApi.logout(refreshToken).catch(() => undefined);
     }
     void SyncScheduler.refreshState();
   },
@@ -1238,7 +1285,7 @@ export const AuthService = {
       navigator.onLine;
 
     SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
+    AuthTokenStore.clearAllTokens();
     emit(null);
 
     if (prevUserId) {
@@ -1253,6 +1300,8 @@ export const AuthService = {
     void SyncScheduler.refreshState();
   }
 };
+
+registerTokenRefreshHandler(() => AuthService.tryRefreshSession());
 
 registerUnauthorizedHandler(() => {
   if (currentSession && currentSession.authMode !== 'offline-local') {

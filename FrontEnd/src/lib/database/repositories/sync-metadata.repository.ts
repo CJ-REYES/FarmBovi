@@ -1,5 +1,5 @@
 import { db } from '../db';
-import type { LocalSyncMetadata, SyncEntityName } from '../schema';
+import type { LocalSyncMetadata, SyncEntityName, SyncErrorCategory } from '../schema';
 
 export type SyncMetadataPhase = 'push' | 'pull' | 'media';
 
@@ -25,6 +25,7 @@ export const SyncMetadataRepository = {
     const now = new Date().toISOString();
     await db.transaction('rw', [db.syncMetadata], async () => {
       const existing = await db.syncMetadata.get(entityName);
+      const keepOtherPhaseError = Boolean(existing?.lastErrorPhase && existing.lastErrorPhase !== phase);
       const next: LocalSyncMetadata = {
         ...existing,
         entityName,
@@ -33,26 +34,13 @@ export const SyncMetadataRepository = {
         lastPullAt: phase === 'pull' ? now : (existing?.lastPullAt ?? null),
         lastRanchId: ranchId ?? existing?.lastRanchId ?? null,
         // Limpiar el error persistido solo si corresponde a la misma fase o ya se completó con éxito
-        lastError:
-          existing?.lastErrorPhase && existing.lastErrorPhase !== phase
-            ? existing.lastError
-            : null,
-        lastErrorCode:
-          existing?.lastErrorPhase && existing.lastErrorPhase !== phase
-            ? existing.lastErrorCode
-            : null,
-        lastErrorPhase:
-          existing?.lastErrorPhase && existing.lastErrorPhase !== phase
-            ? existing.lastErrorPhase
-            : null,
-        lastErrorAt:
-          existing?.lastErrorPhase && existing.lastErrorPhase !== phase
-            ? existing.lastErrorAt
-            : null,
-        consecutiveFailures:
-          existing?.lastErrorPhase && existing.lastErrorPhase !== phase
-            ? (existing.consecutiveFailures ?? 0)
-            : 0
+        lastError: keepOtherPhaseError ? existing?.lastError ?? null : null,
+        lastErrorCode: keepOtherPhaseError ? existing?.lastErrorCode ?? null : null,
+        lastErrorCategory: keepOtherPhaseError ? existing?.lastErrorCategory ?? null : null,
+        lastOperationId: keepOtherPhaseError ? existing?.lastOperationId ?? null : null,
+        lastErrorPhase: keepOtherPhaseError ? existing?.lastErrorPhase ?? null : null,
+        lastErrorAt: keepOtherPhaseError ? existing?.lastErrorAt ?? null : null,
+        consecutiveFailures: keepOtherPhaseError ? (existing?.consecutiveFailures ?? 0) : 0
       };
       await db.syncMetadata.put(next);
     });
@@ -64,6 +52,8 @@ export const SyncMetadataRepository = {
       phase: SyncMetadataPhase;
       message: string;
       code?: number | string | null;
+      category?: SyncErrorCategory | null;
+      idOperacion?: string | null;
       ranchId?: string | null;
     }
   ): Promise<void> {
@@ -75,6 +65,8 @@ export const SyncMetadataRepository = {
         entityName,
         lastError: params.message.trim() || 'Error de sincronización.',
         lastErrorCode: params.code ?? null,
+        lastErrorCategory: params.category ?? null,
+        lastOperationId: params.idOperacion ?? existing?.lastOperationId ?? null,
         lastErrorPhase: params.phase,
         lastErrorAt: now,
         lastRanchId: params.ranchId ?? existing?.lastRanchId ?? null,
@@ -91,6 +83,8 @@ export const SyncMetadataRepository = {
       ...existing,
       lastError: null,
       lastErrorCode: null,
+      lastErrorCategory: null,
+      lastOperationId: null,
       lastErrorPhase: null,
       lastErrorAt: null,
       consecutiveFailures: 0

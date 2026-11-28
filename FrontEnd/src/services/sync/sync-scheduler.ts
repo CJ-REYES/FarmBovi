@@ -19,6 +19,22 @@ export type GlobalSyncState =
   | 'pending'
   | 'synced';
 
+/** Estado de conectividad de red/servidor, estrictamente separado del estado de sincronización. */
+export type ConnectivityState = 'online' | 'offline' | 'backend_unreachable';
+
+/** Estado propio del motor de sincronización independiente de la conectividad. */
+export type DetailedSyncState =
+  | 'idle'
+  | 'syncing'
+  | 'pending'
+  | 'retrying'
+  | 'reconciling'
+  | 'auth_required'
+  | 'intervention_required'
+  | 'conflict'
+  | 'error'
+  | 'synced';
+
 export type SyncTriggerReason =
   | 'startup'
   | 'online_recovered'
@@ -33,6 +49,8 @@ export interface SyncQueueCounts {
   failedOperationsCount: number;
   retryableOperationsCount?: number;
   unknownResultOperationsCount?: number;
+  exhaustedOperationsCount?: number;
+  interventionRequiredCount?: number;
   pendingFilesCount: number;
   failedFilesCount: number;
   pendingConflictsCount: number;
@@ -41,6 +59,12 @@ export interface SyncQueueCounts {
 export interface SyncSchedulerSnapshot {
   state: GlobalSyncState;
   stateLabel: string;
+  /** Estado puro de conectividad de red/servidor (desacoplado del estado de la cola). */
+  connectivityState: ConnectivityState;
+  connectivityLabel: string;
+  /** Estado puro de sincronización (independiente de si hay red en este instante). */
+  syncState: DetailedSyncState;
+  syncStateLabel: string;
   statusDetail: string;
   isOnline: boolean;
   isSyncing: boolean;
@@ -72,13 +96,45 @@ const STATE_LABELS: Record<GlobalSyncState, string> = {
   synced: 'Sincronizado'
 };
 
+const CONNECTIVITY_LABELS: Record<ConnectivityState, string> = {
+  online: 'En línea',
+  offline: 'Sin conexión',
+  backend_unreachable: 'Servidor no disponible'
+};
+
+const SYNC_STATE_LABELS: Record<DetailedSyncState, string> = {
+  idle: 'En espera',
+  syncing: 'Sincronizando',
+  pending: 'Cambios pendientes',
+  retrying: 'Reintento programado',
+  reconciling: 'Verificando con servidor',
+  auth_required: 'Sesión expirada',
+  intervention_required: 'Requiere intervención',
+  conflict: 'Conflicto pendiente',
+  error: 'Con errores',
+  synced: 'Sincronizado'
+};
+
+function resolveConnectivityState(isOnline: boolean): ConnectivityState {
+  if (isOnline) return 'online';
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    return 'backend_unreachable';
+  }
+  return 'offline';
+}
+
 function createInitialSnapshot(): SyncSchedulerSnapshot {
   const initialOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const endpoints = SyncHttpClient.getEndpointAvailability();
+  const connectivityState: ConnectivityState = initialOnline ? 'online' : 'offline';
 
   return {
     state: initialOnline ? 'pending' : 'offline',
     stateLabel: initialOnline ? 'Pendiente' : 'Sin conexión',
+    connectivityState,
+    connectivityLabel: CONNECTIVITY_LABELS[connectivityState],
+    syncState: 'idle',
+    syncStateLabel: SYNC_STATE_LABELS.idle,
     statusDetail: initialOnline
       ? 'Verificando estado local y conexión con el servidor…'
       : 'Trabajando sin conexión. Los cambios se guardan localmente.',
@@ -89,6 +145,10 @@ function createInitialSnapshot(): SyncSchedulerSnapshot {
       pendingOperationsCount: 0,
       confirmedOperationsCount: 0,
       failedOperationsCount: 0,
+      retryableOperationsCount: 0,
+      unknownResultOperationsCount: 0,
+      exhaustedOperationsCount: 0,
+      interventionRequiredCount: 0,
       pendingFilesCount: 0,
       failedFilesCount: 0,
       pendingConflictsCount: 0
@@ -175,6 +235,31 @@ function emitSnapshot(next: SyncSchedulerSnapshot): void {
   }
 }
 
+function resolveDetailedSyncState(params: {
+  isSyncing: boolean;
+  authRequired?: boolean;
+  counts: SyncQueueCounts;
+  pushEndpointReady: boolean;
+  pullEndpointReady: boolean;
+  lastCompletedSyncAt: string | null;
+}): DetailedSyncState {
+  const { isSyncing, authRequired, counts, pushEndpointReady, pullEndpointReady, lastCompletedSyncAt } =
+    params;
+
+  if (isSyncing) return 'syncing';
+  if (authRequired) return 'auth_required';
+  if (counts.pendingConflictsCount > 0) return 'conflict';
+  if ((counts.interventionRequiredCount ?? 0) > 0 || (counts.exhaustedOperationsCount ?? 0) > 0) {
+    return 'intervention_required';
+  }
+  if (counts.failedOperationsCount > 0 || counts.failedFilesCount > 0) return 'error';
+  if ((counts.unknownResultOperationsCount ?? 0) > 0) return 'reconciling';
+  if ((counts.retryableOperationsCount ?? 0) > 0) return 'retrying';
+  if (counts.pendingOperationsCount + counts.pendingFilesCount > 0) return 'pending';
+  if (pushEndpointReady && pullEndpointReady && lastCompletedSyncAt !== null) return 'synced';
+  return 'idle';
+}
+
 function resolveStateAndDetail(params: {
   isOnline: boolean;
   isSyncing: boolean;
@@ -184,7 +269,12 @@ function resolveStateAndDetail(params: {
   pullEndpointReady: boolean;
   lastCompletedSyncAt: string | null;
   lastErrorMessage: string | null;
-}): { state: GlobalSyncState; statusDetail: string } {
+}): {
+  state: GlobalSyncState;
+  connectivityState: ConnectivityState;
+  syncState: DetailedSyncState;
+  statusDetail: string;
+} {
   const {
     isOnline,
     isSyncing,
@@ -196,12 +286,22 @@ function resolveStateAndDetail(params: {
     lastErrorMessage
   } = params;
 
-  const totalPending =
-    counts.pendingOperationsCount + counts.pendingFilesCount;
+  const connectivityState = resolveConnectivityState(isOnline);
+  const syncState = resolveDetailedSyncState({
+    isSyncing,
+    authRequired,
+    counts,
+    pushEndpointReady,
+    pullEndpointReady,
+    lastCompletedSyncAt
+  });
+  const totalPending = counts.pendingOperationsCount + counts.pendingFilesCount;
 
   if (isSyncing) {
     return {
       state: 'syncing',
+      connectivityState,
+      syncState,
       statusDetail:
         totalPending > 0
           ? `Sincronizando ${counts.pendingOperationsCount} operación(es) y ${counts.pendingFilesCount} archivo(s)…`
@@ -210,18 +310,26 @@ function resolveStateAndDetail(params: {
   }
 
   if (!isOnline) {
+    const prefix =
+      connectivityState === 'backend_unreachable'
+        ? 'Servidor no disponible temporalmente.'
+        : 'Sin conexión a Internet.';
     return {
       state: 'offline',
+      connectivityState,
+      syncState,
       statusDetail:
         totalPending > 0
-          ? `Sin conexión. ${counts.pendingOperationsCount} operación(es) y ${counts.pendingFilesCount} archivo(s) en cola local.`
-          : 'Sin conexión a Internet. Puedes seguir trabajando offline.'
+          ? `${prefix} ${counts.pendingOperationsCount} operación(es) y ${counts.pendingFilesCount} archivo(s) resguardados localmente.`
+          : `${prefix} Puedes seguir trabajando offline.`
     };
   }
 
   if (authRequired) {
     return {
       state: 'error',
+      connectivityState,
+      syncState,
       statusDetail:
         lastErrorMessage ||
         'Sesión expirada (401). Inicia sesión nuevamente para continuar sincronizando.'
@@ -231,6 +339,8 @@ function resolveStateAndDetail(params: {
   if (counts.pendingConflictsCount > 0) {
     return {
       state: 'conflict',
+      connectivityState,
+      syncState,
       statusDetail: `Hay ${counts.pendingConflictsCount} conflicto(s) de versión pendientes de resolver.`
     };
   }
@@ -238,9 +348,13 @@ function resolveStateAndDetail(params: {
   if (counts.failedOperationsCount > 0 || counts.failedFilesCount > 0) {
     return {
       state: 'error',
+      connectivityState,
+      syncState,
       statusDetail:
         lastErrorMessage ||
-        `${counts.failedOperationsCount} operación(es) y ${counts.failedFilesCount} archivo(s) con error de envío.`
+        ((counts.exhaustedOperationsCount ?? 0) > 0
+          ? `${counts.exhaustedOperationsCount} operación(es) agotaron los reintentos automáticos; puedes reconciliarlas sin perder datos.`
+          : `${counts.failedOperationsCount} operación(es) y ${counts.failedFilesCount} archivo(s) requieren atención.`)
     };
   }
 
@@ -248,11 +362,31 @@ function resolveStateAndDetail(params: {
     if (!pushEndpointReady) {
       return {
         state: 'pending',
+        connectivityState,
+        syncState,
         statusDetail: `${counts.pendingOperationsCount} operación(es) y ${counts.pendingFilesCount} archivo(s) esperando endpoint Push en backend.`
+      };
+    }
+    if ((counts.unknownResultOperationsCount ?? 0) > 0) {
+      return {
+        state: 'pending',
+        connectivityState,
+        syncState,
+        statusDetail: `Verificando confirmación del servidor para ${counts.unknownResultOperationsCount} operación(es).`
+      };
+    }
+    if ((counts.retryableOperationsCount ?? 0) > 0) {
+      return {
+        state: 'pending',
+        connectivityState,
+        syncState,
+        statusDetail: `${counts.retryableOperationsCount} operación(es) con reintento automático programado.`
       };
     }
     return {
       state: 'pending',
+      connectivityState,
+      syncState,
       statusDetail: `${counts.pendingOperationsCount} operación(es) y ${counts.pendingFilesCount} archivo(s) pendientes de envío.`
     };
   }
@@ -261,12 +395,16 @@ function resolveStateAndDetail(params: {
   if (pushEndpointReady && pullEndpointReady && lastCompletedSyncAt !== null) {
     return {
       state: 'synced',
+      connectivityState,
+      syncState,
       statusDetail: 'Todos los cambios locales y remotos están al día.'
     };
   }
 
   return {
     state: 'pending',
+    connectivityState,
+    syncState,
     statusDetail:
       !pushEndpointReady || !pullEndpointReady
         ? 'Sin cambios pendientes en cola; endpoints de sincronización pendientes en backend.'
@@ -318,7 +456,15 @@ async function readCountsFromIndexedDb(): Promise<{
   let failedOperationsCount = 0;
   let retryableOperationsCount = 0;
   let unknownResultOperationsCount = 0;
+  let exhaustedOperationsCount = 0;
+  let interventionRequiredCount = 0;
   for (const op of allOutbox) {
+    if (op.reintentosAgotados && op.estado !== 'confirmed') {
+      exhaustedOperationsCount++;
+    }
+    if (op.requiereIntervencion && op.estado !== 'confirmed') {
+      interventionRequiredCount++;
+    }
     if (op.estado === 'pending' || op.estado === 'processing') {
       pendingOperationsCount++;
     } else if (op.estado === 'retryable') {
@@ -361,6 +507,8 @@ async function readCountsFromIndexedDb(): Promise<{
       failedOperationsCount,
       retryableOperationsCount,
       unknownResultOperationsCount,
+      exhaustedOperationsCount,
+      interventionRequiredCount,
       pendingFilesCount,
       failedFilesCount,
       pendingConflictsCount
@@ -466,7 +614,7 @@ export const SyncScheduler = {
     const effectiveAuthRequired =
       overrideOnline === true && hasActiveAuthSession() ? false : snapshot.authRequired;
 
-    const { state, statusDetail } = resolveStateAndDetail({
+    const { state, connectivityState, syncState, statusDetail } = resolveStateAndDetail({
       isOnline,
       isSyncing: activeRunPromise !== null,
       authRequired: effectiveAuthRequired,
@@ -481,6 +629,10 @@ export const SyncScheduler = {
       ...snapshot,
       state,
       stateLabel: STATE_LABELS[state],
+      connectivityState,
+      connectivityLabel: CONNECTIVITY_LABELS[connectivityState],
+      syncState,
+      syncStateLabel: SYNC_STATE_LABELS[syncState],
       statusDetail,
       isOnline,
       isSyncing: activeRunPromise !== null,
@@ -739,6 +891,16 @@ export const SyncScheduler = {
   },
 
   /**
+   * Reconcilia explícitamente operaciones que agotaron sus reintentos automáticos
+   * verificando primero contra `GET /api/sync/operaciones/{idOperacion}` sin perder datos.
+   */
+  async reconcileExhaustedOperations(): Promise<FullSyncCycleResult | null> {
+    await OutboxRepository.reconcileExhaustedOperations();
+    await this.refreshState();
+    return await this.triggerSync('manual');
+  },
+
+  /**
    * Ejecuta un ciclo único de sincronización evitando concurrencia simultánea.
    */
   async triggerSync(reason: SyncTriggerReason): Promise<FullSyncCycleResult | null> {
@@ -776,6 +938,10 @@ export const SyncScheduler = {
         ...snapshot,
         state: 'syncing',
         stateLabel: STATE_LABELS.syncing,
+        connectivityState: syncingDetail.connectivityState,
+        connectivityLabel: CONNECTIVITY_LABELS[syncingDetail.connectivityState],
+        syncState: syncingDetail.syncState,
+        syncStateLabel: SYNC_STATE_LABELS[syncingDetail.syncState],
         statusDetail: syncingDetail.statusDetail,
         isOnline: true,
         isSyncing: true,
@@ -870,6 +1036,10 @@ export const SyncScheduler = {
         ...snapshot,
         state: resolved.state,
         stateLabel: STATE_LABELS[resolved.state],
+        connectivityState: resolved.connectivityState,
+        connectivityLabel: CONNECTIVITY_LABELS[resolved.connectivityState],
+        syncState: resolved.syncState,
+        syncStateLabel: SYNC_STATE_LABELS[resolved.syncState],
         statusDetail: resolved.statusDetail,
         isOnline: postOnline,
         isSyncing: false,

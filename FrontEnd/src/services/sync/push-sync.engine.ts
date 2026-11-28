@@ -9,12 +9,12 @@ import type {
 } from '../../lib/database/schema';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
-  OutboxRepository,
-  resolveEntitySyncStatusFromRemainingOps
+  OutboxRepository
 } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import { isValidGuid } from '../cattle.validation';
 import { SyncHttpClient, getOrCreateDeviceId } from './sync-http.client';
+import { computeBackoffWithJitterMs } from './sync-error-classifier';
 import type {
   SyncOperationRequestDto,
   SyncOperationResultDto
@@ -35,6 +35,10 @@ export interface PushCycleSummary {
   unknownResultCount?: number;
   conflictCount: number;
   validationErrorCount: number;
+  forbiddenCount?: number;
+  notFoundErrorCount?: number;
+  rateLimitedCount?: number;
+  interventionRequiredCount?: number;
   transientErrorCount: number;
   skippedBlockedByOrderCount: number;
   authErrorCount?: number;
@@ -298,15 +302,25 @@ function formatValidationErrorMessage(result: SyncOperationResultDto): string {
 
 export const PushSyncEngine = {
   /**
-   * Espera progresiva exponencial con jitter acotado:
-   * intento 0 -> ~2s, 1 -> ~4s, 2 -> ~8s, 3 -> ~16s, 4 -> ~32s, 5 -> ~64s, 6 -> ~128s... (tope 10 min)
+   * Espera progresiva exponencial con jitter proporcional acotado (±25%),
+   * respetando `Retry-After` cuando el servidor lo envía (HTTP 429 / 503).
    */
-  calculateBackoffMs(attemptsAlreadyMade: number): number {
-    const baseMs = 2000;
-    const maxMs = 10 * 60 * 1000;
-    const exponential = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attemptsAlreadyMade)));
-    const jitter = Math.floor(Math.random() * 1000);
-    return exponential + jitter;
+  calculateBackoffMs(attemptsAlreadyMade: number, retryAfterMs?: number | null): number {
+    return computeBackoffWithJitterMs({
+      attempt: attemptsAlreadyMade,
+      baseMs: 2_000,
+      maxMs: 10 * 60 * 1_000,
+      retryAfterMs
+    });
+  },
+
+  /**
+   * Prepara operaciones que agotaron sus reintentos automáticos y dispara
+   * reconciliación contra el servidor conservando su `idOperacion`.
+   */
+  async reconcileExhaustedOperations(): Promise<PushCycleSummary> {
+    await OutboxRepository.reconcileExhaustedOperations();
+    return await this.pushPendingOperations({ ignoreReconciliationBackoff: true });
   },
 
   isRunning(): boolean {
@@ -394,12 +408,16 @@ export const PushSyncEngine = {
               probe.mensaje ||
               'Sesión expirada (401). Inicia sesión nuevamente para verificar esta operación.',
             nextRetryIso: null,
-            incrementReconcileAttempt: false
+            incrementReconcileAttempt: false,
+            categoriaError: 'AUTH_EXPIRED',
+            codigoHttp: 401
           });
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message: probe.mensaje || 'Sesión expirada durante reconciliación.',
             code: 401,
+            category: 'AUTH_EXPIRED',
+            idOperacion: op.idOperacion,
             ranchId: resolvedRanchId
           });
           return 'auth_required';
@@ -438,15 +456,25 @@ export const PushSyncEngine = {
         }
 
         if (probe.status === 'FORBIDDEN') {
-          await OutboxRepository.markUnknownResult({
+          const forbiddenMessage =
+            probe.mensaje ||
+            'Permisos insuficientes sobre el rancho (403) al consultar esta operación. Conservada localmente para intervención.';
+          await OutboxRepository.markInterventionRequired({
             idOperacion: op.idOperacion,
-            mensaje:
-              probe.mensaje ||
-              'Sin permisos para consultar esta operación en el rancho seleccionado.',
-            nextRetryIso: null,
-            incrementReconcileAttempt: true
+            categoriaError: 'FORBIDDEN',
+            codigoHttp: 403,
+            mensaje: forbiddenMessage
           });
-          summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message: forbiddenMessage,
+            code: 403,
+            category: 'FORBIDDEN',
+            idOperacion: op.idOperacion,
+            ranchId: resolvedRanchId
+          });
+          summary.forbiddenCount = (summary.forbiddenCount ?? 0) + 1;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
           continue;
         }
 
@@ -457,13 +485,18 @@ export const PushSyncEngine = {
             mensaje:
               'Sin conexión durante la reconciliación. Se verificará automáticamente al recuperar red.',
             nextRetryIso: null,
-            incrementReconcileAttempt: false
+            incrementReconcileAttempt: false,
+            categoriaError: 'NETWORK_ERROR',
+            codigoHttp: 0
           });
           summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
           return 'offline';
         }
 
-        const backoffMs = this.calculateBackoffMs(op.intentosReconciliacion ?? 0);
+        const backoffMs = this.calculateBackoffMs(
+          op.intentosReconciliacion ?? 0,
+          probe.retryAfterMs
+        );
         const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
         await OutboxRepository.markUnknownResult({
           idOperacion: op.idOperacion,
@@ -471,7 +504,9 @@ export const PushSyncEngine = {
             probe.mensaje ||
             'No se pudo determinar el estado de la operación en el servidor. Se volverá a consultar automáticamente.',
           nextRetryIso,
-          incrementReconcileAttempt: true
+          incrementReconcileAttempt: true,
+          categoriaError: probe.categoriaError ?? 'UNKNOWN',
+          codigoHttp: probe.codigoHttp ?? null
         });
         summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
 
@@ -498,6 +533,10 @@ export const PushSyncEngine = {
       unknownResultCount: 0,
       conflictCount: 0,
       validationErrorCount: 0,
+      forbiddenCount: 0,
+      notFoundErrorCount: 0,
+      rateLimitedCount: 0,
+      interventionRequiredCount: 0,
       transientErrorCount: 0,
       skippedBlockedByOrderCount: 0,
       authErrorCount: 0,
@@ -633,14 +672,28 @@ export const PushSyncEngine = {
           summary.unknownResultCount = (summary.unknownResultCount ?? 0) + 1;
           summary.transientErrorCount++;
           blockedByEarlierUnconfirmed = true;
+        } else if (outcome === 'FORBIDDEN') {
+          summary.forbiddenCount = (summary.forbiddenCount ?? 0) + 1;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
+          blockedByEarlierUnconfirmed = true;
+        } else if (outcome === 'NOT_FOUND') {
+          summary.notFoundErrorCount = (summary.notFoundErrorCount ?? 0) + 1;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
+          blockedByEarlierUnconfirmed = true;
+        } else if (outcome === 'RATE_LIMITED') {
+          summary.rateLimitedCount = (summary.rateLimitedCount ?? 0) + 1;
+          summary.transientErrorCount++;
+          blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'FOREIGN_RANCH_SKIPPED') {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
           blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'CONFLICT') {
           summary.conflictCount++;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
           blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'VALIDATION_ERROR') {
           summary.validationErrorCount++;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
           blockedByEarlierUnconfirmed = true;
         } else {
           summary.transientErrorCount++;
@@ -660,6 +713,9 @@ export const PushSyncEngine = {
     | 'ALREADY_PROCESSED'
     | 'CONFLICT'
     | 'VALIDATION_ERROR'
+    | 'FORBIDDEN'
+    | 'NOT_FOUND'
+    | 'RATE_LIMITED'
     | 'TRANSIENT_ERROR'
     | 'UNKNOWN_RESULT'
     | 'AUTH_ERROR'
@@ -770,13 +826,15 @@ export const PushSyncEngine = {
       dispatchedToNetwork = true;
       const result = await SyncHttpClient.sendOperation(dto);
 
-      // 1. Expiración de JWT (401): rechazada antes de procesar -> pausar limpiamente en 'pending'
-      if (result.codigoHttp === 401) {
+      // 1. Expiración de JWT (401): rechazada antes de procesar -> pausar limpiamente en 'pending' sin quemar reintentos
+      if (result.resultado === 'AUTH_EXPIRED' || result.codigoHttp === 401) {
         const authMessage =
           result.mensaje?.trim() ||
           'Sesión expirada (401). Inicia sesión nuevamente para continuar sincronizando.';
         await db.outbox.update(op.idOperacion, {
           estado: 'pending',
+          categoriaError: 'AUTH_EXPIRED',
+          ultimoCodigoHttp: 401,
           ultimoError: authMessage,
           proximoIntento: null
         });
@@ -784,14 +842,64 @@ export const PushSyncEngine = {
           phase: 'push',
           message: authMessage,
           code: 401,
+          category: 'AUTH_EXPIRED',
+          idOperacion: op.idOperacion,
           ranchId: resolvedRanchId
         });
         return 'AUTH_ERROR';
       }
 
-      // 2. Caída de conexión tras iniciar el envío Push: pasar a `unknown_result` (no asumir ni aplicada ni perdida)
+      // 2. Permisos insuficientes (403): conservar operación y datos locales, solicitar intervención sin quemar reintentos
+      if (result.resultado === 'FORBIDDEN' || result.codigoHttp === 403) {
+        const forbiddenMessage =
+          result.mensaje?.trim() ||
+          'Permisos insuficientes sobre el rancho (403). Tu operación se conserva localmente y requiere verificación de permisos.';
+        await OutboxRepository.markInterventionRequired({
+          idOperacion: op.idOperacion,
+          categoriaError: 'FORBIDDEN',
+          codigoHttp: 403,
+          mensaje: forbiddenMessage
+        });
+        await SyncMetadataRepository.recordError(op.entidad, {
+          phase: 'push',
+          message: forbiddenMessage,
+          code: 403,
+          category: 'FORBIDDEN',
+          idOperacion: op.idOperacion,
+          ranchId: resolvedRanchId
+        });
+        return 'FORBIDDEN';
+      }
+
+      // 3. Recurso inexistente en servidor (404): conservar operación y pedir intervención sin quemar reintentos
+      if (result.resultado === 'NOT_FOUND' || result.codigoHttp === 404) {
+        const notFoundMessage =
+          result.mensaje?.trim() ||
+          'El registro o referencia solicitada no existe en el servidor (404). Requiere revisión antes de reintentar.';
+        await OutboxRepository.markInterventionRequired({
+          idOperacion: op.idOperacion,
+          categoriaError: 'NOT_FOUND',
+          codigoHttp: 404,
+          mensaje: notFoundMessage
+        });
+        await SyncMetadataRepository.recordError(op.entidad, {
+          phase: 'push',
+          message: notFoundMessage,
+          code: 404,
+          category: 'NOT_FOUND',
+          idOperacion: op.idOperacion,
+          ranchId: resolvedRanchId
+        });
+        return 'NOT_FOUND';
+      }
+
+      // 4. Caída de conexión tras iniciar el envío Push: pasar a `unknown_result` sin quemar intentos
       if (
-        (result.resultado === 'UNKNOWN_RESULT' || result.resultado === 'TRANSIENT_ERROR') &&
+        (result.resultado === 'NETWORK_ERROR' ||
+          result.resultado === 'TIMEOUT' ||
+          result.resultado === 'SERVER_ERROR' ||
+          result.resultado === 'UNKNOWN_RESULT' ||
+          result.resultado === 'TRANSIENT_ERROR') &&
         typeof navigator !== 'undefined' &&
         !navigator.onLine
       ) {
@@ -801,12 +909,16 @@ export const PushSyncEngine = {
           idOperacion: op.idOperacion,
           mensaje: offlineMessage,
           nextRetryIso: null,
-          incrementReconcileAttempt: false
+          incrementReconcileAttempt: false,
+          categoriaError: 'NETWORK_ERROR',
+          codigoHttp: 0
         });
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message: offlineMessage,
           code: 0,
+          category: 'NETWORK_ERROR',
+          idOperacion: op.idOperacion,
           ranchId: resolvedRanchId
         });
         return 'OFFLINE_INTERRUPTED';
@@ -827,6 +939,8 @@ export const PushSyncEngine = {
               result.mensaje?.trim() ||
               'Conflicto de versión: el registro fue modificado en el servidor.',
             code: result.codigoHttp ?? 409,
+            category: 'CONFLICT',
+            idOperacion: op.idOperacion,
             ranchId: resolvedRanchId
           });
           return 'CONFLICT';
@@ -837,33 +951,82 @@ export const PushSyncEngine = {
             phase: 'push',
             message: formatValidationErrorMessage(result),
             code: result.codigoHttp ?? 422,
+            category: 'VALIDATION_ERROR',
+            idOperacion: op.idOperacion,
             ranchId: resolvedRanchId
           });
           return 'VALIDATION_ERROR';
         }
-        case 'UNKNOWN_RESULT': {
-          await this.applyUnknownResultOutcome(effectiveOp, result);
+        case 'RATE_LIMITED': {
+          await this.applyTransientErrorOutcome(effectiveOp, {
+            ...result,
+            categoriaError: 'RATE_LIMITED',
+            codigoHttp: result.codigoHttp ?? 429
+          });
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
               result.mensaje?.trim() ||
-              'Respuesta no recibida del servidor; la operación queda en estado unknown_result para reconciliación.',
-            code: result.codigoHttp ?? null,
+              'Límite de solicitudes alcanzado (429). Reintento programado respetando Retry-After.',
+            code: result.codigoHttp ?? 429,
+            category: 'RATE_LIMITED',
+            idOperacion: op.idOperacion,
             ranchId: resolvedRanchId
           });
-          if (result.codigoHttp === 0) {
+          return 'RATE_LIMITED';
+        }
+        case 'NETWORK_ERROR':
+        case 'TIMEOUT':
+        case 'SERVER_ERROR':
+        case 'UNKNOWN_RESULT': {
+          const effectiveCategory =
+            result.categoriaError ??
+            (result.resultado === 'NETWORK_ERROR'
+              ? 'NETWORK_ERROR'
+              : result.resultado === 'TIMEOUT'
+                ? 'TIMEOUT'
+                : result.resultado === 'SERVER_ERROR'
+                  ? 'SERVER_ERROR'
+                  : 'UNKNOWN');
+          await this.applyUnknownResultOutcome(effectiveOp, {
+            ...result,
+            categoriaError: effectiveCategory
+          });
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message:
+              result.mensaje?.trim() ||
+              'Respuesta no concluyente del servidor; la operación queda en estado unknown_result para reconciliación.',
+            code: result.codigoHttp ?? null,
+            category: effectiveCategory,
+            idOperacion: op.idOperacion,
+            ranchId: resolvedRanchId
+          });
+          if (result.resultado === 'NETWORK_ERROR' || result.codigoHttp === 0) {
             return 'NETWORK_DOWN';
           }
           return 'UNKNOWN_RESULT';
         }
         case 'TRANSIENT_ERROR':
         default: {
-          await this.applyTransientErrorOutcome(effectiveOp, result);
+          const fallbackCategory =
+            result.categoriaError ??
+            (result.codigoHttp === 429
+              ? 'RATE_LIMITED'
+              : result.codigoHttp && result.codigoHttp >= 500
+                ? 'SERVER_ERROR'
+                : 'UNKNOWN');
+          await this.applyTransientErrorOutcome(effectiveOp, {
+            ...result,
+            categoriaError: fallbackCategory
+          });
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
               result.mensaje?.trim() || 'Error temporal de red o disponibilidad del servidor.',
             code: result.codigoHttp ?? null,
+            category: fallbackCategory,
+            idOperacion: op.idOperacion,
             ranchId: resolvedRanchId
           });
           if (result.codigoHttp === 0) {
@@ -961,17 +1124,19 @@ export const PushSyncEngine = {
     const rawMessage =
       result.mensaje?.trim() ||
       'No se recibió confirmación del servidor tras el envío; se consultará su estado antes de reintentar.';
-    const backoffMs =
-      result.retryAfterMs && result.retryAfterMs > 0
-        ? result.retryAfterMs
-        : this.calculateBackoffMs(op.intentosReconciliacion ?? 0);
+    const backoffMs = this.calculateBackoffMs(
+      op.intentosReconciliacion ?? 0,
+      result.retryAfterMs
+    );
     const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
 
     await OutboxRepository.markUnknownResult({
       idOperacion: op.idOperacion,
       mensaje: rawMessage,
       nextRetryIso,
-      incrementReconcileAttempt: false
+      incrementReconcileAttempt: false,
+      categoriaError: result.categoriaError ?? 'UNKNOWN',
+      codigoHttp: result.codigoHttp ?? null
     });
   },
 
@@ -996,7 +1161,9 @@ export const PushSyncEngine = {
 
       await db.outbox.update(op.idOperacion, {
         estado: 'conflict',
-        intentos: op.intentos + 1,
+        categoriaError: 'CONFLICT',
+        ultimoCodigoHttp: result.codigoHttp ?? 409,
+        requiereIntervencion: true,
         ultimoError: message,
         proximoIntento: null
       });
@@ -1055,49 +1222,26 @@ export const PushSyncEngine = {
   },
 
   /**
-   * Registra el error de validación definitivo (`failed`) en db.outbox sin crear conflicto
-   * y sin eliminar la operación automáticamente.
+   * Registra el error de validación definitivo (`failed`) en db.outbox sin crear conflicto,
+   * sin quemar presupuesto de reintentos de red y conservando el detalle de campos (`422`/`400`).
    */
   async applyValidationErrorOutcome(
     op: LocalOutboxQueue,
     result: SyncOperationResultDto
   ): Promise<void> {
-    const entityTable = getEntityTable(op.entidad);
-    const tablesToLock = entityTable ? [db.outbox, entityTable] : [db.outbox];
-    const formattedMessage = formatValidationErrorMessage(result);
-
-    await db.transaction('rw', tablesToLock, async () => {
-      await db.outbox.update(op.idOperacion, {
-        estado: 'failed',
-        intentos: op.intentos + 1,
-        ultimoError: formattedMessage,
-        proximoIntento: null
-      });
-
-      if (entityTable) {
-        const localRecord = await entityTable.get(op.idEntidad);
-        if (localRecord) {
-          const siblingOps = await db.outbox
-            .where('[entidad+idEntidad]')
-            .equals([op.entidad, op.idEntidad])
-            .filter((item) => item.estado !== 'confirmed')
-            .toArray();
-          const entityUpdates: Partial<BaseLocalEntity> = {
-            syncStatus: resolveEntitySyncStatusFromRemainingOps(siblingOps)
-          };
-          await entityTable.update(
-            op.idEntidad,
-            entityUpdates as unknown as UpdateSpec<BaseLocalEntity>
-          );
-        }
-      }
+    await OutboxRepository.markInterventionRequired({
+      idOperacion: op.idOperacion,
+      categoriaError: 'VALIDATION_ERROR',
+      codigoHttp: result.codigoHttp ?? 422,
+      mensaje: formatValidationErrorMessage(result),
+      erroresValidacion: result.erroresCampos ?? null
     });
   },
 
   /**
    * Conserva la operación intacta con su mismo idOperacion en estado `retryable`
-   * y programa el siguiente reintento con espera exponencial hasta MAX_PUSH_RETRY_ATTEMPTS
-   * (pasando a `failed` si se agotan los reintentos).
+   * y programa el siguiente reintento con espera exponencial + jitter (respetando `Retry-After`)
+   * hasta MAX_PUSH_RETRY_ATTEMPTS (marcando `reintentosAgotados` sin perder la operación).
    */
   async applyTransientErrorOutcome(
     op: LocalOutboxQueue,
@@ -1106,10 +1250,7 @@ export const PushSyncEngine = {
     const rawMessage =
       result.mensaje?.trim() || 'Error temporal de red o disponibilidad del servidor.';
 
-    const backoffMs =
-      result.retryAfterMs && result.retryAfterMs > 0
-        ? result.retryAfterMs
-        : this.calculateBackoffMs(op.intentos);
+    const backoffMs = this.calculateBackoffMs(op.intentos, result.retryAfterMs);
 
     const nextRetryIso =
       op.intentos + 1 >= MAX_PUSH_RETRY_ATTEMPTS
@@ -1119,7 +1260,9 @@ export const PushSyncEngine = {
     await OutboxRepository.markRetryable({
       idOperacion: op.idOperacion,
       mensaje: rawMessage,
-      nextRetryIso
+      nextRetryIso,
+      categoriaError: result.categoriaError ?? 'SERVER_ERROR',
+      codigoHttp: result.codigoHttp ?? null
     });
   }
 };

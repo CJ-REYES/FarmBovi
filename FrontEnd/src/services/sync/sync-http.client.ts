@@ -26,6 +26,7 @@ import {
   validateSyncOperationResult,
   validateSyncPullResponse
 } from './sync-response.validator';
+import { classifySyncError } from './sync-error-classifier';
 import { isValidGuid } from '../cattle.validation';
 
 export class SyncEndpointNotConfiguredError extends Error {
@@ -961,139 +962,143 @@ function mapHttpErrorToOperationResult(
   dto: SyncOperationRequestDto,
   err: unknown
 ): SyncOperationResultDto {
-  if (err instanceof ApiError) {
-    const body =
-      err.data && typeof err.data === 'object'
-        ? (err.data as Record<string, unknown>)
+  const policy = classifySyncError(err, { phase: 'push' });
+  const body =
+    err instanceof ApiError && err.data && typeof err.data === 'object'
+      ? (err.data as Record<string, unknown>)
+      : null;
+
+  if (policy.category === 'CONFLICT') {
+    const rawServerState = body?.estadoServidor ?? body?.datosServidor;
+    const serverState =
+      rawServerState && typeof rawServerState === 'object' && !Array.isArray(rawServerState)
+        ? (rawServerState as Record<string, unknown>)
         : null;
+    const serverVersion =
+      typeof body?.versionServidor === 'number' || typeof body?.versionServidor === 'string'
+        ? body.versionServidor
+        : null;
+    const remoteRecordId =
+      typeof body?.idRegistro === 'string' && body.idRegistro.trim().length > 0
+        ? body.idRegistro
+        : null;
+    const camposModificados = Array.isArray(body?.camposModificados)
+      ? (body.camposModificados as SyncConflictFieldDiffDto[])
+      : undefined;
 
-    // 409 Conflict: versión base desactualizada, eliminación concurrente o restricción de integridad
-    if (err.status === 409) {
-      const conflictType = typeof body?.tipoConflicto === 'string' ? body.tipoConflicto : '';
-      const rawServerState = body?.estadoServidor ?? body?.datosServidor;
-      const serverState =
-        rawServerState && typeof rawServerState === 'object' && !Array.isArray(rawServerState)
-          ? (rawServerState as Record<string, unknown>)
-          : null;
-      const serverVersion =
-        typeof body?.versionServidor === 'number' || typeof body?.versionServidor === 'string'
-          ? body.versionServidor
-          : null;
-      const remoteRecordId =
-        typeof body?.idRegistro === 'string' && body.idRegistro.trim().length > 0
-          ? body.idRegistro
-          : null;
-      const camposModificados = Array.isArray(body?.camposModificados)
-        ? (body.camposModificados as SyncConflictFieldDiffDto[])
-        : undefined;
-
-      if (
-        conflictType === 'DUPLICATE_OR_INVALID_REFERENCE' ||
-        conflictType === 'CONSTRAINT_VIOLATION' ||
-        conflictType === 'IDEMPOTENCY_HASH_MISMATCH'
-      ) {
-        return {
-          idOperacion: dto.idOperacion,
-          entidad: dto.entidad,
-          idEntidad: dto.idEntidad,
-          resultado: 'VALIDATION_ERROR',
-          mensaje: err.message,
-          codigoHttp: 409
-        };
-      }
-
-      const normalizedConflictType: 'VERSION_MISMATCH' | 'DELETED_ON_SERVER' =
-        conflictType === 'DELETED_ON_SERVER' ? 'DELETED_ON_SERVER' : 'VERSION_MISMATCH';
-
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        remoteId: remoteRecordId,
-        resultado: 'CONFLICT',
-        tipoConflicto: normalizedConflictType,
-        camposModificados,
-        versionServidor: serverVersion,
-        estadoServidor: serverState,
-        mensaje: err.message,
-        codigoHttp: 409
-      };
-    }
-
-    // 400 / 422: error de validación de dominio o esquema
-    if (err.status === 400 || err.status === 422) {
-      // Si el Backend aún no implementa esta entidad en Sync (p. ej. Pesaje), mantenerla
-      // pendiente en la cola en lugar de descartarla permanentemente.
-      if (err.status === 400 && /no está soportada para sincronización/i.test(err.message)) {
-        return {
-          idOperacion: dto.idOperacion,
-          entidad: dto.entidad,
-          idEntidad: dto.idEntidad,
-          resultado: 'TRANSIENT_ERROR',
-          mensaje:
-            'El servidor aún no habilita la sincronización para esta entidad. El registro permanece seguro en IndexedDB y en la cola pendiente.',
-          codigoHttp: err.status
-        };
-      }
-
-      const fieldErrors =
-        body?.errors && typeof body.errors === 'object' && !Array.isArray(body.errors)
-          ? (body.errors as Record<string, string[]>)
-          : body?.erroresCampos &&
-              typeof body.erroresCampos === 'object' &&
-              !Array.isArray(body.erroresCampos)
-            ? (body.erroresCampos as Record<string, string[]>)
-            : undefined;
-
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        resultado: 'VALIDATION_ERROR',
-        mensaje: err.message,
-        erroresCampos: fieldErrors,
-        codigoHttp: err.status
-      };
-    }
-
-    // 401 / 403: sesión expirada o permisos insuficientes (sin exponer tokens)
-    if (err.status === 401 || err.status === 403) {
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        resultado: 'TRANSIENT_ERROR',
-        mensaje:
-          err.status === 401
-            ? 'Sesión no autenticada o expirada. Inicia sesión nuevamente para sincronizar.'
-            : 'Permisos insuficientes para sincronizar en este rancho.',
-        codigoHttp: err.status
-      };
-    }
-
-    // 429 Too Many Requests: rechazado antes de aplicar -> reintento seguro con Retry-After
-    if (err.status === 429) {
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        resultado: 'TRANSIENT_ERROR',
-        mensaje: err.message,
-        codigoHttp: err.status,
-        retryAfterMs: err.retryAfterMs
-      };
-    }
-
-    // 0 (red/timeout/respuesta perdida), 408, 500, 502, 503, 504: el servidor pudo haber aplicado la operación
-    // antes de perder la respuesta -> clasificar como UNKNOWN_RESULT para reconciliar vía GET antes de reenviar.
     return {
       idOperacion: dto.idOperacion,
       entidad: dto.entidad,
       idEntidad: dto.idEntidad,
-      resultado: 'UNKNOWN_RESULT',
-      mensaje: err.message,
-      codigoHttp: err.status,
-      retryAfterMs: err.retryAfterMs
+      remoteId: remoteRecordId,
+      resultado: 'CONFLICT',
+      categoriaError: 'CONFLICT',
+      tipoConflicto: policy.conflictType ?? 'VERSION_MISMATCH',
+      camposModificados,
+      versionServidor: serverVersion,
+      estadoServidor: serverState,
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 409
+    };
+  }
+
+  if (policy.category === 'VALIDATION_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'VALIDATION_ERROR',
+      categoriaError: 'VALIDATION_ERROR',
+      mensaje: policy.message,
+      erroresCampos: policy.erroresCampos,
+      codigoHttp: policy.httpStatus ?? 422
+    };
+  }
+
+  if (policy.category === 'AUTH_EXPIRED') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'AUTH_EXPIRED',
+      categoriaError: 'AUTH_EXPIRED',
+      mensaje: policy.message,
+      codigoHttp: 401
+    };
+  }
+
+  if (policy.category === 'FORBIDDEN') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'FORBIDDEN',
+      categoriaError: 'FORBIDDEN',
+      mensaje: policy.message,
+      codigoHttp: 403
+    };
+  }
+
+  if (policy.category === 'NOT_FOUND') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'NOT_FOUND',
+      categoriaError: 'NOT_FOUND',
+      mensaje: policy.message,
+      codigoHttp: 404
+    };
+  }
+
+  if (policy.category === 'RATE_LIMITED') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'RATE_LIMITED',
+      categoriaError: 'RATE_LIMITED',
+      mensaje: policy.message,
+      codigoHttp: 429,
+      retryAfterMs: policy.retryAfterMs
+    };
+  }
+
+  if (policy.category === 'TIMEOUT') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'TIMEOUT',
+      categoriaError: 'TIMEOUT',
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 0,
+      retryAfterMs: policy.retryAfterMs
+    };
+  }
+
+  if (policy.category === 'NETWORK_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'NETWORK_ERROR',
+      categoriaError: 'NETWORK_ERROR',
+      mensaje: policy.message,
+      codigoHttp: 0
+    };
+  }
+
+  if (policy.category === 'SERVER_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'SERVER_ERROR',
+      categoriaError: 'SERVER_ERROR',
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 500,
+      retryAfterMs: policy.retryAfterMs
     };
   }
 
@@ -1102,10 +1107,10 @@ function mapHttpErrorToOperationResult(
     entidad: dto.entidad,
     idEntidad: dto.idEntidad,
     resultado: 'UNKNOWN_RESULT',
-    mensaje:
-      err instanceof Error
-        ? err.message
-        : 'Error de infraestructura durante la comunicación de sincronización.'
+    categoriaError: 'UNKNOWN',
+    mensaje: policy.message,
+    codigoHttp: policy.httpStatus ?? undefined,
+    retryAfterMs: policy.retryAfterMs
   };
 }
 
@@ -1248,13 +1253,16 @@ export const SyncHttpClient = {
         codigoHttp: response.status
       };
     } catch (err) {
+      const policy = classifySyncError(err, { phase: 'reconcile' });
+
       if (err instanceof ApiError) {
         if (err.status === 401) {
           return {
             idOperacion,
             status: 'AUTH_REQUIRED',
             codigoHttp: 401,
-            mensaje: 'Sesión expirada (401). Inicia sesión nuevamente para reconciliar operaciones.'
+            categoriaError: 'AUTH_EXPIRED',
+            mensaje: policy.message
           };
         }
 
@@ -1263,7 +1271,8 @@ export const SyncHttpClient = {
             idOperacion,
             status: 'FORBIDDEN',
             codigoHttp: 403,
-            mensaje: 'Sin permisos sobre el rancho de la operación consultada.'
+            categoriaError: 'FORBIDDEN',
+            mensaje: policy.message
           };
         }
 
@@ -1286,6 +1295,7 @@ export const SyncHttpClient = {
             idOperacion,
             status: 'UNKNOWN',
             codigoHttp: 404,
+            categoriaError: 'UNKNOWN',
             mensaje:
               'HTTP 404 sin contrato estructurado de reconciliación; se conserva resultado desconocido para reintentar consulta.'
           };
@@ -1295,17 +1305,19 @@ export const SyncHttpClient = {
           idOperacion,
           status: 'UNKNOWN',
           codigoHttp: err.status,
-          mensaje: err.message
+          categoriaError: policy.category,
+          retryAfterMs: err.retryAfterMs,
+          mensaje: policy.message
         };
       }
 
       return {
         idOperacion,
         status: 'UNKNOWN',
-        mensaje:
-          err instanceof Error
-            ? err.message
-            : 'No fue posible consultar el estado de la operación en el servidor.'
+        codigoHttp: policy.httpStatus ?? undefined,
+        categoriaError: policy.category,
+        retryAfterMs: policy.retryAfterMs,
+        mensaje: policy.message
       };
     }
   },

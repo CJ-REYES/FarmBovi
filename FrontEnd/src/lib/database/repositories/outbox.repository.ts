@@ -7,7 +7,8 @@ import type {
   LocalSyncConflict,
   OutboxOperationState,
   OutboxOperationType,
-  SyncEntityName
+  SyncEntityName,
+  SyncErrorCategory
 } from '../schema';
 
 export interface CreateOutboxOperationInput {
@@ -31,6 +32,7 @@ export interface MarkConflictInput {
 
 export const MAX_TRANSIENT_PUSH_RETRIES = 8;
 export const MAX_PUSH_RETRY_ATTEMPTS = MAX_TRANSIENT_PUSH_RETRIES;
+export const MAX_RECONCILE_POLL_ATTEMPTS = 8;
 
 const OUTBOX_DEVICE_KEY = 'farmbovi_device_id';
 let fallbackOutboxDeviceId: string | null = null;
@@ -179,7 +181,11 @@ export const OutboxRepository = {
     const unconfirmed = await this.getUnconfirmedOrdered();
     return unconfirmed.filter((op) => {
       if (op.estado !== 'unknown_result') return false;
-      if (ignoreBackoff || op.proximoIntento === null) return true;
+      if (ignoreBackoff) return true;
+      // Si agotó el sondeo automático de fondo, no hacer polling infinito;
+      // se reconcilia al reconectar (`ignoreBackoff: true`) o por acción explícita.
+      if (op.reintentosAgotados) return false;
+      if (op.proximoIntento === null) return true;
       return op.proximoIntento <= nowIso;
     });
   },
@@ -302,7 +308,12 @@ export const OutboxRepository = {
         estado: 'confirmed',
         ultimoError: null,
         proximoIntento: null,
-        ultimaReconciliacionEn: confirmedAt
+        ultimaReconciliacionEn: confirmedAt,
+        categoriaError: null,
+        ultimoCodigoHttp: null,
+        erroresValidacion: null,
+        requiereIntervencion: false,
+        reintentosAgotados: false
       });
 
       // Cerrar cualquier conflicto obsoleto ligado al mismo idOperacion
@@ -386,6 +397,8 @@ export const OutboxRepository = {
     mensaje: string;
     nextRetryIso: string | null;
     incrementReconcileAttempt?: boolean;
+    categoriaError?: SyncErrorCategory | null;
+    codigoHttp?: number | null;
   }): Promise<void> {
     await db.transaction('rw', [db.outbox], async () => {
       const currentOp = await db.outbox.get(params.idOperacion);
@@ -395,6 +408,9 @@ export const OutboxRepository = {
       const nextReconcileAttempts = params.incrementReconcileAttempt
         ? (currentOp.intentosReconciliacion ?? 0) + 1
         : (currentOp.intentosReconciliacion ?? 0);
+      const exhausted =
+        params.incrementReconcileAttempt === true &&
+        nextReconcileAttempts >= MAX_RECONCILE_POLL_ATTEMPTS;
 
       await db.outbox.update(params.idOperacion, {
         estado: 'unknown_result',
@@ -403,8 +419,18 @@ export const OutboxRepository = {
           ? now
           : (currentOp.ultimaReconciliacionEn ?? null),
         intentosReconciliacion: nextReconcileAttempts,
-        ultimoError: params.mensaje,
-        proximoIntento: params.nextRetryIso
+        categoriaError:
+          params.categoriaError !== undefined
+            ? params.categoriaError
+            : (currentOp.categoriaError ?? 'UNKNOWN'),
+        ultimoCodigoHttp:
+          params.codigoHttp !== undefined ? params.codigoHttp : (currentOp.ultimoCodigoHttp ?? null),
+        ultimoError: exhausted
+          ? `${params.mensaje} (Sondeos automáticos agotados: ${nextReconcileAttempts}/${MAX_RECONCILE_POLL_ATTEMPTS}. Puedes reconciliar manualmente sin perder tus datos.)`
+          : params.mensaje,
+        proximoIntento: exhausted ? null : params.nextRetryIso,
+        reintentosAgotados: exhausted,
+        requiereIntervencion: exhausted
       });
     });
   },
@@ -424,7 +450,9 @@ export const OutboxRepository = {
         ultimoError:
           params.mensaje ??
           'El servidor confirmó que la operación no fue aplicada; programada para reintento seguro con el mismo idOperacion.',
-        proximoIntento: null
+        proximoIntento: null,
+        reintentosAgotados: false,
+        requiereIntervencion: false
       });
     });
   },
@@ -499,10 +527,16 @@ export const OutboxRepository = {
     });
   },
 
-  async markValidationError(params: {
+  /**
+   * Marca una operación que requiere intervención explícita (HTTP 403, 404, 422/400)
+   * SIN consumir el presupuesto de reintentos de red y SIN eliminar datos locales.
+   */
+  async markInterventionRequired(params: {
     idOperacion: string;
+    categoriaError: SyncErrorCategory;
+    codigoHttp: number | null;
     mensaje: string;
-    erroresCampos?: Record<string, string[]>;
+    erroresValidacion?: Record<string, string[]> | null;
   }): Promise<void> {
     const existingOp = await db.outbox.get(params.idOperacion);
     if (!existingOp) return;
@@ -510,6 +544,44 @@ export const OutboxRepository = {
     const targetTable = getEntityTable(existingOp.entidad);
     const tables = targetTable ? [db.outbox, targetTable] : [db.outbox];
 
+    await db.transaction('rw', tables, async () => {
+      const currentOp = await db.outbox.get(params.idOperacion);
+      if (!currentOp || currentOp.estado === 'confirmed') return;
+
+      await db.outbox.update(params.idOperacion, {
+        estado: 'failed',
+        categoriaError: params.categoriaError,
+        ultimoCodigoHttp: params.codigoHttp,
+        erroresValidacion: params.erroresValidacion ?? null,
+        ultimoError: params.mensaje,
+        proximoIntento: null,
+        requiereIntervencion: true,
+        reintentosAgotados: false
+      });
+
+      if (targetTable) {
+        const entity = await targetTable.get(currentOp.idEntidad);
+        if (entity && entity.syncStatus !== 'conflict') {
+          const siblingOps = await db.outbox
+            .where('[entidad+idEntidad]')
+            .equals([currentOp.entidad, currentOp.idEntidad])
+            .filter((item) => item.estado !== 'confirmed')
+            .toArray();
+          const patch: Partial<BaseLocalEntity> = {
+            syncStatus: resolveEntitySyncStatusFromRemainingOps(siblingOps)
+          };
+          await targetTable.update(entity.id, patch as unknown as UpdateSpec<BaseLocalEntity>);
+        }
+      }
+    });
+  },
+
+  async markValidationError(params: {
+    idOperacion: string;
+    mensaje: string;
+    codigoHttp?: number | null;
+    erroresCampos?: Record<string, string[]>;
+  }): Promise<void> {
     const fieldSummary = params.erroresCampos
       ? Object.entries(params.erroresCampos)
           .map(([field, msgs]) => `${field}: ${msgs.join(', ')}`)
@@ -520,24 +592,12 @@ export const OutboxRepository = {
       ? `Validación rechazada: ${params.mensaje} (${fieldSummary})`
       : `Validación rechazada: ${params.mensaje}`;
 
-    await db.transaction('rw', tables, async () => {
-      const currentOp = await db.outbox.get(params.idOperacion);
-      if (!currentOp) return;
-
-      await db.outbox.update(params.idOperacion, {
-        estado: 'failed',
-        intentos: currentOp.intentos + 1,
-        ultimoError: fullMessage,
-        proximoIntento: null
-      });
-
-      if (targetTable) {
-        const entity = await targetTable.get(currentOp.idEntidad);
-        if (entity && entity.syncStatus !== 'conflict') {
-          const patch: Partial<BaseLocalEntity> = { syncStatus: 'error' };
-          await targetTable.update(entity.id, patch as unknown as UpdateSpec<BaseLocalEntity>);
-        }
-      }
+    await this.markInterventionRequired({
+      idOperacion: params.idOperacion,
+      categoriaError: 'VALIDATION_ERROR',
+      codigoHttp: params.codigoHttp ?? 422,
+      mensaje: fullMessage,
+      erroresValidacion: params.erroresCampos ?? null
     });
   },
 
@@ -545,6 +605,8 @@ export const OutboxRepository = {
     idOperacion: string;
     mensaje: string;
     nextRetryIso: string | null;
+    categoriaError?: SyncErrorCategory | null;
+    codigoHttp?: number | null;
   }): Promise<void> {
     const existingOp = await db.outbox.get(params.idOperacion);
     if (!existingOp) return;
@@ -562,10 +624,18 @@ export const OutboxRepository = {
       await db.outbox.update(params.idOperacion, {
         estado: exhausted ? 'failed' : 'retryable',
         intentos: nextAttempts,
+        categoriaError:
+          params.categoriaError !== undefined
+            ? params.categoriaError
+            : (currentOp.categoriaError ?? 'SERVER_ERROR'),
+        ultimoCodigoHttp:
+          params.codigoHttp !== undefined ? params.codigoHttp : (currentOp.ultimoCodigoHttp ?? null),
         ultimoError: exhausted
-          ? `${params.mensaje} (Reintentos automáticos agotados: ${nextAttempts}/${MAX_TRANSIENT_PUSH_RETRIES})`
+          ? `${params.mensaje} (Reintentos automáticos agotados: ${nextAttempts}/${MAX_TRANSIENT_PUSH_RETRIES}. Puedes reconciliar y reintentar sin perder la operación.)`
           : params.mensaje,
-        proximoIntento: exhausted ? null : params.nextRetryIso
+        proximoIntento: exhausted ? null : params.nextRetryIso,
+        reintentosAgotados: exhausted,
+        requiereIntervencion: exhausted
       });
 
       if (exhausted && targetTable) {
@@ -584,8 +654,49 @@ export const OutboxRepository = {
     idOperacion: string;
     mensaje: string;
     nextRetryIso: string | null;
+    categoriaError?: SyncErrorCategory | null;
+    codigoHttp?: number | null;
   }): Promise<void> {
     await this.markRetryable(params);
+  },
+
+  /**
+   * Prepara operaciones que agotaron sus reintentos automáticos para reconciliación segura
+   * contra `GET /api/sync/operaciones/{idOperacion}` conservando intacto su `idOperacion`.
+   * Nunca descarta ni elimina operaciones locales.
+   */
+  async reconcileExhaustedOperations(): Promise<number> {
+    const exhaustedOps = await db.outbox
+      .filter(
+        (op) =>
+          op.estado !== 'confirmed' &&
+          op.estado !== 'processing' &&
+          (op.reintentosAgotados === true ||
+            (op.estado === 'failed' &&
+              op.categoriaError !== 'VALIDATION_ERROR' &&
+              op.categoriaError !== 'FORBIDDEN' &&
+              op.categoriaError !== 'NOT_FOUND' &&
+              !/^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '') &&
+              op.intentos >= MAX_TRANSIENT_PUSH_RETRIES))
+      )
+      .toArray();
+    if (exhaustedOps.length === 0) return 0;
+
+    await db.transaction('rw', [db.outbox], async () => {
+      for (const op of exhaustedOps) {
+        const wasSent = Boolean(op.ultimoEnvioEn) || op.intentos > 0 || op.estado === 'unknown_result';
+        await db.outbox.update(op.idOperacion, {
+          estado: wasSent ? 'unknown_result' : 'pending',
+          intentos: 0,
+          intentosReconciliacion: 0,
+          proximoIntento: null,
+          reintentosAgotados: false,
+          requiereIntervencion: false
+        });
+      }
+    });
+
+    return exhaustedOps.length;
   },
 
   async resetForManualRetry(idOperacion: string): Promise<void> {
@@ -594,17 +705,30 @@ export const OutboxRepository = {
       return;
     }
 
+    const isNonSentPermanent =
+      current.categoriaError === 'VALIDATION_ERROR' ||
+      current.categoriaError === 'FORBIDDEN' ||
+      current.categoriaError === 'NOT_FOUND' ||
+      /^Validaci[oó]n rechazada:/i.test(current.ultimoError ?? '');
+
     const wasPreviouslySent =
-      Boolean(current.ultimoEnvioEn) ||
-      current.estado === 'unknown_result' ||
-      (current.estado === 'failed' && !/^Validaci[oó]n rechazada:/i.test(current.ultimoError ?? ''));
+      !isNonSentPermanent &&
+      (Boolean(current.ultimoEnvioEn) ||
+        current.estado === 'unknown_result' ||
+        current.reintentosAgotados === true ||
+        current.estado === 'failed');
 
     await db.outbox.update(idOperacion, {
       estado: wasPreviouslySent ? 'unknown_result' : 'pending',
       intentos: 0,
       intentosReconciliacion: 0,
       ultimoError: null,
-      proximoIntento: null
+      proximoIntento: null,
+      categoriaError: null,
+      ultimoCodigoHttp: null,
+      erroresValidacion: null,
+      requiereIntervencion: false,
+      reintentosAgotados: false
     });
   },
 
@@ -621,16 +745,30 @@ export const OutboxRepository = {
 
     await db.transaction('rw', [db.outbox], async () => {
       for (const op of ops) {
+        const isNonSentPermanent =
+          op.categoriaError === 'VALIDATION_ERROR' ||
+          op.categoriaError === 'FORBIDDEN' ||
+          op.categoriaError === 'NOT_FOUND' ||
+          /^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '');
+
         const wasPreviouslySent =
-          Boolean(op.ultimoEnvioEn) ||
-          op.estado === 'unknown_result' ||
-          (op.estado === 'failed' && !/^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? ''));
+          !isNonSentPermanent &&
+          (Boolean(op.ultimoEnvioEn) ||
+            op.estado === 'unknown_result' ||
+            op.reintentosAgotados === true ||
+            op.estado === 'failed');
+
         await db.outbox.update(op.idOperacion, {
           estado: wasPreviouslySent ? 'unknown_result' : 'pending',
           intentos: 0,
           intentosReconciliacion: 0,
           ultimoError: null,
-          proximoIntento: null
+          proximoIntento: null,
+          categoriaError: null,
+          ultimoCodigoHttp: null,
+          erroresValidacion: null,
+          requiereIntervencion: false,
+          reintentosAgotados: false
         });
       }
     });
