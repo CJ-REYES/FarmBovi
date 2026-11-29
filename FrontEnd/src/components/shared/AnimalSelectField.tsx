@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
+
+const INITIAL_VISIBLE_OPTIONS = 50;
+const LOAD_MORE_STEP = 50;
 
 export interface AnimalSelectOption {
   id: string;
@@ -33,7 +36,7 @@ function formatOptionLabel(option: AnimalSelectOption): string {
   return option.extraLabel ? `${base} ${option.extraLabel}` : base;
 }
 
-export default function AnimalSelectField({
+function AnimalSelectFieldComponent({
   id,
   name = 'idAnimal',
   label,
@@ -50,6 +53,8 @@ export default function AnimalSelectField({
 }: AnimalSelectFieldProps) {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_OPTIONS);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -58,7 +63,7 @@ export default function AnimalSelectField({
     [options, value]
   );
 
-  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const trimmedQuery = deferredSearchQuery.trim().toLowerCase();
 
   const filteredOptions = useMemo(() => {
     if (!trimmedQuery) return options;
@@ -74,6 +79,12 @@ export default function AnimalSelectField({
     });
   }, [options, trimmedQuery]);
 
+  const visibleOptions = useMemo(
+    () => filteredOptions.slice(0, visibleLimit),
+    [filteredOptions, visibleLimit]
+  );
+  const remainingCount = Math.max(0, filteredOptions.length - visibleOptions.length);
+
   // Cerrar el desplegable al hacer clic fuera
   useEffect(() => {
     if (!isOpen) return;
@@ -81,6 +92,7 @@ export default function AnimalSelectField({
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
         setSearchQuery('');
+        setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -98,6 +110,7 @@ export default function AnimalSelectField({
     onChange(nextId);
     setIsOpen(false);
     setSearchQuery('');
+    setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
   };
 
   const listboxId = `${id}-listbox`;
@@ -125,7 +138,10 @@ export default function AnimalSelectField({
           if (disabled) return;
           setIsOpen((prev) => {
             const next = !prev;
-            if (!next) setSearchQuery('');
+            if (!next) {
+              setSearchQuery('');
+              setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
+            }
             return next;
           });
         }}
@@ -140,6 +156,7 @@ export default function AnimalSelectField({
             e.preventDefault();
             setIsOpen(false);
             setSearchQuery('');
+            setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
           }
         }}
         className={
@@ -163,7 +180,7 @@ export default function AnimalSelectField({
         />
       </button>
 
-      {/* Desplegable con buscador integrado en el encabezado */}
+      {/* Desplegable con buscador integrado y ventana progresiva para hatos grandes */}
       {isOpen && !disabled && (
         <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-surface-white border border-border-light rounded-lg shadow-xl overflow-hidden">
           <div className="p-2 border-b border-border-light bg-surface-app/70">
@@ -179,12 +196,16 @@ export default function AnimalSelectField({
                 aria-label={`Buscar ${label.toLowerCase()} por arete`}
                 placeholder={searchPlaceholder}
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') {
                     e.preventDefault();
                     setIsOpen(false);
                     setSearchQuery('');
+                    setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
                   } else if (e.key === 'Enter' && filteredOptions.length > 0) {
                     e.preventDefault();
                     handleSelect(filteredOptions[0].id);
@@ -197,6 +218,7 @@ export default function AnimalSelectField({
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
+                    setVisibleLimit(INITIAL_VISIBLE_OPTIONS);
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Limpiar búsqueda de arete"
@@ -242,25 +264,38 @@ export default function AnimalSelectField({
                 No se encontró ningún animal con ese arete o raza.
               </li>
             ) : (
-              filteredOptions.map((option) => {
-                const isSelected = option.id === value;
-                return (
-                  <li
-                    key={option.id}
-                    role="option"
-                    aria-selected={isSelected}
-                    onClick={() => handleSelect(option.id)}
-                    className={`px-3 py-2.5 text-[13px] cursor-pointer flex items-center justify-between gap-2 transition-colors ${
-                      isSelected
-                        ? 'bg-brand-primary text-white font-semibold'
-                        : 'text-brand-slate hover:bg-brand-primary/10'
-                    }`}
-                  >
-                    <span className="truncate">{formatOptionLabel(option)}</span>
-                    {isSelected && <Check size={14} className="shrink-0" />}
+              <>
+                {visibleOptions.map((option) => {
+                  const isSelected = option.id === value;
+                  return (
+                    <li
+                      key={option.id}
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => handleSelect(option.id)}
+                      className={`px-3 py-2.5 text-[13px] cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'bg-brand-primary text-white font-semibold'
+                          : 'text-brand-slate hover:bg-brand-primary/10'
+                      }`}
+                    >
+                      <span className="truncate">{formatOptionLabel(option)}</span>
+                      {isSelected && <Check size={14} className="shrink-0" />}
+                    </li>
+                  );
+                })}
+                {remainingCount > 0 && (
+                  <li className="p-2 text-center bg-surface-app/50">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + LOAD_MORE_STEP)}
+                      className="text-[12px] font-semibold text-brand-primary hover:underline cursor-pointer"
+                    >
+                      Mostrar más ({remainingCount} restantes) o escribe para filtrar
+                    </button>
                   </li>
-                );
-              })
+                )}
+              </>
             )}
           </ul>
         </div>
@@ -276,3 +311,6 @@ export default function AnimalSelectField({
     </div>
   );
 }
+
+const AnimalSelectField = memo(AnimalSelectFieldComponent);
+export default AnimalSelectField;

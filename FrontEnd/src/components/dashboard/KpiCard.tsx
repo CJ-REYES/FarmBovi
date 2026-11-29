@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
 interface KpiCardProps {
@@ -9,7 +10,7 @@ interface KpiCardProps {
   color: string;
 }
 
-export function KpiCard({ title, icon: Icon, value, unit, sub, color }: KpiCardProps) {
+function KpiCardComponent({ title, icon: Icon, value, unit, sub, color }: KpiCardProps) {
   return (
     <div className="bg-surface-white border border-border-light rounded-xl p-5 shadow-[0_2px_8px_rgba(0,0,0,0.02)] relative overflow-hidden flex flex-col justify-between min-h-[128px]">
       <div className="flex items-center justify-between mb-2">
@@ -30,4 +31,5 @@ export function KpiCard({ title, icon: Icon, value, unit, sub, color }: KpiCardP
   );
 }
 
+export const KpiCard = memo(KpiCardComponent);
 export default KpiCard;

@@ -41,11 +41,25 @@ export default defineConfig(({ mode }) => {
           'apple-touch-icon.png',
           'manifest.webmanifest',
           'icons/*.png',
-          'brand/*.png',
-          'brand/*.svg',
+          'brand/ganabivi-symbol.png',
+          'brand/ganabivi-symbol-white.png',
+          'brand/ganabivi-symbol-mono.png',
         ],
         injectManifest: {
-          globPatterns: ['**/*.{js,css,html,svg,png,woff,woff2,webmanifest}'],
+          // Solo woff2 en precache (todos los navegadores con Service Worker soportan WOFF2)
+          // y excluimos activos de marca sin uso en UI y dependencias opcionales de jsPDF (html2canvas/canvg/purify)
+          // que GanaBivi nunca invoca, conservando 100% de la app, rutas y generación PDF offline.
+          globPatterns: ['**/*.{js,css,html,svg,png,woff2,webmanifest}'],
+          globIgnores: [
+            '**/brand/ganabivi-avatar-512.png',
+            '**/brand/ganabivi-app-icon-512.png',
+            '**/brand/ganabivi-logo-horizontal.png',
+            '**/brand/ganabivi-logo-vertical.png',
+            '**/brand/*.svg',
+            '**/assets/html2canvas*.js',
+            '**/assets/purify*.js',
+            '**/assets/index.es*.js',
+          ],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         },
         // Inspeccionar la PWA real con `npm run build && npm run preview` (o HTTPS local)
@@ -56,6 +70,33 @@ export default defineConfig(({ mode }) => {
         },
       }),
     ],
+    build: {
+      target: 'es2020',
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (
+                id.includes('/react/') ||
+                id.includes('/react-dom/') ||
+                id.includes('/react-router') ||
+                id.includes('/scheduler/')
+              ) {
+                return 'vendor-react';
+              }
+              if (id.includes('/dexie/')) {
+                return 'vendor-dexie';
+              }
+              if (id.includes('/lucide-react/')) {
+                return 'vendor-icons';
+              }
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       host: devHost,
       port: 5173,

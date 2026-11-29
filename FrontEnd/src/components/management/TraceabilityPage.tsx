@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useDeferredValue } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
@@ -37,7 +37,7 @@ import {
   type MovementMutationResult
 } from '../../services/movement.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
-import { useSyncStatus } from '../../hooks/useSyncStatus';
+import { useIsOnline } from '../../hooks/useSyncStatus';
 import { useSharedCattle } from '../../hooks/useCattle';
 import EmptyState from '../ui/EmptyState';
 import MovementFormModal from './MovementFormModal';
@@ -132,7 +132,7 @@ export default function TraceabilityPage() {
   const [searchParams] = useSearchParams();
   const initialAnimalParam = searchParams.get('animalId') || 'todos';
 
-  const { isOnline } = useSyncStatus();
+  const isOnline = useIsOnline();
   const { refresh: refreshCattleContext } = useSharedCattle();
 
   const [movements, setMovements] = useState<Movement[]>([]);
@@ -146,6 +146,8 @@ export default function TraceabilityPage() {
 
   // Filtros y orden cronológico
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [visibleMovementsCount, setVisibleMovementsCount] = useState<number>(25);
   const [animalFilter, setAnimalFilter] = useState<string>(initialAnimalParam);
   const [tipoFilter, setTipoFilter] = useState<string>('todos');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
@@ -285,7 +287,7 @@ export default function TraceabilityPage() {
   );
 
   const filteredMovements = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase();
+    const query = deferredSearchTerm.trim().toLowerCase();
     return movements.filter((mov) => {
       if (!includeDeleted && mov.deletedAt) return false;
       if (animalFilter !== 'todos' && mov.idAnimal !== animalFilter) return false;
@@ -309,11 +311,16 @@ export default function TraceabilityPage() {
     includeDeleted,
     animalFilter,
     tipoFilter,
-    searchTerm,
+    deferredSearchTerm,
     animalById,
     describeOrigin,
     describeDestination
   ]);
+
+  const visibleMovements = useMemo(
+    () => filteredMovements.slice(0, visibleMovementsCount),
+    [filteredMovements, visibleMovementsCount]
+  );
 
   const stats = useMemo(() => {
     const active = movements.filter((m) => !m.deletedAt);
@@ -616,15 +623,16 @@ export default function TraceabilityPage() {
               />
             </div>
           ) : (
-            <ol
-              aria-label="Historial cronológico de movimientos"
-              className="relative border-l-2 border-border-light ml-3 space-y-4 pl-6"
-            >
-              {filteredMovements.map((mov) => {
-                const animal = animalById.get(mov.idAnimal);
-                const isSelected = selectedMovement?.id === mov.id;
-                return (
-                  <li key={mov.id} className="relative">
+            <div className="space-y-4">
+              <ol
+                aria-label="Historial cronológico de movimientos"
+                className="relative border-l-2 border-border-light ml-3 space-y-4 pl-6"
+              >
+                {visibleMovements.map((mov) => {
+                  const animal = animalById.get(mov.idAnimal);
+                  const isSelected = selectedMovement?.id === mov.id;
+                  return (
+                    <li key={mov.id} className="relative perf-list-card">
                     <span
                       aria-hidden="true"
                       className={`absolute -left-[31px] top-4 w-3.5 h-3.5 rounded-full border-2 border-surface-white ${
@@ -729,8 +737,20 @@ export default function TraceabilityPage() {
                     </article>
                   </li>
                 );
-              })}
-            </ol>
+                })}
+              </ol>
+              {filteredMovements.length > visibleMovements.length && (
+                <div className="flex items-center justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleMovementsCount((prev) => prev + 25)}
+                    className="min-h-[40px] px-4 rounded-lg border border-border-light bg-surface-white hover:bg-surface-secondary text-[13px] font-semibold text-brand-primary cursor-pointer"
+                  >
+                    Mostrar más movimientos ({filteredMovements.length - visibleMovements.length} restantes)
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
 

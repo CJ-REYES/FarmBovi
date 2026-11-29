@@ -195,14 +195,17 @@ export const FeedingService = {
           }
         }
 
-        const upserts: LocalFeedingRecord[] = [];
-        for (const remote of remoteItems) {
-          const existing = await FeedingRepository.resolveByIdentifier(remote.idAlimentacion);
+        const existingFeedings = await FeedingRepository.getIdentifierMap(true);
+        const upserts: LocalFeedingRecord[] = remoteItems.map((remote) => {
           const resolvedRanch =
             (remote.idAnimal ? ranchByAnimal.get(remote.idAnimal) : undefined) ??
             (remote.idLote ? ranchByLot.get(remote.idLote) : undefined);
-          upserts.push(mapBackendFeedingToLocal(remote, resolvedRanch, existing));
-        }
+          return mapBackendFeedingToLocal(
+            remote,
+            resolvedRanch,
+            existingFeedings.get(remote.idAlimentacion)
+          );
+        });
 
         if (upserts.length > 0) {
           await FeedingRepository.upsertFromServer(upserts);

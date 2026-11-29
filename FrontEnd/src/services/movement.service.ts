@@ -265,13 +265,14 @@ export const MovementService = {
           }
         }
 
-        const upserts: LocalMovement[] = [];
-        for (const remote of remoteItems) {
-          const existing = await MovementRepository.resolveByIdentifier(remote.idMovimiento);
-          upserts.push(
-            mapBackendMovementToLocal(remote, ranchByAnimalId.get(remote.idAnimal), existing)
-          );
-        }
+        const existingMovements = await MovementRepository.getIdentifierMap(true);
+        const upserts: LocalMovement[] = remoteItems.map((remote) =>
+          mapBackendMovementToLocal(
+            remote,
+            ranchByAnimalId.get(remote.idAnimal),
+            existingMovements.get(remote.idMovimiento)
+          )
+        );
         if (upserts.length > 0) {
           await MovementRepository.upsertFromServer(upserts);
         }

@@ -295,6 +295,8 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
               <img
                 src={resolvedAvatarUrl}
                 alt={`Foto de perfil de ${session.nombre}`}
+                loading="lazy"
+                decoding="async"
                 onError={() => setFailedPhotoUrl(resolvedAvatarUrl)}
                 className="w-full h-full object-cover"
               />

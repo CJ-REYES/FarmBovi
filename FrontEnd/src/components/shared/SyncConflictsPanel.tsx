@@ -97,6 +97,9 @@ export default function SyncConflictsPanel({ onConflictResolved }: SyncConflicts
 
     void loadInitial();
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       void loadInitial();
     }, 5000);
 

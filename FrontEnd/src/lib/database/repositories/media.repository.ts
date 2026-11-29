@@ -254,6 +254,40 @@ export const MediaRepository = {
     return await this.getAllActive({ cattleId });
   },
 
+  /**
+   * Obtiene únicamente la foto de perfil más reciente para un conjunto acotado de bovinos
+   * usando el índice `cattleId` (o `tipo`), evitando cargar en memoria los Blobs pesados
+   * de `BoviScaleVision` o `Documento` ni animales fuera de la página visible.
+   */
+  async getProfilePhotosByCattleIds(cattleIds?: string[]): Promise<Map<string, LocalMedia>> {
+    const map = new Map<string, LocalMedia>();
+    if (cattleIds !== undefined && cattleIds.length === 0) {
+      return map;
+    }
+
+    const uniqueIds = cattleIds ? Array.from(new Set(cattleIds)) : undefined;
+    const rows = uniqueIds
+      ? await db.media
+          .where('cattleId')
+          .anyOf(uniqueIds)
+          .filter((m) => !m.deletedAt && m.tipo === 'FotoPerfil')
+          .toArray()
+      : await db.media
+          .where('tipo')
+          .equals('FotoPerfil')
+          .filter((m) => !m.deletedAt)
+          .toArray();
+
+    rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
+    for (const item of rows) {
+      const cid = item.cattleId || item.idEntidadRelacionada;
+      if (cid && !map.has(cid)) {
+        map.set(cid, item);
+      }
+    }
+    return map;
+  },
+
   async getAllAnalysisJobs(): Promise<LocalWeighingAnalysisJob[]> {
     const jobs = await db.weighingAnalysisJobs
       .filter((j) => j.estado !== 'cancelado')

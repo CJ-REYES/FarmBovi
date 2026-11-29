@@ -53,6 +53,20 @@ class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFe
     return items.sort((a, b) => compareFeedingChronologically(a, b, options?.order ?? 'desc'));
   }
 
+  /**
+   * Consulta acotada por índice `fecha` para tarjetas de resumen (ej. Dashboard),
+   * evitando leer y ordenar todo el historial completo en IndexedDB.
+   */
+  async getRecent(limit = 4): Promise<LocalFeedingRecord[]> {
+    if (limit <= 0) return [];
+    return await db.feedingRecords
+      .orderBy('fecha')
+      .reverse()
+      .filter((f) => !f.deletedAt)
+      .limit(limit)
+      .toArray();
+  }
+
   async getByLotId(lotId: string): Promise<LocalFeedingRecord[]> {
     return await this.getAllWithOptions({ lotId, includeDeleted: false, order: 'desc' });
   }

@@ -182,6 +182,7 @@ export async function markAlertsAsSeen(options?: {
 /** Utilidad para pruebas unitarias al limpiar localStorage. */
 export function resetUnreadAlertsCache(): void {
   seenStateCache = undefined;
+  sharedUnreadCount = 0;
 }
 
 export interface UnreadAlertsIndicator {
@@ -189,73 +190,139 @@ export interface UnreadAlertsIndicator {
   hasUnread: boolean;
 }
 
+interface UnreadAlertsParams {
+  upcomingWindowDays: number;
+  pendingConflictsCount: number;
+  updateAvailable: boolean;
+  swVersion: string | null;
+}
+
+type UnreadStoreSubscriber = (count: number) => void;
+
+const unreadSubscribers = new Set<UnreadStoreSubscriber>();
+let sharedUnreadCount = 0;
+let sharedParams: UnreadAlertsParams = {
+  upcomingWindowDays: ALERT_UPCOMING_WINDOW_DAYS,
+  pendingConflictsCount: 0,
+  updateAvailable: false,
+  swVersion: null
+};
+let sharedCleanup: (() => void) | null = null;
+let recomputeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let inFlightRecompute: Promise<void> | null = null;
+
+function notifyUnreadSubscribers(nextCount: number): void {
+  if (sharedUnreadCount === nextCount) return;
+  sharedUnreadCount = nextCount;
+  for (const sub of unreadSubscribers) {
+    sub(nextCount);
+  }
+}
+
+function runSharedRecompute(): Promise<void> {
+  if (inFlightRecompute) {
+    return inFlightRecompute;
+  }
+  const task = (async () => {
+    try {
+      const nextCount = await computeUnreadAlertsCount(sharedParams);
+      notifyUnreadSubscribers(nextCount);
+    } catch {
+      // Ignorar errores transitorios si IndexedDB se reinicia en pruebas
+    }
+  })().finally(() => {
+    if (inFlightRecompute === task) {
+      inFlightRecompute = null;
+    }
+  });
+  inFlightRecompute = task;
+  return task;
+}
+
+function scheduleSharedRecompute(): void {
+  if (recomputeDebounceTimer !== null) {
+    clearTimeout(recomputeDebounceTimer);
+  }
+  // Coalescer ráfagas de `bulkPut` en IndexedDB en un único escaneo
+  recomputeDebounceTimer = setTimeout(() => {
+    recomputeDebounceTimer = null;
+    void runSharedRecompute();
+  }, 16);
+}
+
+function attachSharedUnreadStore(): void {
+  if (sharedCleanup) return;
+
+  seenListeners.add(scheduleSharedRecompute);
+  const unsubSystem = SystemNotificationsService.subscribe(scheduleSharedRecompute);
+  const unsubSync = SyncScheduler.subscribeToDataUpdates(['alerts'], scheduleSharedRecompute);
+  const alertsTable = db.alerts;
+  alertsTable.hook('creating', scheduleSharedRecompute);
+  alertsTable.hook('updating', scheduleSharedRecompute);
+  alertsTable.hook('deleting', scheduleSharedRecompute);
+
+  const intervalId =
+    typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+          }
+          void runSharedRecompute();
+        }, 60_000)
+      : null;
+
+  sharedCleanup = () => {
+    seenListeners.delete(scheduleSharedRecompute);
+    unsubSystem();
+    unsubSync();
+    try {
+      alertsTable.hook('creating').unsubscribe(scheduleSharedRecompute);
+      alertsTable.hook('updating').unsubscribe(scheduleSharedRecompute);
+      alertsTable.hook('deleting').unsubscribe(scheduleSharedRecompute);
+    } catch {
+      // Ignorar si la base de datos ya se cerró
+    }
+    if (intervalId !== null && typeof window !== 'undefined') {
+      window.clearInterval(intervalId);
+    }
+    if (recomputeDebounceTimer !== null) {
+      clearTimeout(recomputeDebounceTimer);
+      recomputeDebounceTimer = null;
+    }
+    sharedCleanup = null;
+  };
+}
+
 export function useUnreadAlerts(): UnreadAlertsIndicator {
   const { session } = useAuth();
   const { counts } = useSyncStatus();
   const { updateAvailable, swVersion } = usePwaUpdate();
-  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [unreadCount, setUnreadCount] = useState<number>(sharedUnreadCount);
 
   const upcomingWindowDays =
     session?.configuracion?.diasAvisoAlertas ?? ALERT_UPCOMING_WINDOW_DAYS;
 
   useEffect(() => {
-    let active = true;
-
-    const recompute = async () => {
-      try {
-        const nextCount = await computeUnreadAlertsCount({
-          upcomingWindowDays,
-          pendingConflictsCount: counts.pendingConflictsCount,
-          updateAvailable,
-          swVersion
-        });
-        if (active) {
-          setUnreadCount(nextCount);
-        }
-      } catch {
-        // Ignorar errores transitorios si IndexedDB se reinicia en pruebas
-      }
-    };
-
-    void recompute();
-
-    const triggerRecompute = () => {
-      // Deferir ligeramente para asegurar que la transacción de Dexie haya concluido
-      setTimeout(() => {
-        if (active) {
-          void recompute();
-        }
-      }, 0);
-    };
-
-    seenListeners.add(triggerRecompute);
-    const unsubSystem = SystemNotificationsService.subscribe(triggerRecompute);
-    const unsubSync = SyncScheduler.subscribeToDataUpdates(['alerts'], triggerRecompute);
-    db.alerts.hook('creating', triggerRecompute);
-    db.alerts.hook('updating', triggerRecompute);
-    db.alerts.hook('deleting', triggerRecompute);
-
-    const intervalId =
-      typeof window !== 'undefined'
-        ? window.setInterval(() => {
-            if (active) {
-              void recompute();
-            }
-          }, 60_000)
-        : null;
+    const subscriber: UnreadStoreSubscriber = (next) => setUnreadCount(next);
+    unreadSubscribers.add(subscriber);
+    attachSharedUnreadStore();
 
     return () => {
-      active = false;
-      seenListeners.delete(triggerRecompute);
-      unsubSystem();
-      unsubSync();
-      db.alerts.hook('creating').unsubscribe(triggerRecompute);
-      db.alerts.hook('updating').unsubscribe(triggerRecompute);
-      db.alerts.hook('deleting').unsubscribe(triggerRecompute);
-      if (intervalId !== null && typeof window !== 'undefined') {
-        window.clearInterval(intervalId);
+      unreadSubscribers.delete(subscriber);
+      if (unreadSubscribers.size === 0 && sharedCleanup) {
+        sharedCleanup();
       }
     };
+  }, []);
+
+  useEffect(() => {
+    sharedParams = {
+      upcomingWindowDays,
+      pendingConflictsCount: counts.pendingConflictsCount,
+      updateAvailable,
+      swVersion
+    };
+    void runSharedRecompute();
   }, [upcomingWindowDays, counts.pendingConflictsCount, updateAvailable, swVersion]);
 
   return {

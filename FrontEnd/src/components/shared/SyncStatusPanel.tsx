@@ -134,6 +134,9 @@ export default function SyncStatusPanel() {
 
     void syncView();
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       void syncView();
     }, 10000);
 

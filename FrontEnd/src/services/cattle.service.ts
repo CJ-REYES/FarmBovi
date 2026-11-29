@@ -242,35 +242,28 @@ export const CattleService = {
         lotsApi.list()
       ]);
 
-      if (ranchesRes.status === 'fulfilled') {
-        const ranchUpserts: LocalRanch[] = [];
-        for (const remote of ranchesRes.value) {
-          const existing = await RanchRepository.resolveByIdentifier(remote.idRancho);
-          ranchUpserts.push(mapBackendRanchToLocal(remote, existing));
-        }
-        if (ranchUpserts.length > 0) {
-          await RanchRepository.upsertFromServer(ranchUpserts);
-        }
+      if (ranchesRes.status === 'fulfilled' && ranchesRes.value.length > 0) {
+        const existingRanches = await RanchRepository.getIdentifierMap(true);
+        const ranchUpserts = ranchesRes.value.map((remote) =>
+          mapBackendRanchToLocal(remote, existingRanches.get(remote.idRancho))
+        );
+        await RanchRepository.upsertFromServer(ranchUpserts);
       }
 
-      if (lotsRes.status === 'fulfilled') {
-        const lotUpserts: LocalLot[] = [];
-        for (const remote of lotsRes.value) {
-          const existing = await LotRepository.resolveByIdentifier(remote.idLote);
-          lotUpserts.push(mapBackendLotToLocal(remote, existing));
-        }
-        if (lotUpserts.length > 0) {
-          await LotRepository.upsertFromServer(lotUpserts);
-        }
+      if (lotsRes.status === 'fulfilled' && lotsRes.value.length > 0) {
+        const existingLots = await LotRepository.getIdentifierMap(true);
+        const lotUpserts = lotsRes.value.map((remote) =>
+          mapBackendLotToLocal(remote, existingLots.get(remote.idLote))
+        );
+        await LotRepository.upsertFromServer(lotUpserts);
       }
 
       if (animalsRes.status === 'fulfilled') {
-        const animalUpserts: LocalCattle[] = [];
-        for (const remote of animalsRes.value) {
-          const existing = await CattleRepository.resolveByIdentifier(remote.idAnimal);
-          animalUpserts.push(mapBackendAnimalToLocal(remote, existing));
-        }
-        if (animalUpserts.length > 0) {
+        if (animalsRes.value.length > 0) {
+          const existingAnimals = await CattleRepository.getIdentifierMap(true);
+          const animalUpserts = animalsRes.value.map((remote) =>
+            mapBackendAnimalToLocal(remote, existingAnimals.get(remote.idAnimal))
+          );
           await CattleRepository.upsertFromServer(animalUpserts);
         }
         source = 'server';

@@ -10,7 +10,7 @@ import {
   Info
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
-import { useSyncStatus } from '../../hooks/useSyncStatus';
+import { useIsOnline } from '../../hooks/useSyncStatus';
 import { CattleValidationError } from '../../services/cattle.service';
 import {
   ANIMAL_FIELD_LIMITS,
@@ -59,7 +59,7 @@ export default function CattleForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { cattle, ranches, lots, getById, create, update } = useSharedCattle();
-  const { isOnline } = useSyncStatus();
+  const isOnline = useIsOnline();
 
   const isEditMode = Boolean(id);
   const submitLockRef = useRef<boolean>(false);

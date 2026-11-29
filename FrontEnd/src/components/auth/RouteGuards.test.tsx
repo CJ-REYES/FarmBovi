@@ -128,7 +128,7 @@ describe('Protección de Rutas del Frontend (ProtectedRoute y PublicOnlyRoute)',
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/ranches');
     });
-    expect(screen.getByRole('heading', { name: /^Ranchos$/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /^Ranchos$/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Ranchos$/i })).toBeInTheDocument();
   });
 

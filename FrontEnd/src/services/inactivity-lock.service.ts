@@ -111,6 +111,10 @@ export const InactivityLockService = {
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     intervalId = setInterval(() => {
+      // Ahorro de batería en segundo plano: `onVisibilityChange` valida inmediatamente al volver
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       void this.checkInactivity();
     }, CHECK_INTERVAL_MS);
 

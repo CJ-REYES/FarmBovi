@@ -39,6 +39,9 @@ export function useConnectivity(pollIntervalMs = 30000) {
 
     const interval = !SyncScheduler.isStarted()
       ? window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+          }
           void checkRealConnectivity();
         }, pollIntervalMs)
       : null;

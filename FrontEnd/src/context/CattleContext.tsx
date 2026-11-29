@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
 import { hasActiveAuthSession } from '../lib/api';
 import { CattleService, type CattleMutationResult } from '../services/cattle.service';
@@ -16,6 +16,8 @@ export function CattleProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [apiWarning, setApiWarning] = useState<string | null>(null);
   const mutationLockRef = useRef<boolean>(false);
+  const inFlightLoadRef = useRef<Promise<void> | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
   const lastOptionsRef = useRef<{ ranchId?: string; includeDeleted?: boolean } | undefined>(
     undefined
   );
@@ -25,29 +27,52 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       if (options !== undefined) {
         lastOptionsRef.current = options;
       }
-      setLoading(true);
-      setError(null);
+
+      const effectiveOptions = lastOptionsRef.current;
+      const preferRemote = hasActiveAuthSession();
+      const requestKey = `${effectiveOptions?.ranchId ?? ''}|${Boolean(effectiveOptions?.includeDeleted)}|${preferRemote}`;
+
+      // Coalescer llamadas concurrentes idénticas (ej. montaje + evento auth + sync)
+      if (inFlightLoadRef.current && inFlightKeyRef.current === requestKey) {
+        return await inFlightLoadRef.current;
+      }
+
+      const task = (async () => {
+        setLoading(true);
+        setError(null);
+        try {
+          await MigrationService.migrateLegacyCacheIfNeeded();
+          const result = await CattleService.getAll({
+            ...effectiveOptions,
+            preferRemote
+          });
+          setCattle(result.data);
+          setRanches(result.ranches);
+          setLots(result.lots);
+          setSource(result.source);
+          setApiWarning(result.warning);
+        } catch (err) {
+          console.error('Error al consultar datos de animales:', err);
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'No se pudo cargar la información ganadera desde el almacenamiento local.'
+          );
+          setSource('unavailable');
+        } finally {
+          setLoading(false);
+        }
+      })();
+
+      inFlightLoadRef.current = task;
+      inFlightKeyRef.current = requestKey;
       try {
-        await MigrationService.migrateLegacyCacheIfNeeded();
-        const result = await CattleService.getAll({
-          ...lastOptionsRef.current,
-          preferRemote: hasActiveAuthSession()
-        });
-        setCattle(result.data);
-        setRanches(result.ranches);
-        setLots(result.lots);
-        setSource(result.source);
-        setApiWarning(result.warning);
-      } catch (err) {
-        console.error('Error al consultar datos de animales:', err);
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo cargar la información ganadera desde el almacenamiento local.'
-        );
-        setSource('unavailable');
+        await task;
       } finally {
-        setLoading(false);
+        if (inFlightLoadRef.current === task) {
+          inFlightLoadRef.current = null;
+          inFlightKeyRef.current = null;
+        }
       }
     },
     []
@@ -213,24 +238,41 @@ export function CattleProvider({ children }: { children: ReactNode }) {
     return await CattleService.getById(id);
   }, []);
 
+  const contextValue = useMemo(
+    () => ({
+      cattle,
+      ranches,
+      lots,
+      loading,
+      source,
+      error,
+      apiWarning,
+      refresh: loadCattle,
+      getById,
+      create,
+      update,
+      registerExit,
+      deactivate
+    }),
+    [
+      cattle,
+      ranches,
+      lots,
+      loading,
+      source,
+      error,
+      apiWarning,
+      loadCattle,
+      getById,
+      create,
+      update,
+      registerExit,
+      deactivate
+    ]
+  );
+
   return (
-    <CattleContext.Provider
-      value={{
-        cattle,
-        ranches,
-        lots,
-        loading,
-        source,
-        error,
-        apiWarning,
-        refresh: loadCattle,
-        getById,
-        create,
-        update,
-        registerExit,
-        deactivate
-      }}
-    >
+    <CattleContext.Provider value={contextValue}>
       {children}
     </CattleContext.Provider>
   );

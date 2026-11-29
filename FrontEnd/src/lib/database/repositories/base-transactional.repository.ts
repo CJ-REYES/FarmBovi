@@ -379,11 +379,41 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   }
 
   /**
+   * Construye un índice en memoria O(1) por `id` y `remoteId` en una sola lectura
+   * de IndexedDB para evitar bucles N+1 con `resolveByIdentifier()` al hidratar listados.
+   */
+  async getIdentifierMap(includeDeleted = true): Promise<Map<string, T>> {
+    const rows = includeDeleted
+      ? await this.table.toArray()
+      : await this.table.filter((item) => !item.deletedAt).toArray();
+    const map = new Map<string, T>();
+    for (const row of rows) {
+      map.set(row.id, row);
+      if (row.remoteId !== undefined && row.remoteId !== null) {
+        const remoteKey = String(row.remoteId);
+        if (!map.has(remoteKey)) {
+          map.set(remoteKey, row);
+        }
+      }
+    }
+    return map;
+  }
+
+  /**
    * Hidrata únicamente registros confirmados por el servidor central sin pisar
    * mutaciones locales pendientes, en error, en conflicto ni operaciones no confirmadas en Outbox.
+   * Utiliza lectura masiva + `bulkPut` para evitar consultas N+1 en IndexedDB.
    */
   async upsertFromServer(serverItems: T[]): Promise<void> {
     if (serverItems.length === 0) return;
+
+    for (const item of serverItems) {
+      if (item.syncStatus !== 'synced') {
+        throw new Error(
+          `upsertFromServer solo acepta registros confirmados por servidor en ${this.entityName}.`
+        );
+      }
+    }
 
     await db.transaction('rw', [this.table, db.outbox], async () => {
       const unconfirmedOps = await db.outbox
@@ -393,17 +423,40 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
         .toArray();
       const protectedEntityIds = new Set(unconfirmedOps.map((op) => op.idEntidad));
 
-      for (const item of serverItems) {
-        if (item.syncStatus !== 'synced') {
-          throw new Error(
-            `upsertFromServer solo acepta registros confirmados por servidor en ${this.entityName}.`
-          );
-        }
+      const existingById = new Map<string, T>();
+      const existingByRemoteId = new Map<string | number, T>();
 
+      if (serverItems.length > 8) {
+        // 1 lectura masiva en lugar de 2*N consultas secuenciales sobre IndexedDB
+        const existingRows = await this.table.toArray();
+        for (const row of existingRows) {
+          existingById.set(row.id, row);
+          if (row.remoteId !== undefined && row.remoteId !== null) {
+            existingByRemoteId.set(row.remoteId, row);
+          }
+        }
+      } else {
+        for (const item of serverItems) {
+          const existing =
+            (item.remoteId !== undefined && item.remoteId !== null
+              ? await this.table.where('remoteId').equals(item.remoteId).first()
+              : undefined) ?? (await this.table.get(item.id));
+          if (existing) {
+            existingById.set(existing.id, existing);
+            if (existing.remoteId !== undefined && existing.remoteId !== null) {
+              existingByRemoteId.set(existing.remoteId, existing);
+            }
+          }
+        }
+      }
+
+      const recordsToPut: T[] = [];
+
+      for (const item of serverItems) {
         const existing =
           (item.remoteId !== undefined && item.remoteId !== null
-            ? await this.table.where('remoteId').equals(item.remoteId).first()
-            : undefined) ?? (await this.table.get(item.id));
+            ? existingByRemoteId.get(item.remoteId)
+            : undefined) ?? existingById.get(item.id);
 
         if (
           existing &&
@@ -423,7 +476,15 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           syncStatus: 'synced'
         };
 
-        await this.table.put(normalized);
+        existingById.set(stableId, normalized);
+        if (normalized.remoteId !== undefined && normalized.remoteId !== null) {
+          existingByRemoteId.set(normalized.remoteId, normalized);
+        }
+        recordsToPut.push(normalized);
+      }
+
+      if (recordsToPut.length > 0) {
+        await this.table.bulkPut(recordsToPut);
       }
     });
   }

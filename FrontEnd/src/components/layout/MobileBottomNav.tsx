@@ -24,7 +24,7 @@ export default function MobileBottomNav({
   return (
     <nav
       aria-label="Navegación principal móvil"
-      className="lg:hidden sticky bottom-0 z-30 bg-surface-white/95 backdrop-blur border-t border-border-light px-1 pb-[env(safe-area-inset-bottom)]"
+      className="lg:hidden sticky bottom-0 z-30 bg-surface-white/98 border-t border-border-light px-1 pb-[env(safe-area-inset-bottom)]"
     >
       <div className="flex items-center justify-around">
         <NavLink to="/dashboard" end className={linkClass}>

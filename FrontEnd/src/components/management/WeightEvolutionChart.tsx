@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { Scale } from 'lucide-react';
 import type { WeightEvolutionPoint } from '../../types/weighing';
 import EmptyState from '../ui/EmptyState';
@@ -10,14 +11,72 @@ export interface WeightEvolutionChartProps {
   onSelectWeighingId?: (weighingId: string) => void;
 }
 
-export default function WeightEvolutionChart({
+const CHART_WIDTH = 680;
+const CHART_HEIGHT = 240;
+const PAD_LEFT = 56;
+const PAD_RIGHT = 24;
+const PAD_TOP = 22;
+const PAD_BOTTOM = 38;
+const CHART_W = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
+const CHART_H = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
+
+function WeightEvolutionChartComponent({
   points,
   subtitle,
   emptyActionLabel,
   onEmptyAction,
   onSelectWeighingId
 }: WeightEvolutionChartProps) {
-  if (points.length < 2) {
+  const geometry = useMemo(() => {
+    if (points.length < 2) return null;
+
+    let rawMin = points[0].pesoKg;
+    let rawMax = points[0].pesoKg;
+    for (let i = 1; i < points.length; i++) {
+      const w = points[i].pesoKg;
+      if (w < rawMin) rawMin = w;
+      if (w > rawMax) rawMax = w;
+    }
+
+    const spread = rawMax - rawMin;
+    const margin = spread > 0 ? Math.max(spread * 0.15, 5) : Math.max(rawMax * 0.1, 10);
+    const yMin = Math.max(0, Math.floor(rawMin - margin));
+    const yMax = Math.ceil(rawMax + margin);
+    const yRange = Math.max(1, yMax - yMin);
+
+    const coords = points.map((pt, idx) => {
+      const x =
+        points.length === 1
+          ? PAD_LEFT + CHART_W / 2
+          : PAD_LEFT + (idx / (points.length - 1)) * CHART_W;
+      const y = PAD_TOP + CHART_H - ((pt.pesoKg - yMin) / yRange) * CHART_H;
+      return { ...pt, x, y };
+    });
+
+    const linePath = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .join(' ');
+
+    const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(PAD_TOP + CHART_H).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(PAD_TOP + CHART_H).toFixed(1)} Z`;
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+      const value = yMin + ratio * yRange;
+      const y = PAD_TOP + CHART_H - ratio * CHART_H;
+      return { value: Math.round(value), y };
+    });
+
+    // Limitar etiquetas del eje X para evitar solapamiento en series largas
+    const maxXLabels = 6;
+    const labelStep = Math.max(1, Math.ceil(coords.length / maxXLabels));
+
+    const firstWeight = points[0].pesoKg;
+    const lastWeight = points[points.length - 1].pesoKg;
+    const netDelta = Math.round((lastWeight - firstWeight) * 100) / 100;
+
+    return { coords, linePath, areaPath, yTicks, labelStep, firstWeight, lastWeight, netDelta };
+  }, [points]);
+
+  if (!geometry) {
     return (
       <div className="h-full min-h-[240px] flex items-center justify-center p-4">
         <EmptyState
@@ -35,52 +94,12 @@ export default function WeightEvolutionChart({
     );
   }
 
-  const width = 680;
-  const height = 240;
-  const padLeft = 56;
-  const padRight = 24;
-  const padTop = 22;
-  const padBottom = 38;
-  const chartW = width - padLeft - padRight;
-  const chartH = height - padTop - padBottom;
-
-  const weights = points.map((p) => p.pesoKg);
-  const rawMin = Math.min(...weights);
-  const rawMax = Math.max(...weights);
-  const spread = rawMax - rawMin;
-  const margin = spread > 0 ? Math.max(spread * 0.15, 5) : Math.max(rawMax * 0.1, 10);
-  const yMin = Math.max(0, Math.floor(rawMin - margin));
-  const yMax = Math.ceil(rawMax + margin);
-  const yRange = Math.max(1, yMax - yMin);
-
-  const coords = points.map((pt, idx) => {
-    const x =
-      points.length === 1
-        ? padLeft + chartW / 2
-        : padLeft + (idx / (points.length - 1)) * chartW;
-    const y = padTop + chartH - ((pt.pesoKg - yMin) / yRange) * chartH;
-    return { ...pt, x, y };
-  });
-
-  const linePath = coords
-    .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(' ');
-
-  const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + chartH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + chartH).toFixed(1)} Z`;
-
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-    const value = yMin + ratio * yRange;
-    const y = padTop + chartH - ratio * chartH;
-    return { value: Math.round(value), y };
-  });
-
-  // Limitar etiquetas del eje X para evitar solapamiento en series largas
-  const maxXLabels = 6;
-  const labelStep = Math.max(1, Math.ceil(coords.length / maxXLabels));
-
-  const firstWeight = points[0].pesoKg;
-  const lastWeight = points[points.length - 1].pesoKg;
-  const netDelta = Math.round((lastWeight - firstWeight) * 100) / 100;
+  const { coords, linePath, areaPath, yTicks, labelStep, firstWeight, lastWeight, netDelta } =
+    geometry;
+  const width = CHART_WIDTH;
+  const height = CHART_HEIGHT;
+  const padLeft = PAD_LEFT;
+  const padRight = PAD_RIGHT;
 
   return (
     <div className="space-y-3">
@@ -215,3 +234,6 @@ export default function WeightEvolutionChart({
     </div>
   );
 }
+
+const WeightEvolutionChart = memo(WeightEvolutionChartComponent);
+export default WeightEvolutionChart;

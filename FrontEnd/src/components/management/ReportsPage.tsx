@@ -35,7 +35,7 @@ import {
   REPORT_EXPORT_SECTIONS,
   triggerFileDownload
 } from '../../services/reports.export';
-import { ReportsPdfService, type PdfReportType } from '../../services/reports.pdf';
+import type { PdfReportType } from '../../services/reports.pdf';
 import { ReportsService } from '../../services/reports.service';
 import {
   INITIAL_REPORT_FILTERS,
@@ -191,6 +191,7 @@ export default function ReportsPage() {
       : filters;
 
     try {
+      const { ReportsPdfService } = await import('../../services/reports.pdf');
       let result;
       if (type === 'individual') {
         if (!effectivePdfAnimalId) {

@@ -169,3 +169,17 @@ textarea:focus {
 .fb-anim-pulse-ring {
   animation: fb-pulse-ring 2.4s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
+
+/* Optimización de listas largas en móviles: omite layout/paint fuera del viewport */
+.perf-list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+/* Reducir gasto continuo de GPU y batería en teléfonos táctiles de pantalla pequeña */
+@media (max-width: 767px) and (pointer: coarse) {
+  .fb-anim-float,
+  .fb-anim-pulse-ring {
+    animation: none;
+  }
+}

@@ -44,7 +44,6 @@ import { calculateAnimalAge } from '../../services/cattle.validation';
 import { GenealogyService } from '../../services/genealogy.service';
 import { ReproductionService } from '../../services/reproduction.service';
 import { PhotoCaptureService, formatBytesHuman } from '../../services/photo-capture.service';
-import { ReportsPdfService } from '../../services/reports.pdf';
 import { ReportsService } from '../../services/reports.service';
 import { MediaSyncEngine } from '../../services/sync/media-sync.engine';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
@@ -106,7 +105,10 @@ export default function CattleDetailPage() {
     setExportingPdf(true);
     setErrorMsg(null);
     try {
-      const dataset = await ReportsService.loadDataset({ includeDeleted: false });
+      const [{ ReportsPdfService }, dataset] = await Promise.all([
+        import('../../services/reports.pdf'),
+        ReportsService.loadDataset({ includeDeleted: false })
+      ]);
       const result = await ReportsPdfService.generateIndividualAnimalPdf(dataset, animal.id);
       ReportsPdfService.downloadPdfResult(result);
       setFeedbackMsg(`Expediente PDF descargado (${result.filename}).`);
