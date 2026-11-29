@@ -176,8 +176,17 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     const now = new Date().toISOString();
     const remoteByAnimal = new Map(remoteItems.map((item) => [item.idAnimal, item]));
 
-    await db.transaction('rw', db.genealogy, async () => {
+    await db.transaction('rw', [db.genealogy, db.outbox], async () => {
       const localAll = await db.genealogy.toArray();
+      const protectedEntityIds = new Set(
+        (
+          await db.outbox
+            .where('entidad')
+            .equals('genealogy')
+            .filter((op) => op.estado !== 'confirmed')
+            .toArray()
+        ).map((op) => op.idEntidad)
+      );
       const localByAnimal = new Map<string, LocalGenealogy>();
       const localByRemoteId = new Map<string, LocalGenealogy>();
 
@@ -194,7 +203,10 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         const existing =
           localByRemoteId.get(remote.idGenealogia) ?? localByAnimal.get(remote.idAnimal);
 
-        if (existing && existing.syncStatus !== 'synced') {
+        if (
+          existing &&
+          (existing.syncStatus !== 'synced' || protectedEntityIds.has(existing.id))
+        ) {
           continue;
         }
 
@@ -218,7 +230,9 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
 
       if (!options?.includeDeleted) {
         for (const local of localAll) {
-          if (local.deletedAt || local.syncStatus !== 'synced') continue;
+          if (local.deletedAt || local.syncStatus !== 'synced' || protectedEntityIds.has(local.id)) {
+            continue;
+          }
           if (options?.scopedRanchId && local.ranchId && local.ranchId !== options.scopedRanchId) {
             continue;
           }

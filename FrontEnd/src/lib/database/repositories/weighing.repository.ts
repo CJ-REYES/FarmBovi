@@ -1,6 +1,7 @@
 import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import { OutboxRepository } from './outbox.repository';
 import type { LocalWeighing } from '../schema';
@@ -136,6 +137,8 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
     }
 
     inFlightConfirmationJobs.add(params.idTrabajo);
+    const preparedWeighingId = generateUuid();
+    const preparedOpId = generateUuid();
 
     try {
       return await db.transaction(
@@ -174,8 +177,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
           }
 
           const now = new Date().toISOString();
-          const weighingId = generateUuid();
-          const preparedOpId = generateUuid();
+          const weighingId = preparedWeighingId;
           const fechaPesaje = params.fecha || now;
 
           const defaultNote =
@@ -209,6 +211,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
             idEntidad: weighingId,
             tipoOperacion: 'CREATE',
             versionBase: null,
+            idRancho: job.ranchId ?? null,
             payload: {
               ...confirmedWeighing,
               sourceAnalysisJobId: job.idTrabajo,
@@ -216,7 +219,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
             }
           });
 
-          await db.outbox.put(outboxOp);
+          await db.outbox.add(outboxOp);
 
           await db.weighingAnalysisJobs.update(job.idTrabajo, {
             estado: 'confirmado',
@@ -230,6 +233,14 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
           return confirmedWeighing;
         }
       );
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: 'weighings'
+        });
+      }
+      throw err;
     } finally {
       inFlightConfirmationJobs.delete(params.idTrabajo);
     }

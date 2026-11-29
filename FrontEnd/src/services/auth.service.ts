@@ -13,6 +13,7 @@ import {
   isTokenOrExpiryExpired
 } from '../lib/auth-storage';
 import { DatabaseManager, db } from '../lib/database/db';
+import { RanchRepository } from '../lib/database/repositories/ranch.repository';
 import type { LocalRanch } from '../lib/database/schema';
 import {
   OfflineUnlockService,
@@ -484,13 +485,27 @@ async function reconcileLocalCacheForUser(
           cattleRanchLookup.set(animal.id, animal.ranchId);
         }
 
-        const shouldPruneRow = (row: {
-          syncStatus: string;
-          ranchId?: string | null;
-          cattleId?: string | null;
-        }): boolean => {
-          // Nunca perder datos locales pendientes, en conflicto o con error sin confirmar
-          if (row.syncStatus !== 'synced') return false;
+        const unconfirmedOutboxOps = await db.outbox
+          .filter((op) => op.estado !== 'confirmed')
+          .toArray();
+        const protectedEntityKeys = new Set(
+          unconfirmedOutboxOps.map((op) => `${op.entidad}:${op.idEntidad}`)
+        );
+        const unconfirmedOpIds = new Set(unconfirmedOutboxOps.map((op) => op.idOperacion));
+
+        const shouldPruneRow = (
+          entityName: string,
+          row: {
+            id: string;
+            syncStatus: string;
+            ranchId?: string | null;
+            cattleId?: string | null;
+          }
+        ): boolean => {
+          // Nunca perder datos locales pendientes, en conflicto, con error o con operaciones en Outbox
+          if (row.syncStatus !== 'synced' || protectedEntityKeys.has(`${entityName}:${row.id}`)) {
+            return false;
+          }
           const effectiveRanchId =
             row.ranchId || (row.cattleId ? cattleRanchLookup.get(row.cattleId) : undefined);
           return switchedAccount
@@ -512,17 +527,17 @@ async function reconcileLocalCacheForUser(
           staleMedia,
           staleJobs
         ] = await Promise.all([
-          db.lots.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.cattle.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.weighings.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.healthRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.treatments.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.feedingRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.reproductionRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.movements.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.genealogy.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.alerts.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.media.filter((x) => shouldPruneRow(x)).primaryKeys(),
+          db.lots.filter((x) => shouldPruneRow('lots', x)).primaryKeys(),
+          db.cattle.filter((x) => shouldPruneRow('cattle', x)).primaryKeys(),
+          db.weighings.filter((x) => shouldPruneRow('weighings', x)).primaryKeys(),
+          db.healthRecords.filter((x) => shouldPruneRow('healthRecords', x)).primaryKeys(),
+          db.treatments.filter((x) => shouldPruneRow('treatments', x)).primaryKeys(),
+          db.feedingRecords.filter((x) => shouldPruneRow('feedingRecords', x)).primaryKeys(),
+          db.reproductionRecords.filter((x) => shouldPruneRow('reproductionRecords', x)).primaryKeys(),
+          db.movements.filter((x) => shouldPruneRow('movements', x)).primaryKeys(),
+          db.genealogy.filter((x) => shouldPruneRow('genealogy', x)).primaryKeys(),
+          db.alerts.filter((x) => shouldPruneRow('alerts', x)).primaryKeys(),
+          db.media.filter((x) => shouldPruneRow('media', x)).primaryKeys(),
           db.weighingAnalysisJobs
             .filter(
               (j) =>
@@ -547,10 +562,17 @@ async function reconcileLocalCacheForUser(
         if (staleMedia.length > 0) await db.media.bulkDelete(staleMedia);
         if (staleJobs.length > 0) await db.weighingAnalysisJobs.bulkDelete(staleJobs);
 
-        // Al cambiar de cuenta, limpiar historial de operaciones ya confirmadas y conflictos
-        // de la cuenta anterior para jamás mezclar snapshots ni filtrar información ajena.
+        // Al cambiar de cuenta, limpiar únicamente historial confirmado y conflictos resueltos o sin operación viva
         if (switchedAccount) {
-          await db.syncConflicts.clear();
+          const removableConflicts = await db.syncConflicts
+            .filter(
+              (c) =>
+                c.estadoResolucion !== 'pendiente' || !unconfirmedOpIds.has(c.idOperacion)
+            )
+            .primaryKeys();
+          if (removableConflicts.length > 0) {
+            await db.syncConflicts.bulkDelete(removableConflicts);
+          }
           const confirmedOps = await db.outbox
             .where('estado')
             .equals('confirmed')
@@ -573,25 +595,24 @@ async function hydrateRanchesToIndexedDb(
   }
   if (ranchos.length === 0) return;
   const now = new Date().toISOString();
-  await db.transaction('rw', [db.ranches], async () => {
-    for (const r of ranchos) {
-      const existing = await db.ranches.get(r.idRancho);
-      const local: LocalRanch = {
-        id: r.idRancho,
-        remoteId: r.idRancho,
-        ranchId: r.idRancho,
-        nombre: r.nombre,
-        ubicacionGeneral: existing?.ubicacionGeneral || 'Registrado en servidor',
-        estado: existing?.estado || 'Activo',
-        createdAt: existing?.createdAt || now,
-        updatedAt: now,
-        syncStatus: 'synced',
-        serverVersion: existing?.serverVersion ?? 1,
-        deletedAt: null
-      };
-      await db.ranches.put(local);
-    }
+  const existingMap = new Map((await db.ranches.toArray()).map((r) => [r.id, r]));
+  const itemsToHydrate: LocalRanch[] = ranchos.map((r) => {
+    const existing = existingMap.get(r.idRancho);
+    return {
+      id: r.idRancho,
+      remoteId: r.idRancho,
+      ranchId: r.idRancho,
+      nombre: r.nombre,
+      ubicacionGeneral: existing?.ubicacionGeneral || 'Registrado en servidor',
+      estado: existing?.estado || 'Activo',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      syncStatus: 'synced',
+      serverVersion: existing?.serverVersion ?? 1,
+      deletedAt: null
+    };
   });
+  await RanchRepository.upsertFromServer(itemsToHydrate);
 }
 
 export function getUserInitials(nombre?: string | null): string {
@@ -1050,23 +1071,21 @@ export const AuthService = {
       const fullRanches = await ranchesApi.list(false);
       const now = new Date().toISOString();
       if (fullRanches.length > 0) {
-        await db.transaction('rw', [db.ranches], async () => {
-          for (const r of fullRanches) {
-            await db.ranches.put({
-              id: r.idRancho,
-              remoteId: r.idRancho,
-              ranchId: r.idRancho,
-              nombre: r.nombre,
-              ubicacionGeneral: r.ubicacionGeneral,
-              estado: r.estado,
-              createdAt: r.creadoEn || now,
-              updatedAt: now,
-              syncStatus: 'synced',
-              serverVersion: r.versionRegistro ?? 1,
-              deletedAt: r.eliminadoEn ?? null
-            });
-          }
-        });
+        await RanchRepository.upsertFromServer(
+          fullRanches.map((r) => ({
+            id: r.idRancho,
+            remoteId: r.idRancho,
+            ranchId: r.idRancho,
+            nombre: r.nombre,
+            ubicacionGeneral: r.ubicacionGeneral,
+            estado: r.estado,
+            createdAt: r.creadoEn || now,
+            updatedAt: now,
+            syncStatus: 'synced',
+            serverVersion: r.versionRegistro ?? 1,
+            deletedAt: r.eliminadoEn ?? null
+          }))
+        );
       }
 
       if (!currentSession) return false;

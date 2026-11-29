@@ -1,7 +1,6 @@
 import { ApiError, hasActiveAuthSession, ranchesApi } from '../lib/api';
 import { generateUuid } from '../lib/uuid';
-import { db } from '../lib/database/db';
-import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
+import { RanchRepository } from '../lib/database/repositories/ranch.repository';
 import type { LocalRanch } from '../lib/database/schema';
 import type { RanchInput } from '../types/auth';
 import { AuthService } from './auth.service';
@@ -31,30 +30,27 @@ export const RanchService = {
       try {
         const remoteList = await ranchesApi.list(false);
         const now = new Date().toISOString();
-        await db.transaction('rw', [db.ranches], async () => {
-          for (const r of remoteList) {
-            await db.ranches.put({
-              id: r.idRancho,
-              remoteId: r.idRancho,
-              ranchId: r.idRancho,
-              nombre: r.nombre,
-              ubicacionGeneral: r.ubicacionGeneral,
-              estado: r.estado,
-              createdAt: r.creadoEn || now,
-              updatedAt: now,
-              syncStatus: 'synced',
-              serverVersion: r.versionRegistro ?? 1,
-              deletedAt: r.eliminadoEn ?? null
-            });
-          }
-        });
+        await RanchRepository.upsertFromServer(
+          remoteList.map((r) => ({
+            id: r.idRancho,
+            remoteId: r.idRancho,
+            ranchId: r.idRancho,
+            nombre: r.nombre,
+            ubicacionGeneral: r.ubicacionGeneral,
+            estado: r.estado,
+            createdAt: r.creadoEn || now,
+            updatedAt: now,
+            syncStatus: 'synced',
+            serverVersion: r.versionRegistro ?? 1,
+            deletedAt: r.eliminadoEn ?? null
+          }))
+        );
       } catch {
         // Fallback al caché local IndexedDB
       }
     }
 
-    const local = await db.ranches.filter((r) => !r.deletedAt).toArray();
-    return local.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    return await RanchRepository.getActive();
   },
 
   /**
@@ -86,7 +82,7 @@ export const RanchService = {
       deletedAt: null
     };
 
-    await db.ranches.put(syncedRanch);
+    await RanchRepository.upsertFromServer([syncedRanch]);
     AuthService.appendRanchToSession({
       idRancho: created.idRancho,
       nombre: created.nombre,
@@ -102,7 +98,7 @@ export const RanchService = {
 
   /**
    * Crea un rancho contra `POST /api/ranchos` (el Backend asigna automáticamente rol Admin al creador).
-   * Si no hay conexión o el servidor no responde por red, guarda en IndexedDB + outbox para sincronizar luego.
+   * Si no hay conexión o el servidor no responde por red, guarda en IndexedDB + outbox mediante `RanchRepository`.
    */
   async create(input: RanchInput): Promise<RanchMutationResult> {
     const validationErr = validateRanchInput(input);
@@ -141,7 +137,7 @@ export const RanchService = {
           deletedAt: null
         };
 
-        await db.ranches.put(syncedRanch);
+        await RanchRepository.upsertFromServer([syncedRanch]);
         AuthService.appendRanchToSession({
           idRancho: created.idRancho,
           nombre: created.nombre,
@@ -162,36 +158,21 @@ export const RanchService = {
       }
     }
 
-    const localRanch: LocalRanch = {
-      id: idRancho,
-      ranchId: idRancho,
-      nombre,
-      ubicacionGeneral,
-      estado,
-      createdAt: now,
-      updatedAt: now,
-      syncStatus: 'pending',
-      serverVersion: null,
-      deletedAt: null
-    };
-
-    await db.transaction('rw', [db.ranches, db.outbox], async () => {
-      await db.ranches.put(localRanch);
-      const op = OutboxRepository.createOperationRecord({
-        entidad: 'ranches',
-        idEntidad: idRancho,
-        tipoOperacion: 'CREATE',
-        versionBase: null,
+    const localRanch = await RanchRepository.create(
+      {
+        id: idRancho,
+        ranchId: idRancho,
+        nombre,
+        ubicacionGeneral,
+        estado
+      },
+      {
         idRancho,
-        payload: {
-          idRancho,
-          nombre,
-          ubicacionGeneral,
-          estado
-        }
-      });
-      await db.outbox.put(op);
-    });
+        nombre,
+        ubicacionGeneral,
+        estado
+      }
+    );
 
     return {
       ranch: localRanch,
@@ -208,7 +189,7 @@ export const RanchService = {
       throw new Error(validationErr);
     }
 
-    const existing = await db.ranches.get(idRancho);
+    const existing = await RanchRepository.getById(idRancho);
     if (!existing) {
       throw new Error('El rancho seleccionado no existe en el dispositivo.');
     }
@@ -240,7 +221,7 @@ export const RanchService = {
               ? existing.serverVersion + 1
               : (existing.serverVersion ?? 1)
         };
-        await db.ranches.put(updated);
+        await RanchRepository.upsertFromServer([updated]);
         AuthService.appendRanchToSession({
           idRancho,
           nombre,
@@ -259,31 +240,20 @@ export const RanchService = {
       }
     }
 
-    const updatedLocal: LocalRanch = {
-      ...existing,
-      nombre,
-      ubicacionGeneral,
-      estado,
-      updatedAt: now,
-      syncStatus: 'pending'
-    };
-
-    await db.transaction('rw', [db.ranches, db.outbox], async () => {
-      await db.ranches.put(updatedLocal);
-      const op = OutboxRepository.createOperationRecord({
-        entidad: 'ranches',
-        idEntidad: idRancho,
-        tipoOperacion: 'UPDATE',
-        versionBase: existing.serverVersion ?? 1,
-        idRancho,
-        payload: {
-          nombre,
-          ubicacionGeneral,
-          estado
-        }
-      });
-      await db.outbox.put(op);
-    });
+    const updatedLocal = await RanchRepository.update(
+      idRancho,
+      {
+        ranchId: idRancho,
+        nombre,
+        ubicacionGeneral,
+        estado
+      },
+      {
+        nombre,
+        ubicacionGeneral,
+        estado
+      }
+    );
 
     return {
       ranch: updatedLocal,

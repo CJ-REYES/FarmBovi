@@ -1,5 +1,6 @@
 import { generateUuid } from '../../uuid';
 import { db } from '../db';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
 import { PHOTO_CAPTURE_LIMITS } from '../../../types/media';
 import type {
@@ -73,6 +74,9 @@ export const MediaRepository = {
 
     const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType || 'image/jpeg';
     const checksumSha256 = await computeBlobSha256(options.fileOrBlob);
+    const preparedMediaId = generateUuid();
+    const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
+    const preparedJobId = options.crearTrabajoPesaje ? generateUuid() : null;
 
     try {
       return await db.transaction(
@@ -116,9 +120,7 @@ export const MediaRepository = {
             }
           }
 
-          const mediaId = generateUuid();
-          const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
-          const preparedJobId = options.crearTrabajoPesaje && cattleUuid ? generateUuid() : null;
+          const mediaId = preparedMediaId;
           let uploadOperationId: string | null = null;
           if (!options.crearTrabajoPesaje) {
             const uploadOperation = OutboxRepository.createOperationRecord({
@@ -143,7 +145,7 @@ export const MediaRepository = {
                 fechaCaptura: now
               }
             });
-            await db.outbox.put(uploadOperation);
+            await db.outbox.add(uploadOperation);
             uploadOperationId = uploadOperation.idOperacion;
           }
 
@@ -217,6 +219,12 @@ export const MediaRepository = {
         }
       );
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: 'media'
+        });
+      }
       console.error('Error al persistir evidencia en IndexedDB:', err);
       throw new Error(
         err instanceof Error ? err.message : 'No se pudo guardar la evidencia localmente.',

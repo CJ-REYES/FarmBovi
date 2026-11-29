@@ -66,35 +66,11 @@ class AlertTransactionalRepository extends BaseTransactionalRepository<LocalAler
 
   /**
    * Hidrata o actualiza recordatorios desde la respuesta real del Backend
-   * sin sobrescribir cambios locales pendientes o en conflicto.
+   * delegando a las reglas centrales de `BaseTransactionalRepository.upsertFromServer`.
    */
   async upsertManyFromServer(items: LocalAlert[]): Promise<void> {
     if (items.length === 0) return;
-
-    await db.transaction('rw', [db.alerts], async () => {
-      for (const incoming of items) {
-        const existing =
-          (await db.alerts.get(incoming.id)) ??
-          (incoming.remoteId !== undefined
-            ? await db.alerts.where('remoteId').equals(incoming.remoteId).first()
-            : undefined);
-
-        if (existing && (existing.syncStatus === 'pending' || existing.syncStatus === 'conflict')) {
-          continue;
-        }
-
-        if (existing) {
-          await db.alerts.put({
-            ...existing,
-            ...incoming,
-            id: existing.id,
-            localNumericId: existing.localNumericId
-          });
-        } else {
-          await db.alerts.put(incoming);
-        }
-      }
-    });
+    await this.upsertFromServer(items.map((item) => ({ ...item, syncStatus: 'synced' })));
   }
 }
 

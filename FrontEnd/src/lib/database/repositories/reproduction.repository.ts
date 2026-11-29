@@ -1,5 +1,7 @@
+import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import { OutboxRepository } from './outbox.repository';
 import type { LocalOutboxQueue, LocalReproductionRecord } from '../schema';
@@ -138,52 +140,78 @@ class ReproductionTransactionalRepository extends BaseTransactionalRepository<Lo
       return await this.update(existing.id, changes, payload);
     }
 
-    return await db.transaction(
-      'rw',
-      [db.reproductionRecords, db.outbox, db.syncConflicts],
-      async () => {
-        const fresh = await db.reproductionRecords.get(existing.id);
-        if (!fresh || fresh.deletedAt) {
-          throw new Error('El evento reproductivo ya no está activo para edición.');
+    const preparedOpId = generateUuid();
+
+    try {
+      return await db.transaction(
+        'rw',
+        [db.reproductionRecords, db.outbox, db.syncConflicts],
+        async () => {
+          const fresh = await db.reproductionRecords.get(existing.id);
+          if (!fresh || fresh.deletedAt) {
+            throw new Error('El evento reproductivo ya no está activo para edición.');
+          }
+
+          // Releer operaciones dentro de la transacción para evitar condiciones de carrera
+          const freshEntityOps = await db.outbox
+            .where('[entidad+idEntidad]')
+            .equals(['reproductionRecords', fresh.id])
+            .filter((op) => op.estado !== 'confirmed')
+            .toArray();
+
+          const now = await this.resolveNextEntityTimestamp(fresh.id);
+          const hasConfirmedServerSync =
+            Boolean(fresh.remoteId) ||
+            (fresh.serverVersion !== null && fresh.serverVersion !== undefined) ||
+            freshEntityOps.some(
+              (op) => op.estado === 'unknown_result' || op.estado === 'processing'
+            );
+
+          const updatedEntity: LocalReproductionRecord = {
+            ...fresh,
+            ...changes,
+            id: fresh.id,
+            localNumericId: fresh.localNumericId ?? computeStableNegativeId(fresh.id),
+            updatedAt: now,
+            syncStatus: 'pending'
+          };
+
+          await db.reproductionRecords.put(updatedEntity);
+
+          // Solo reemplazar operaciones `failed` o `retryable` que NO están en vuelo ni en `unknown_result`
+          const replaceableIds = freshEntityOps
+            .filter((op) => op.estado === 'failed' || op.estado === 'retryable')
+            .map((op) => op.idOperacion);
+          if (replaceableIds.length > 0) {
+            await db.outbox.bulkDelete(replaceableIds);
+          }
+
+          const nextOp: LocalOutboxQueue = {
+            ...OutboxRepository.createOperationRecord({
+              idOperacion: preparedOpId,
+              entidad: 'reproductionRecords',
+              idEntidad: fresh.id,
+              tipoOperacion: hasConfirmedServerSync ? 'UPDATE' : 'CREATE',
+              versionBase: hasConfirmedServerSync ? (fresh.serverVersion ?? null) : null,
+              payload,
+              idRancho: (changes.ranchId ?? fresh.ranchId) ?? null
+            }),
+            fechaCreacion: now
+          };
+
+          await db.outbox.add(nextOp);
+          return updatedEntity;
         }
-
-        const now = new Date().toISOString();
-        const hasConfirmedServerSync =
-          Boolean(fresh.remoteId) ||
-          (fresh.serverVersion !== null && fresh.serverVersion !== undefined);
-
-        const updatedEntity: LocalReproductionRecord = {
-          ...fresh,
-          ...changes,
-          id: fresh.id,
-          localNumericId: fresh.localNumericId ?? computeStableNegativeId(fresh.id),
-          updatedAt: now,
-          syncStatus: 'pending'
-        };
-
-        await db.reproductionRecords.put(updatedEntity);
-
-        const unconfirmedIds = entityOps.map((op) => op.idOperacion);
-        if (unconfirmedIds.length > 0) {
-          await db.outbox.bulkDelete(unconfirmedIds);
-        }
-
-        const nextOp: LocalOutboxQueue = {
-          ...OutboxRepository.createOperationRecord({
-            entidad: 'reproductionRecords',
-            idEntidad: fresh.id,
-            tipoOperacion: hasConfirmedServerSync ? 'UPDATE' : 'CREATE',
-            versionBase: hasConfirmedServerSync ? (fresh.serverVersion ?? null) : null,
-            payload,
-            idRancho: (changes.ranchId ?? fresh.ranchId) ?? null
-          }),
-          fechaCreacion: now
-        };
-
-        await db.outbox.put(nextOp);
-        return updatedEntity;
+      );
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: 'reproductionRecords'
+        });
       }
-    );
+      throw err;
+    }
   }
 
   /**

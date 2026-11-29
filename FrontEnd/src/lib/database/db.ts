@@ -21,7 +21,7 @@ import type {
 import { configureMigrations } from './migrations';
 
 export const DEFAULT_LOCAL_DB_NAME = 'FarmBoviLocalDB';
-export const CURRENT_LOCAL_SCHEMA_VERSION = 6;
+export const CURRENT_LOCAL_SCHEMA_VERSION = 8;
 
 export class LocalDatabaseLockedError extends Error {
   constructor(message = 'La base de datos local está bloqueada. Desbloquea o inicia sesión para continuar.') {

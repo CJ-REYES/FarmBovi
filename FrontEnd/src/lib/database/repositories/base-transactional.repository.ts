@@ -1,7 +1,8 @@
 import type { Table, UpdateSpec } from 'dexie';
-import { generateUuid } from '../../uuid';
+import { generateUuid, isValidUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
 import type {
   BaseLocalEntity,
@@ -9,6 +10,18 @@ import type {
   OutboxOperationType,
   SyncEntityName
 } from '../schema';
+
+export class DuplicateEntityUuidError extends Error {
+  readonly entityName: SyncEntityName;
+  readonly entityId: string;
+
+  constructor(entityName: SyncEntityName, entityId: string) {
+    super(`Ya existe un registro activo con el UUID ${entityId} en ${entityName}.`);
+    this.name = 'DuplicateEntityUuidError';
+    this.entityName = entityName;
+    this.entityId = entityId;
+  }
+}
 
 const inFlightOperationKeys = new Set<string>();
 
@@ -106,8 +119,8 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
         const recordId = preparedRecordId;
 
         if (operation === 'CREATE') {
-          if (!recordId) {
-            throw new Error(`Identificador local requerido para CREATE en ${this.entityName}.`);
+          if (!recordId || !isValidUuid(recordId)) {
+            throw new Error(`Identificador UUID válido requerido para CREATE en ${this.entityName}.`);
           }
           const now = await this.resolveNextEntityTimestamp(recordId);
           const effectivePayload = payload ?? data;
@@ -122,6 +135,8 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             if (isDup) {
               return existingRecord;
             }
+            // Proteger estabilidad de UUID: impedir sobrescribir un registro activo distinto con el mismo UUID
+            throw new DuplicateEntityUuidError(this.entityName, recordId);
           }
 
           const newRecord = {
@@ -150,6 +165,12 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             fechaCreacion: now
           };
 
+          const existingOpCollision = await db.outbox.get(outboxEntry.idOperacion);
+          if (existingOpCollision) {
+            throw new Error(
+              `Colisión de idOperacion ${outboxEntry.idOperacion} al encolar CREATE en ${this.entityName}.`
+            );
+          }
           await db.outbox.put(outboxEntry);
           const persisted = await this.table.get(recordId);
           if (!persisted) {
@@ -262,6 +283,12 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           fechaCreacion: now
         };
 
+        const existingOpCollision = await db.outbox.get(outboxEntry.idOperacion);
+        if (existingOpCollision) {
+          throw new Error(
+            `Colisión de idOperacion ${outboxEntry.idOperacion} al encolar ${operation} en ${this.entityName}.`
+          );
+        }
         await db.outbox.put(outboxEntry);
 
         const updatedRecord = await this.table.get(recordId);
@@ -270,6 +297,14 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
         }
         return updatedRecord;
       });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: this.entityName
+        });
+      }
+      throw err;
     } finally {
       inFlightOperationKeys.delete(lockKey);
     }
@@ -345,12 +380,19 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
 
   /**
    * Hidrata únicamente registros confirmados por el servidor central sin pisar
-   * mutaciones locales pendientes o en conflicto.
+   * mutaciones locales pendientes, en error, en conflicto ni operaciones no confirmadas en Outbox.
    */
   async upsertFromServer(serverItems: T[]): Promise<void> {
     if (serverItems.length === 0) return;
 
-    await db.transaction('rw', [this.table], async () => {
+    await db.transaction('rw', [this.table, db.outbox], async () => {
+      const unconfirmedOps = await db.outbox
+        .where('entidad')
+        .equals(this.entityName)
+        .filter((op) => op.estado !== 'confirmed')
+        .toArray();
+      const protectedEntityIds = new Set(unconfirmedOps.map((op) => op.idEntidad));
+
       for (const item of serverItems) {
         if (item.syncStatus !== 'synced') {
           throw new Error(
@@ -363,7 +405,13 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             ? await this.table.where('remoteId').equals(item.remoteId).first()
             : undefined) ?? (await this.table.get(item.id));
 
-        if (existing && (existing.syncStatus === 'pending' || existing.syncStatus === 'conflict')) {
+        if (
+          existing &&
+          (existing.syncStatus === 'pending' ||
+            existing.syncStatus === 'conflict' ||
+            existing.syncStatus === 'error' ||
+            protectedEntityIds.has(existing.id))
+        ) {
           continue;
         }
 

@@ -1,0 +1,536 @@
+import Dexie from 'dexie';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateUuid } from '../uuid';
+import { CURRENT_LOCAL_SCHEMA_VERSION, FarmBoviLocalDB, db } from './db';
+import { DuplicateEntityUuidError } from './repositories/base-transactional.repository';
+import { CattleRepository } from './repositories/cattle.repository';
+import { LotRepository } from './repositories/lot.repository';
+import { MediaRepository } from './repositories/media.repository';
+import { MovementRepository } from './repositories/movement.repository';
+import { OutboxRepository } from './repositories/outbox.repository';
+import { RanchRepository } from './repositories/ranch.repository';
+import { StorageMonitor, StorageQuotaExceededError } from './storage-monitor';
+import { RanchService } from '../../services/ranch.service';
+
+const RANCH_ID = '11111111-1111-4111-8111-111111111111';
+
+function setOnline(online: boolean): void {
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    value: online
+  });
+}
+
+describe('Integridad de almacenamiento offline (Dexie v8, atomicidad, migraciones, UUID, cuota y limpieza segura)', () => {
+  beforeEach(async () => {
+    vi.restoreAllMocks();
+    setOnline(false);
+    await Promise.all([
+      db.ranches.clear(),
+      db.lots.clear(),
+      db.cattle.clear(),
+      db.movements.clear(),
+      db.weighings.clear(),
+      db.healthRecords.clear(),
+      db.treatments.clear(),
+      db.feedingRecords.clear(),
+      db.reproductionRecords.clear(),
+      db.genealogy.clear(),
+      db.alerts.clear(),
+      db.media.clear(),
+      db.weighingAnalysisJobs.clear(),
+      db.outbox.clear(),
+      db.syncConflicts.clear(),
+      db.syncCheckpoints.clear(),
+      db.syncMetadata.clear()
+    ]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setOnline(true);
+  });
+
+  it('1. Cierre/fallo inesperado durante una transacción: rollback atómico total sin registros ni operaciones Outbox huérfanas', async () => {
+    const lotId = generateUuid();
+    const outboxPutSpy = vi.spyOn(db.outbox, 'put').mockImplementationOnce(() => {
+      throw new Error('AbortError: cierre inesperado al escribir Outbox');
+    });
+
+    await expect(
+      LotRepository.create(
+        {
+          id: lotId,
+          ranchId: RANCH_ID,
+          nombre: 'Potrero Rollback',
+          ubicacion: 'Norte',
+          estado: 'Activo',
+          capacidad: 50
+        },
+        { idLote: lotId, idRancho: RANCH_ID, nombre: 'Potrero Rollback' }
+      )
+    ).rejects.toThrow(/cierre inesperado/i);
+
+    expect(outboxPutSpy).toHaveBeenCalledTimes(1);
+    // Rollback atómico: ni el lote ni ninguna operación Outbox quedaron persistidos
+    expect(await db.lots.get(lotId)).toBeUndefined();
+    expect(await db.outbox.count()).toBe(0);
+  });
+
+  it('2. Duplicación de UUID: impide sobrescribir registros activos distintos, evita Outbox duplicado y exige &idOperacion único', async () => {
+    const fixedId = generateUuid();
+    const payloadA = { idLote: fixedId, idRancho: RANCH_ID, nombre: 'Potrero Original' };
+
+    const created = await LotRepository.create(
+      {
+        id: fixedId,
+        ranchId: RANCH_ID,
+        nombre: 'Potrero Original',
+        estado: 'Activo',
+        capacidad: 50
+      },
+      payloadA
+    );
+    expect(created.id).toBe(fixedId);
+    expect(await db.outbox.count()).toBe(1);
+
+    // Reintento idéntico del mismo CREATE -> idempotente, NO duplica Outbox
+    const idempotent = await LotRepository.create(
+      {
+        id: fixedId,
+        ranchId: RANCH_ID,
+        nombre: 'Potrero Original',
+        estado: 'Activo',
+        capacidad: 50
+      },
+      payloadA
+    );
+    expect(idempotent.id).toBe(fixedId);
+    expect(await db.outbox.count()).toBe(1);
+
+    // Intento de crear un registro DISTINTO reutilizando el mismo UUID activo -> rechazado explícitamente
+    await expect(
+      LotRepository.create(
+        {
+          id: fixedId,
+          ranchId: RANCH_ID,
+          nombre: 'Potrero Colisión UUID',
+          estado: 'Activo',
+          capacidad: 50
+        },
+        { idLote: fixedId, idRancho: RANCH_ID, nombre: 'Potrero Colisión UUID' }
+      )
+    ).rejects.toBeInstanceOf(DuplicateEntityUuidError);
+
+    // El registro original y su única operación Outbox permanecen intactos
+    expect((await db.lots.get(fixedId))?.nombre).toBe('Potrero Original');
+    expect(await db.outbox.count()).toBe(1);
+  });
+
+  it('3. Actualización y eliminación offline: atómicas con Outbox, sin persistencia alternativa en RanchService y protegidas frente a upsertFromServer', async () => {
+    // 3a. RanchService offline usa RanchRepository (sin bypass)
+    const createdRanch = await RanchService.create({
+      nombre: 'Rancho Offline Integrado',
+      ubicacionGeneral: 'Tabasco',
+      estado: 'Activo'
+    });
+    expect(createdRanch.synced).toBe(false);
+    expect(createdRanch.ranch.localNumericId).toBeLessThan(0);
+
+    const updatedRanch = await RanchService.update(createdRanch.ranch.id, {
+      nombre: 'Rancho Offline Actualizado',
+      ubicacionGeneral: 'Tabasco Sur',
+      estado: 'Activo'
+    });
+    expect(updatedRanch.ranch.nombre).toBe('Rancho Offline Actualizado');
+
+    const ranchOps = await OutboxRepository.getByEntity('ranches', createdRanch.ranch.id);
+    expect(ranchOps).toHaveLength(2);
+    expect(ranchOps.map((o) => o.tipoOperacion)).toEqual(['CREATE', 'UPDATE']);
+    expect(ranchOps[1].versionBase).toBeNull(); // Nunca inventa versionBase=1 sobre rancho creado offline
+
+    // upsertFromServer NO sobrescribe cambios locales pendientes ni con operaciones en Outbox
+    await RanchRepository.upsertFromServer([
+      {
+        ...updatedRanch.ranch,
+        nombre: 'Nombre Viejo Servidor',
+        syncStatus: 'synced',
+        serverVersion: 1
+      }
+    ]);
+    expect((await db.ranches.get(createdRanch.ranch.id))?.nombre).toBe('Rancho Offline Actualizado');
+
+    // 3b. Eliminación offline de registro ya sincronizado: tombstone + DELETE en Outbox
+    const syncedLotId = generateUuid();
+    await db.lots.put({
+      id: syncedLotId,
+      remoteId: syncedLotId,
+      ranchId: createdRanch.ranch.id,
+      nombre: 'Potrero Sincronizado',
+      capacidad: 50,
+      estado: 'Activo',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+      serverVersion: 2,
+      deletedAt: null
+    });
+    await LotRepository.softDelete(syncedLotId);
+    const deletedLot = await db.lots.get(syncedLotId);
+    expect(deletedLot?.deletedAt).toBeTruthy();
+    expect(deletedLot?.syncStatus).toBe('pending');
+    const delOps = await OutboxRepository.getByEntity('lots', syncedLotId);
+    expect(delOps).toHaveLength(1);
+    expect(delOps[0].tipoOperacion).toBe('DELETE');
+    expect(delOps[0].versionBase).toBe(2);
+
+    // 3c. Movimiento con efectos secundarios sobre bovino: atómico y con idRancho en ambas ops
+    const animalId = generateUuid();
+    await CattleRepository.create(
+      {
+        id: animalId,
+        ranchId: createdRanch.ranch.id,
+        arete: 'MX-INT-01',
+        areteSiniiga: 'MX-INT-01',
+        raza: 'Brahman',
+        sexo: 'Macho',
+        gender: 'Macho',
+        fechaIngreso: '2026-11-28',
+        procedencia: 'Propio',
+        estado: 'Activo'
+      },
+      { idAnimal: animalId, idRancho: createdRanch.ranch.id, arete: 'MX-INT-01' }
+    );
+    const movId = generateUuid();
+    await MovementRepository.createMovementWithSideEffects({
+      idMovimiento: movId,
+      cattleId: animalId,
+      ranchId: createdRanch.ranch.id,
+      tipo: 'Venta',
+      fecha: '2026-11-28T10:00:00',
+      motivo: 'Venta directa',
+      backendPayload: {
+        idMovimiento: movId,
+        idAnimal: animalId,
+        tipo: 'Venta',
+        fecha: '2026-11-28T10:00:00',
+        motivo: 'Venta directa',
+        idLoteOrigen: null,
+        idLoteDestino: null,
+        origenExterno: null,
+        destinoExterno: null
+      }
+    });
+    const movOps = await OutboxRepository.getByEntity('movements', movId);
+    const cattleOps = await OutboxRepository.getByEntity('cattle', animalId);
+    expect(movOps[0].idRancho).toBe(createdRanch.ranch.id);
+    expect(cattleOps).toHaveLength(2);
+    expect(cattleOps[1].idRancho).toBe(createdRanch.ranch.id);
+    expect(cattleOps[1].fechaCreacion > cattleOps[0].fechaCreacion).toBe(true);
+  });
+
+  it('4. Fallos de cuota (QuotaExceededError) y política de limpieza segura: revierte atómicamente y limpia SOLO datos confirmados/prescindibles', async () => {
+    const lotId = generateUuid();
+    const quotaErr = new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    vi.spyOn(db.outbox, 'put').mockImplementationOnce(() => {
+      throw quotaErr;
+    });
+
+    await expect(
+      LotRepository.create(
+        {
+          id: lotId,
+          ranchId: RANCH_ID,
+          nombre: 'Potrero Sin Espacio',
+          estado: 'Activo',
+          capacidad: 50
+        },
+        { idLote: lotId, idRancho: RANCH_ID, nombre: 'Potrero Sin Espacio' }
+      )
+    ).rejects.toBeInstanceOf(StorageQuotaExceededError);
+
+    expect(await db.lots.get(lotId)).toBeUndefined();
+    expect(await db.outbox.count()).toBe(0);
+
+    // Sembrar mezcla de datos confirmados antiguos vs pendientes/no confirmados
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const pendingLot = await LotRepository.create(
+      {
+        ranchId: RANCH_ID,
+        nombre: 'Potrero Pendiente Protegido',
+        estado: 'Activo',
+        capacidad: 50
+      },
+      { idRancho: RANCH_ID, nombre: 'Potrero Pendiente Protegido' }
+    );
+    const pendingOp = (await OutboxRepository.getByEntity('lots', pendingLot.id))[0];
+
+    const oldConfirmedOpId = generateUuid();
+    await db.outbox.put({
+      ...OutboxRepository.createOperationRecord({
+        idOperacion: oldConfirmedOpId,
+        entidad: 'lots',
+        idEntidad: generateUuid(),
+        tipoOperacion: 'CREATE',
+        payload: { nombre: 'Histórico Confirmado' }
+      }),
+      estado: 'confirmed',
+      fechaCreacion: thirtyDaysAgo,
+      ultimaReconciliacionEn: thirtyDaysAgo
+    });
+
+    // Foto subida y confirmada hace 30 días (blob evictable, metadatos preservados)
+    const syncedMediaId = generateUuid();
+    await db.media.put({
+      id: syncedMediaId,
+      remoteId: syncedMediaId,
+      ranchId: RANCH_ID,
+      entidadRelacionada: 'cattle',
+      tipo: 'FotoPerfil',
+      nombreArchivo: 'subida.jpg',
+      mimeType: 'image/jpeg',
+      tamanoBytes: 2048,
+      blobData: new Blob([new Uint8Array(2048)], { type: 'image/jpeg' }),
+      urlRemota: `/api/media/archivos/${syncedMediaId}/contenido`,
+      estadoArchivo: 'subido',
+      intentosSubida: 0,
+      fechaCarga: thirtyDaysAgo,
+      fechaCaptura: thirtyDaysAgo,
+      createdAt: thirtyDaysAgo,
+      updatedAt: thirtyDaysAgo,
+      syncStatus: 'synced',
+      deletedAt: null
+    });
+
+    // Foto pendiente de subida (blob NUNCA debe eliminarse)
+    const pendingPhoto = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' }),
+      tipo: 'FotoPerfil',
+      ranchId: RANCH_ID,
+      cattleId: generateUuid()
+    });
+
+    // Conflicto resuelto antiguo vs conflicto pendiente
+    const resolvedConflictId = generateUuid();
+    const pendingConflictId = generateUuid();
+    await db.syncConflicts.bulkPut([
+      {
+        idConflicto: resolvedConflictId,
+        idOperacion: oldConfirmedOpId,
+        entidad: 'lots',
+        idEntidad: generateUuid(),
+        operacionLocal: pendingOp,
+        datosLocales: {},
+        versionBase: 1,
+        estadoServidor: {},
+        tipoConflicto: 'VERSION_MISMATCH',
+        estadoResolucion: 'resuelto_servidor',
+        fechaDeteccion: thirtyDaysAgo,
+        fechaResolucion: thirtyDaysAgo
+      },
+      {
+        idConflicto: pendingConflictId,
+        idOperacion: generateUuid(),
+        entidad: 'lots',
+        idEntidad: generateUuid(),
+        operacionLocal: pendingOp,
+        datosLocales: {},
+        versionBase: 1,
+        estadoServidor: {},
+        tipoConflicto: 'VERSION_MISMATCH',
+        estadoResolucion: 'pendiente',
+        fechaDeteccion: thirtyDaysAgo
+      }
+    ]);
+
+    const cleanup = await StorageMonitor.runSafeCleanup();
+    expect(cleanup.purgedConfirmedOutboxCount).toBe(1);
+    expect(cleanup.purgedResolvedConflictsCount).toBe(1);
+    expect(cleanup.evictedSyncedMediaBlobsCount).toBe(1);
+    expect(cleanup.freedEstimatedBytes).toBe(2048);
+    expect(cleanup.preservedUnconfirmedOutboxCount).toBe(2); // pendingLot + pendingPhoto
+
+    // Verificar preservación absoluta de datos no confirmados
+    expect(await db.outbox.get(pendingOp.idOperacion)).toBeDefined();
+    expect(await db.outbox.get(oldConfirmedOpId)).toBeUndefined();
+    expect(await db.syncConflicts.get(pendingConflictId)).toBeDefined();
+    expect(await db.syncConflicts.get(resolvedConflictId)).toBeUndefined();
+
+    const syncedMediaAfter = await db.media.get(syncedMediaId);
+    expect(syncedMediaAfter?.blobData).toBeUndefined();
+    expect(syncedMediaAfter?.urlRemota).toContain(syncedMediaId);
+
+    const pendingMediaAfter = await db.media.get(pendingPhoto.media.id);
+    expect(pendingMediaAfter?.blobData).toBeDefined();
+  });
+
+  it('5. Reinicio de aplicación y recuperación de integridad: recupera operaciones interrumpidas y repara inconsistencia entidad <-> Outbox', async () => {
+    const lot = await LotRepository.create(
+      {
+        ranchId: RANCH_ID,
+        nombre: 'Potrero Recuperación',
+        estado: 'Activo',
+        capacidad: 50
+      },
+      { idRancho: RANCH_ID, nombre: 'Potrero Recuperación' }
+    );
+    const op = (await OutboxRepository.getByEntity('lots', lot.id))[0];
+
+    // Simular cierre abrupto: op atascada en 'processing' tras envío + entidad con syncStatus desfasado
+    await db.outbox.update(op.idOperacion, {
+      estado: 'processing',
+      ultimoEnvioEn: new Date().toISOString()
+    });
+    await db.lots.update(lot.id, { syncStatus: 'synced' });
+
+    // Reinicio completo de IndexedDB
+    db.close();
+    await db.open();
+
+    const report = await StorageMonitor.verifyAndRecoverIntegrity();
+    expect(report.recoveredInterruptedOps).toBe(1);
+    expect(report.repairedEntityStatuses).toBe(1);
+    expect(report.unconfirmedOutboxCount).toBe(1);
+
+    const recoveredOp = await db.outbox.get(op.idOperacion);
+    expect(recoveredOp?.estado).toBe('unknown_result');
+    const repairedLot = await db.lots.get(lot.id);
+    expect(repairedLot?.syncStatus).toBe('pending');
+  });
+
+  it('6. Migración no destructiva desde versión anterior (v6 -> v7 -> v8): conserva todos los datos, normaliza estados, deduplica conflictos y aplica índices nuevos', async () => {
+    const testDbName = `FarmBoviUpgradeTest_${generateUuid()}`;
+    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(8);
+
+    const lotId = generateUuid();
+    const pendingOpId = generateUuid();
+    const inProgressOpId = generateUuid();
+    const sharedConflictOpId = generateUuid();
+
+    // 1. Crear BD real en v6 con datos legados en español y conflictos duplicados por idOperacion
+    const legacyDb = new Dexie(testDbName);
+    legacyDb.version(6).stores({
+      ranches: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      cattle:
+        'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, estado, syncStatus, updatedAt, createdAt',
+      weighings:
+        'id, localNumericId, remoteId, ranchId, cattleId, sourceAnalysisJobId, fecha, syncStatus, updatedAt',
+      healthRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, tipo, fecha, syncStatus, updatedAt',
+      treatments:
+        'id, localNumericId, remoteId, ranchId, eventoSanitarioId, cattleId, estado, fechaInicio, syncStatus, updatedAt',
+      feedingRecords:
+        'id, localNumericId, remoteId, ranchId, lotId, cattleId, fecha, syncStatus, updatedAt',
+      reproductionRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, evento, fecha, syncStatus, updatedAt',
+      lots: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      movements: 'id, localNumericId, remoteId, ranchId, cattleId, fecha, syncStatus, updatedAt',
+      genealogy:
+        'id, localNumericId, remoteId, ranchId, cattleId, padreId, madreId, syncStatus, updatedAt',
+      alerts:
+        'id, localNumericId, remoteId, ranchId, cattleId, lotId, treatmentId, tipo, prioridad, estado, leida, fecha, syncStatus, updatedAt',
+      media:
+        'id, remoteId, ranchId, cattleId, idEntidadRelacionada, tipo, estadoArchivo, idOperacionSubida, fechaCaptura, syncStatus, updatedAt',
+      weighingAnalysisJobs:
+        'idTrabajo, idMedia, idBovino, ranchId, idPesajeConfirmado, estado, proximoIntento, fechaCreacion, actualizadoEn',
+      outbox:
+        'id, &idOperacion, entidad, idEntidad, [entidad+idEntidad], tipoOperacion, estado, fechaCreacion, proximoIntento',
+      syncConflicts:
+        'idConflicto, idOperacion, entidad, idEntidad, tipoConflicto, estadoResolucion, fechaDeteccion',
+      syncCheckpoints: 'entidad, cursorOpaco, actualizadoEn',
+      syncMetadata: 'entityName'
+    });
+
+    await legacyDb.open();
+    const now = new Date().toISOString();
+    await legacyDb.table('lots').put({
+      id: lotId,
+      ranchId: RANCH_ID,
+      nombre: 'Potrero Migrado v6',
+      estado: 'Activo',
+      createdAt: now,
+      updatedAt: now,
+      syncStatus: 'pending',
+      deletedAt: null
+      // localNumericId intencionalmente ausente para validar backfill v8
+    });
+    await legacyDb.table('outbox').bulkPut([
+      {
+        id: pendingOpId,
+        idOperacion: pendingOpId,
+        entidad: 'lots',
+        idEntidad: lotId,
+        tipoOperacion: 'CREATE',
+        versionBase: null,
+        payload: { idRancho: RANCH_ID, nombre: 'Potrero Migrado v6' },
+        estado: 'pendiente',
+        fechaCreacion: now,
+        intentos: 0,
+        ultimoError: null,
+        proximoIntento: null
+      },
+      {
+        id: inProgressOpId,
+        idOperacion: inProgressOpId,
+        entidad: 'lots',
+        idEntidad: lotId,
+        tipoOperacion: 'UPDATE',
+        versionBase: 1,
+        payload: { idRancho: RANCH_ID, nombre: 'Potrero Migrado v6 Edit' },
+        estado: 'en_proceso',
+        fechaCreacion: now,
+        intentos: 1,
+        ultimoError: null,
+        proximoIntento: null
+      }
+    ]);
+    await legacyDb.table('syncConflicts').bulkPut([
+      {
+        idConflicto: generateUuid(),
+        idOperacion: sharedConflictOpId,
+        entidad: 'lots',
+        idEntidad: lotId,
+        tipoConflicto: 'VERSION_MISMATCH',
+        estadoResolucion: 'resuelto_servidor',
+        fechaDeteccion: '2026-11-01T00:00:00.000Z'
+      },
+      {
+        idConflicto: generateUuid(),
+        idOperacion: sharedConflictOpId,
+        entidad: 'lots',
+        idEntidad: lotId,
+        tipoConflicto: 'VERSION_MISMATCH',
+        estadoResolucion: 'pendiente',
+        fechaDeteccion: '2026-11-02T00:00:00.000Z'
+      }
+    ]);
+    legacyDb.close();
+
+    // 2. Abrir con FarmBoviLocalDB (ejecuta v7 y v8 sin pérdida de datos)
+    const upgradedDb = new FarmBoviLocalDB(testDbName);
+    try {
+      await upgradedDb.open();
+      expect(upgradedDb.verno).toBe(8);
+
+      const migratedLot = await upgradedDb.lots.get(lotId);
+      expect(migratedLot?.nombre).toBe('Potrero Migrado v6');
+      expect(typeof migratedLot?.localNumericId).toBe('number');
+      expect(migratedLot!.localNumericId!).toBeLessThan(0);
+
+      const op1 = await upgradedDb.outbox.get(pendingOpId);
+      const op2 = await upgradedDb.outbox.get(inProgressOpId);
+      expect(op1?.estado).toBe('pending');
+      expect(op1?.idRancho).toBe(RANCH_ID);
+      expect(op2?.estado).toBe('unknown_result');
+      expect(op2?.idRancho).toBe(RANCH_ID);
+
+      // Los conflictos duplicados fueron consolidados conservando el conflicto pendiente
+      const remainingConflicts = await upgradedDb.syncConflicts.toArray();
+      expect(remainingConflicts).toHaveLength(1);
+      expect(remainingConflicts[0].estadoResolucion).toBe('pendiente');
+    } finally {
+      upgradedDb.close();
+      await Dexie.delete(testDbName);
+    }
+  });
+});
