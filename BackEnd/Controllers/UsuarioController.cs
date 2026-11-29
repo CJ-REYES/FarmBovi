@@ -353,6 +353,9 @@ public sealed class UsuarioController(
         if (!isSelf && !canManage)
             return this.ForbiddenProblem("No tienes permisos para modificar este usuario.");
 
+        if (isSelf && !IsActiveUser(item))
+            return this.ForbiddenProblem("La cuenta no se encuentra activa.");
+
         if (isSelf && !string.Equals(item.Estado, input.Estado.Trim(), StringComparison.OrdinalIgnoreCase))
             return this.ForbiddenProblem("No puedes cambiar el estado de tu propia cuenta.");
 

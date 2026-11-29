@@ -14,19 +14,72 @@ public sealed class RanchAccessService(FarmDbContext db)
     /// <summary>Roles (comparados en minúsculas) con permisos de administración sobre un rancho.</summary>
     public static readonly string[] AdminRoles = ["admin", "administrador", "propietario"];
 
+    /// <summary>Roles operativos con permisos de lectura y escritura sobre registros del rancho (sin administración).</summary>
+    public static readonly string[] OperationalWriteRoles = ["operador", "veterinario", "vaquero", "encargado"];
+
+    /// <summary>Todos los roles autorizados a ejecutar mutaciones de negocio (administradores + operativos).</summary>
+    public static readonly string[] WriteRoles = [.. AdminRoles, .. OperationalWriteRoles];
+
+    /// <summary>Roles estrictamente de solo lectura: pueden consultar información, pero nunca modificarla.</summary>
+    public static readonly string[] ReadOnlyRoles = ["consulta", "lectura", "visualizador", "auditor"];
+
+    /// <summary>Catálogo completo de roles válidos aceptados en asignaciones UsuarioRancho.</summary>
+    public static readonly string[] AllowedRoles = [.. WriteRoles, .. ReadOnlyRoles];
+
+    private static readonly IReadOnlyDictionary<string, string> CanonicalRoleNames =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["admin"] = "Admin",
+            ["administrador"] = "Administrador",
+            ["propietario"] = "Propietario",
+            ["operador"] = "Operador",
+            ["veterinario"] = "Veterinario",
+            ["vaquero"] = "Vaquero",
+            ["encargado"] = "Encargado",
+            ["consulta"] = "Consulta",
+            ["lectura"] = "Lectura",
+            ["visualizador"] = "Visualizador",
+            ["auditor"] = "Auditor"
+        };
+
+    public static bool IsValidRole(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && CanonicalRoleNames.ContainsKey(role.Trim());
+
+    public static bool IsAdminRole(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && AdminRoles.Contains(role.Trim().ToLowerInvariant());
+
+    public static bool IsWriteRole(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && WriteRoles.Contains(role.Trim().ToLowerInvariant());
+
+    public static bool IsReadOnlyRole(string? role) =>
+        !string.IsNullOrWhiteSpace(role) && ReadOnlyRoles.Contains(role.Trim().ToLowerInvariant());
+
+    public static string NormalizeRole(string role) =>
+        CanonicalRoleNames.TryGetValue(role.Trim(), out var canonical) ? canonical : role.Trim();
+
     public static Guid? GetUserId(ClaimsPrincipal user)
     {
         var text = user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub");
         return Guid.TryParse(text, out var id) && id != Guid.Empty ? id : null;
     }
 
-    /// <summary>Ranchos donde el usuario tiene una membresía activa.</summary>
+    /// <summary>Ranchos donde el usuario tiene una membresía activa (acceso mínimo de lectura).</summary>
     public IQueryable<Guid> ActiveRanchIds(Guid userId) =>
         from ur in db.UsuarioRanchos.AsNoTracking()
         join u in db.Usuarios.AsNoTracking() on ur.IdUsuario equals u.IdUsuario
         join r in db.Ranchos.AsNoTracking() on ur.IdRancho equals r.IdRancho
         where ur.IdUsuario == userId && ur.FechaBaja == null && ur.Estado.ToLower() == "activo" &&
               u.Estado.ToLower() == "activo" && r.EliminadoEn == null
+        select ur.IdRancho;
+
+    /// <summary>Ranchos donde el usuario tiene permisos activos de escritura (deniega Consulta/Lectura y roles desconocidos por defecto).</summary>
+    public IQueryable<Guid> WriteRanchIds(Guid userId) =>
+        from ur in db.UsuarioRanchos.AsNoTracking()
+        join u in db.Usuarios.AsNoTracking() on ur.IdUsuario equals u.IdUsuario
+        join r in db.Ranchos.AsNoTracking() on ur.IdRancho equals r.IdRancho
+        where ur.IdUsuario == userId && ur.FechaBaja == null && ur.Estado.ToLower() == "activo" &&
+              u.Estado.ToLower() == "activo" && r.EliminadoEn == null &&
+              WriteRoles.Contains(ur.Rol.ToLower())
         select ur.IdRancho;
 
     /// <summary>Ranchos donde el usuario es administrador activo.</summary>
@@ -42,11 +95,92 @@ public sealed class RanchAccessService(FarmDbContext db)
     public Task<bool> CanAccessAsync(Guid userId, Guid ranchId, CancellationToken ct) =>
         ActiveRanchIds(userId).AnyAsync(id => id == ranchId, ct);
 
+    public Task<bool> CanWriteAsync(Guid userId, Guid ranchId, CancellationToken ct) =>
+        WriteRanchIds(userId).AnyAsync(id => id == ranchId, ct);
+
     public Task<bool> IsAdminAsync(Guid userId, Guid ranchId, CancellationToken ct) =>
         AdminRanchIds(userId).AnyAsync(id => id == ranchId, ct);
 
     public Task<bool> IsAdminOfAnyAsync(Guid userId, CancellationToken ct) =>
         AdminRanchIds(userId).AnyAsync(ct);
+
+    /// <summary>
+    /// Los traslados de animales o lotes entre ranchos modifican la propiedad multi-tenant del hato,
+    /// por lo que exigen privilegios de administrador activo tanto en el rancho de origen como en el destino.
+    /// </summary>
+    public async Task<bool> CanTransferBetweenRanchesAsync(
+        Guid userId,
+        Guid originRanchId,
+        Guid destinationRanchId,
+        CancellationToken ct)
+    {
+        if (originRanchId == Guid.Empty || destinationRanchId == Guid.Empty || originRanchId == destinationRanchId)
+            return false;
+
+        return await IsAdminAsync(userId, originRanchId, ct) &&
+               await IsAdminAsync(userId, destinationRanchId, ct);
+    }
+
+    /// <summary>
+    /// Verifica si <paramref name="actorId"/> (administrador de <paramref name="targetRanchId"/>) está autorizado
+    /// a vincular a <paramref name="targetUserId"/> en dicho rancho sin existir un flujo formal de invitaciones:
+    /// <list type="bullet">
+    /// <item>Impide vincular unilateralmente usuarios que pertenecen a ranchos ajenos (anti-BOLA cross-tenant).</item>
+    /// <item>Impide apropiarse de cuentas externas sin rancho (anti-enumeración y anti-takeover).</item>
+    /// <item>Permite: (1) auto-referencia del admin, (2) usuarios cuyos ranchos activos pertenecen todos al ámbito
+    /// administrativo del actor, o (3) reactivar una membresía histórica previa en el mismo rancho.</item>
+    /// </list>
+    /// </summary>
+    public async Task<bool> CanAssignUserToRanchAsync(
+        Guid actorId,
+        Guid targetUserId,
+        Guid targetRanchId,
+        CancellationToken ct)
+    {
+        if (actorId == Guid.Empty || targetUserId == Guid.Empty || targetRanchId == Guid.Empty)
+            return false;
+
+        if (!await IsAdminAsync(actorId, targetRanchId, ct))
+            return false;
+
+        if (targetUserId == actorId)
+            return true;
+
+        var targetUserExists = await db.Usuarios.AsNoTracking()
+            .AnyAsync(u => u.IdUsuario == targetUserId, ct);
+        if (!targetUserExists)
+            return false;
+
+        var adminRanchIds = await AdminRanchIds(actorId).Distinct().ToListAsync(ct);
+        var targetActiveRanchIds = await MembershipRanchIds(targetUserId).Distinct().ToListAsync(ct);
+
+        // Si el usuario objetivo tiene membresía activa en cualquier rancho fuera del control del actor -> denegar.
+        if (targetActiveRanchIds.Any(id => !adminRanchIds.Contains(id)))
+            return false;
+
+        // Si ya pertenece al menos a un rancho administrado por el actor -> permitido.
+        if (targetActiveRanchIds.Count > 0)
+            return true;
+
+        // Si no tiene membresías activas en otros ranchos, solo permitir si fue miembro histórico de ESTE mismo rancho.
+        return await db.UsuarioRanchos.AsNoTracking()
+            .AnyAsync(ur => ur.IdUsuario == targetUserId && ur.IdRancho == targetRanchId, ct);
+    }
+
+    /// <summary>Indica si el rancho conserva al menos otro administrador activo distinto de la membresía indicada.</summary>
+    public Task<bool> HasAnotherActiveAdminAsync(
+        Guid ranchId,
+        Guid excludingMembershipId,
+        CancellationToken ct) =>
+        (from ur in db.UsuarioRanchos.AsNoTracking()
+         join u in db.Usuarios.AsNoTracking() on ur.IdUsuario equals u.IdUsuario
+         where ur.IdRancho == ranchId &&
+               ur.IdUsuarioRancho != excludingMembershipId &&
+               ur.FechaBaja == null &&
+               ur.Estado.ToLower() == "activo" &&
+               u.Estado.ToLower() == "activo" &&
+               AdminRoles.Contains(ur.Rol.ToLower())
+         select ur.IdUsuarioRancho).AnyAsync(ct);
 
     /// <summary>Ranchos activos (no dados de baja ni eliminados) a los que pertenece un usuario objetivo.</summary>
     public IQueryable<Guid> MembershipRanchIds(Guid userId) =>

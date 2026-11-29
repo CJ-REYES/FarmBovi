@@ -212,13 +212,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
             if (destino is null)
                 return (null, "El lote de destino especificado no existe o está eliminado.");
 
-            var tipoNorm = movimiento.Tipo.Trim();
-            if ((tipoNorm.Equals("Alta", StringComparison.OrdinalIgnoreCase) ||
-                 tipoNorm.Equals("CambioInterno", StringComparison.OrdinalIgnoreCase) ||
-                 tipoNorm.Equals("Cambio interno", StringComparison.OrdinalIgnoreCase)) &&
-                destino.IdRancho != animal.IdRancho)
+            if (destino.IdRancho != animal.IdRancho)
             {
-                return (null, "En altas o cambios internos, el lote de destino debe pertenecer al mismo rancho del animal.");
+                return (null, "El lote de destino debe pertenecer al mismo rancho del animal. Para trasladar entre ranchos usa el endpoint oficial de traslado administrativo.");
             }
         }
 

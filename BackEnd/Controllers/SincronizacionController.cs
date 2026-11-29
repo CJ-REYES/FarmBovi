@@ -190,13 +190,13 @@ public sealed partial class SincronizacionController(
                 .AnyAsync(r => r.IdRancho == request.IdRancho, ct);
             if (existingRanch)
             {
-                var ranchError = await ValidateRanchMembershipAsync(idUsuarioJwt, request.IdRancho, ct);
+                var ranchError = await ValidateRanchWriteAccessAsync(idUsuarioJwt, request.IdRancho, ct);
                 if (ranchError is not null) return ranchError;
             }
         }
         else
         {
-            var ranchError = await ValidateRanchMembershipAsync(idUsuarioJwt, request.IdRancho, ct);
+            var ranchError = await ValidateRanchWriteAccessAsync(idUsuarioJwt, request.IdRancho, ct);
             if (ranchError is not null) return ranchError;
         }
 
@@ -379,6 +379,13 @@ public sealed partial class SincronizacionController(
 
         var ranchError = await ValidateRanchMembershipAsync(idUsuarioJwt, idRancho, ct);
         if (ranchError is not null) return new ActionResult<AuditoriaSyncResponse>(ranchError);
+
+        var access = new RanchAccessService(db);
+        if (!await access.IsAdminAsync(idUsuarioJwt, idRancho, ct))
+        {
+            return new ActionResult<AuditoriaSyncResponse>(
+                this.ForbiddenProblem("Solo un administrador del rancho puede consultar la bitácora de auditoría."));
+        }
 
         string? entidadNormalizada = null;
         var query = db.CambiosServidor.AsNoTracking()
@@ -605,6 +612,20 @@ public sealed partial class SincronizacionController(
         if (!tieneMembresia)
         {
             return this.ForbiddenProblem("No tienes membresía activa en el rancho solicitado.");
+        }
+
+        return null;
+    }
+
+    private async Task<ActionResult?> ValidateRanchWriteAccessAsync(Guid idUsuario, Guid idRancho, CancellationToken ct)
+    {
+        if (idRancho == Guid.Empty)
+            return this.ValidationError("El identificador del rancho (idRancho) es obligatorio.", nameof(OperacionSyncRequest.IdRancho));
+
+        var access = new RanchAccessService(db);
+        if (!await access.CanWriteAsync(idUsuario, idRancho, ct))
+        {
+            return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos de escritura para sincronizar cambios.");
         }
 
         return null;

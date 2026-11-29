@@ -158,22 +158,22 @@ public sealed class BoviScaleEstimationService(
                 ErrorDetail: "El bovino indicado no existe o está eliminado.");
         }
 
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct))
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status403Forbidden,
                 ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes membresía activa en el rancho al que pertenece este bovino.");
+                ErrorDetail: "Tu rol en el rancho no tiene permisos de escritura para registrar estimaciones de peso.");
         }
 
         if (request.IdRancho.HasValue && request.IdRancho.Value != animal.IdRancho)
         {
-            if (!await access.CanAccessAsync(userId, request.IdRancho.Value, ct))
+            if (!await access.CanWriteAsync(userId, request.IdRancho.Value, ct))
             {
                 return new BoviScaleServiceOutcome(
                     StatusCodes.Status403Forbidden,
                     ErrorTitle: "Acceso denegado.",
-                    ErrorDetail: "No tienes permisos sobre el rancho especificado.");
+                    ErrorDetail: "Tu rol en el rancho especificado no tiene permisos de escritura.");
             }
 
             return ValidationFail(
@@ -192,12 +192,12 @@ public sealed class BoviScaleEstimationService(
                 ErrorDetail: "La fotografía indicada no existe.");
         }
 
-        if (!await access.CanAccessAsync(userId, media.IdRancho, ct))
+        if (!await access.CanWriteAsync(userId, media.IdRancho, ct))
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status403Forbidden,
                 ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho propietario de la fotografía.");
+                ErrorDetail: "Tu rol no tiene permisos de escritura sobre el rancho propietario de la fotografía.");
         }
 
         if (media.EliminadoEn is not null ||

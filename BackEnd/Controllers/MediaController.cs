@@ -217,8 +217,8 @@ public sealed class MediaController(
             .FirstOrDefaultAsync(m => m.IdArchivo == mediaId, ct);
         if (existing is not null)
         {
-            if (!await access.CanAccessAsync(userId.Value, existing.IdRancho, ct))
-                return this.ForbiddenProblem("No tienes permisos sobre el rancho de este archivo.");
+            if (!await access.CanWriteAsync(userId.Value, existing.IdRancho, ct))
+                return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos de escritura sobre archivos.");
 
             if (existing.EliminadoEn is not null ||
                 string.Equals(existing.Estado, EstadosArchivoMultimedia.Eliminado, StringComparison.OrdinalIgnoreCase))
@@ -246,13 +246,13 @@ public sealed class MediaController(
             if (animal is null)
                 return this.ValidationError("El bovino asociado no existe o está eliminado.", nameof(form.IdAnimal));
 
-            if (!await access.CanAccessAsync(userId.Value, animal.IdRancho, ct))
-                return this.ForbiddenProblem("No tienes membresía activa en el rancho del bovino seleccionado.");
+            if (!await access.CanWriteAsync(userId.Value, animal.IdRancho, ct))
+                return this.ForbiddenProblem("Tu rol en el rancho del bovino no tiene permisos para cargar fotografías.");
 
             if (form.IdRancho.HasValue && form.IdRancho.Value != animal.IdRancho)
             {
-                if (!await access.CanAccessAsync(userId.Value, form.IdRancho.Value, ct))
-                    return this.ForbiddenProblem("No tienes membresía activa en el rancho especificado.");
+                if (!await access.CanWriteAsync(userId.Value, form.IdRancho.Value, ct))
+                    return this.ForbiddenProblem("Tu rol en el rancho especificado no tiene permisos de escritura.");
 
                 return this.ValidationError(
                     "El bovino especificado no pertenece al rancho indicado.",
@@ -266,8 +266,8 @@ public sealed class MediaController(
             if (resolvedRanchId == Guid.Empty)
                 return this.ValidationError("Debes indicar el animal o rancho al que pertenece la fotografía.", nameof(form.IdAnimal));
 
-            if (!await access.CanAccessAsync(userId.Value, resolvedRanchId, ct))
-                return this.ForbiddenProblem("No tienes membresía activa en el rancho para subir fotografías.");
+            if (!await access.CanWriteAsync(userId.Value, resolvedRanchId, ct))
+                return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para subir fotografías.");
         }
 
         string tipoNormalizado;
@@ -392,8 +392,8 @@ public sealed class MediaController(
                 .FirstOrDefaultAsync(m => m.IdArchivo == mediaId, ct);
             if (concurrent is not null)
             {
-                if (!await access.CanAccessAsync(userId.Value, concurrent.IdRancho, ct))
-                    return this.ForbiddenProblem("No tienes permisos sobre el rancho de este archivo.");
+                if (!await access.CanWriteAsync(userId.Value, concurrent.IdRancho, ct))
+                    return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos de escritura sobre archivos.");
 
                 return concurrent.EliminadoEn is null &&
                        concurrent.IdRancho == resolvedRanchId &&
@@ -427,8 +427,8 @@ public sealed class MediaController(
         if (item is null)
             return this.NotFoundProblem("El archivo multimedia solicitado no existe.");
 
-        if (!await access.CanAccessAsync(userId.Value, item.IdRancho, ct))
-            return this.ForbiddenProblem("No tienes permisos sobre el rancho de este archivo.");
+        if (!await access.CanWriteAsync(userId.Value, item.IdRancho, ct))
+            return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para eliminar archivos.");
 
         var storageLocation = item.RutaArchivo;
         if (item.EliminadoEn is null ||

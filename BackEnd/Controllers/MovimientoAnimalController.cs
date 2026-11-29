@@ -255,14 +255,21 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         if (animal is null)
             return this.NotFoundProblem("El animal seleccionado no existe o está desactivado.");
 
+        // Validar privilegios de administrador en ambos ranchos ANTES de exponer estados internos o conflictos.
+        if (!await access.CanTransferBetweenRanchesAsync(userId.Value, animal.IdRancho, dto.IdRanchoDestino, ct))
+        {
+            if (animal.IdRancho == dto.IdRanchoDestino && await access.IsAdminAsync(userId.Value, animal.IdRancho, ct))
+                return this.ValidationError("El rancho de destino debe ser distinto al rancho actual del animal.", nameof(dto.IdRanchoDestino));
+
+            return this.ForbiddenProblem(
+                "Se requieren privilegios de administrador activo tanto en el rancho de origen como en el rancho de destino para trasladar ganado entre ranchos.");
+        }
+
         if (animal.Estado.Equals("Vendido", StringComparison.OrdinalIgnoreCase) ||
             animal.Estado.Equals("Baja", StringComparison.OrdinalIgnoreCase))
         {
             return this.ValidationError($"No se puede trasladar un animal con estado '{animal.Estado}'.", nameof(dto.IdAnimal));
         }
-
-        if (animal.IdRancho == dto.IdRanchoDestino)
-            return this.ValidationError("El rancho de destino debe ser distinto al rancho actual del animal.", nameof(dto.IdRanchoDestino));
 
         var ranchoOrigen = await db.Ranchos.AsNoTracking()
             .FirstOrDefaultAsync(r => r.IdRancho == animal.IdRancho && r.EliminadoEn == null, ct);
@@ -270,12 +277,6 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             .FirstOrDefaultAsync(r => r.IdRancho == dto.IdRanchoDestino && r.EliminadoEn == null, ct);
         if (ranchoOrigen is null || ranchoDestino is null)
             return this.NotFoundProblem("El rancho de origen o destino no existe o fue eliminado.");
-
-        if (!await access.CanAccessAsync(userId.Value, ranchoOrigen.IdRancho, ct) ||
-            !await access.CanAccessAsync(userId.Value, ranchoDestino.IdRancho, ct))
-        {
-            return this.ForbiddenProblem("Necesitas membresía activa tanto en el rancho de origen como en el rancho de destino.");
-        }
 
         if (dto.IdLoteDestino.HasValue)
         {
@@ -410,8 +411,15 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         if (lote is null)
             return this.NotFoundProblem("El lote seleccionado no existe o está desactivado.");
 
-        if (lote.IdRancho == dto.IdRanchoDestino)
-            return this.ValidationError("El rancho de destino debe ser distinto al rancho actual del lote.", nameof(dto.IdRanchoDestino));
+        // Validar privilegios de administrador en ambos ranchos ANTES de exponer estados internos o conflictos.
+        if (!await access.CanTransferBetweenRanchesAsync(userId.Value, lote.IdRancho, dto.IdRanchoDestino, ct))
+        {
+            if (lote.IdRancho == dto.IdRanchoDestino && await access.IsAdminAsync(userId.Value, lote.IdRancho, ct))
+                return this.ValidationError("El rancho de destino debe ser distinto al rancho actual del lote.", nameof(dto.IdRanchoDestino));
+
+            return this.ForbiddenProblem(
+                "Se requieren privilegios de administrador activo tanto en el rancho de origen como en el rancho de destino para trasladar lotes entre ranchos.");
+        }
 
         var ranchoOrigen = await db.Ranchos.AsNoTracking()
             .FirstOrDefaultAsync(r => r.IdRancho == lote.IdRancho && r.EliminadoEn == null, ct);
@@ -419,12 +427,6 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             .FirstOrDefaultAsync(r => r.IdRancho == dto.IdRanchoDestino && r.EliminadoEn == null, ct);
         if (ranchoOrigen is null || ranchoDestino is null)
             return this.NotFoundProblem("El rancho de origen o destino no existe o fue eliminado.");
-
-        if (!await access.CanAccessAsync(userId.Value, ranchoOrigen.IdRancho, ct) ||
-            !await access.CanAccessAsync(userId.Value, ranchoDestino.IdRancho, ct))
-        {
-            return this.ForbiddenProblem("Necesitas membresía activa tanto en el rancho de origen como en el rancho de destino.");
-        }
 
         var animalesEnLote = await db.Animales
             .Where(a => a.IdLote == lote.IdLote && a.EliminadoEn == null)

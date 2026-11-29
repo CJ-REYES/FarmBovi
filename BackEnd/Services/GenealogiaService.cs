@@ -212,8 +212,8 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (animal is null)
             return new(GenealogiaOperationStatus.NotFound, Error: "El animal especificado no existe.");
 
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
-            return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct))
+            return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
 
         var registro = await db.GenealogiasAnimales
             .FirstOrDefaultAsync(g => g.IdAnimal == idAnimal, ct);
@@ -573,8 +573,8 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (animal is null)
             return new(GenealogiaOperationStatus.BadRequest, Error: "El animal descendiente especificado no existe o está eliminado.");
 
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
-            return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct))
+            return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
 
         if (idPadre is { } padreId)
         {
@@ -583,8 +583,8 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
             if (padre is null)
                 return new(GenealogiaOperationStatus.BadRequest, Error: "El padre especificado no existe o está eliminado.");
 
-            if (!await access.CanAccessAsync(userId, padre.IdRancho, ct))
-                return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
+            if (!await access.CanWriteAsync(userId, padre.IdRancho, ct))
+                return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
 
             if (padre.IdRancho != animal.IdRancho)
                 return new(GenealogiaOperationStatus.BadRequest, Error: "La relación genealógica debe mantenerse dentro del mismo rancho del animal.");
@@ -610,8 +610,8 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
             if (madre is null)
                 return new(GenealogiaOperationStatus.BadRequest, Error: "La madre especificada no existe o está eliminada.");
 
-            if (!await access.CanAccessAsync(userId, madre.IdRancho, ct))
-                return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
+            if (!await access.CanWriteAsync(userId, madre.IdRancho, ct))
+                return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
 
             if (madre.IdRancho != animal.IdRancho)
                 return new(GenealogiaOperationStatus.BadRequest, Error: "La relación genealógica debe mantenerse dentro del mismo rancho del animal.");
