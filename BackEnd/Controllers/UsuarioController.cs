@@ -106,6 +106,7 @@ public sealed class UsuarioController(
 
         item.Nombre = nombre;
         item.Correo = correo;
+        item.VersionRegistro += 1;
         try
         {
             await db.SaveChangesAsync(ct);
@@ -144,6 +145,7 @@ public sealed class UsuarioController(
             return this.ValidationError("La nueva contraseña debe ser distinta a la contraseña actual.", "nuevaContrasena");
 
         item.Contrasena = Hasher.HashPassword(item, input.NuevaContrasena);
+        item.VersionRegistro += 1;
         await db.SaveChangesAsync(ct);
 
         // Revocar todas las demás sesiones activas del usuario al cambiar su contraseña
@@ -187,6 +189,7 @@ public sealed class UsuarioController(
         }
 
         item.ConfiguracionJson = normalized.ToJson();
+        item.VersionRegistro += 1;
         await db.SaveChangesAsync(ct);
 
         return Ok(ToResponse(item));
@@ -213,6 +216,7 @@ public sealed class UsuarioController(
         var previousPath = item.FotoPerfilRuta;
         // Solo se guarda la dirección relativa del archivo en la base de datos.
         item.FotoPerfilRuta = relativePath;
+        item.VersionRegistro += 1;
         await db.SaveChangesAsync(ct);
 
         if (!string.IsNullOrWhiteSpace(previousPath) &&
@@ -238,6 +242,7 @@ public sealed class UsuarioController(
 
         var previousPath = item.FotoPerfilRuta;
         item.FotoPerfilRuta = null;
+        item.VersionRegistro += 1;
         await db.SaveChangesAsync(ct);
 
         if (!string.IsNullOrWhiteSpace(previousPath))
@@ -366,6 +371,7 @@ public sealed class UsuarioController(
         item.Estado = input.Estado.Trim();
         if (passwordChanged)
             item.Contrasena = Hasher.HashPassword(item, input.Contrasena!);
+        item.VersionRegistro += 1;
 
         try
         {

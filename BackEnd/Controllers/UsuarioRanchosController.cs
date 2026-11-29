@@ -154,6 +154,7 @@ public sealed class UsuarioRanchosController(
         item.Estado = dto.Estado.Trim();
         if (dto.FechaAlta.HasValue) item.FechaAlta = ApiProblemResults.EnsureUtc(dto.FechaAlta.Value);
         item.FechaBaja = ApiProblemResults.EnsureUtc(dto.FechaBaja);
+        item.VersionRegistro += 1;
 
         try
         {

@@ -756,11 +756,21 @@ public sealed partial class DeviceSessionService(
             revokedCount++;
         }
 
+        Guid? validExceptSessionId = null;
+        if (exceptSessionId.HasValue)
+        {
+            var existsInDb = activeSessions.Any(s => s.IdSesion == exceptSessionId.Value) ||
+                             await db.SesionesDispositivo.AsNoTracking()
+                                 .AnyAsync(s => s.IdSesion == exceptSessionId.Value, ct);
+            if (existsInDb)
+                validExceptSessionId = exceptSessionId;
+        }
+
         db.EventosSeguridadSesion.Add(new EventoSeguridadSesion
         {
             IdEvento = Guid.NewGuid(),
             IdUsuario = userId,
-            IdSesion = exceptSessionId,
+            IdSesion = validExceptSessionId,
             TipoEvento = eventType,
             Detalle = SanitizeDetail($"{reason} (sesiones revocadas: {revokedCount})."),
             IpOrigen = Truncate(ipOrigen, 64),

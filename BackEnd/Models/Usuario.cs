@@ -10,4 +10,6 @@ public sealed class Usuario
     public string? FotoPerfilRuta { get; set; }
     public string? ConfiguracionJson { get; set; }
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
+    public long VersionRegistro { get; set; } = 1;
 }

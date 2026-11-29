@@ -45,6 +45,9 @@ public sealed class Alimentacion
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
 
     [Required]
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
+
+    [Required]
     public long VersionRegistro { get; set; } = 1;
 
     public DateTime? EliminadoEn { get; set; }

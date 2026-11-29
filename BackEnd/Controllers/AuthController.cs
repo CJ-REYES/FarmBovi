@@ -548,7 +548,7 @@ public sealed class AuthController(
             {
                 await SessionService.LogSecurityEventAsync(
                     userId.Value,
-                    sessionId,
+                    validation.Session?.IdSesion,
                     validation.Device?.IdDispositivoUsuario,
                     "OFFLINE_REVALIDATION_REJECTED",
                     validation.Detail ?? "Revalidación post-offline rechazada por sesión o dispositivo revocado.",

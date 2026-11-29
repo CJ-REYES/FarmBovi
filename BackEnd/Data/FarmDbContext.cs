@@ -102,13 +102,15 @@ public sealed class FarmDbContext(
     {
         ChangeTracker.DetectChanges();
 
+        var ahora = DateTime.UtcNow;
+        StampAuditTimestamps(ahora);
+
         if (TryEnqueuePendingPushMetadata())
             return;
 
         var apiEntries = GetSynchronizableEntries();
         if (apiEntries.Count == 0) return;
 
-        var ahora = DateTime.UtcNow;
         foreach (var entry in apiEntries)
         {
             var idRancho = ResolveEntityRanchoIdSync(entry);
@@ -120,17 +122,45 @@ public sealed class FarmDbContext(
     {
         ChangeTracker.DetectChanges();
 
+        var ahora = DateTime.UtcNow;
+        StampAuditTimestamps(ahora);
+
         if (TryEnqueuePendingPushMetadata())
             return;
 
         var apiEntries = GetSynchronizableEntries();
         if (apiEntries.Count == 0) return;
 
-        var ahora = DateTime.UtcNow;
         foreach (var entry in apiEntries)
         {
             var idRancho = await ResolveEntityRanchoIdAsync(entry, ct);
             EnqueueApiChangeRecord(entry, idRancho, ahora);
+        }
+    }
+
+    private void StampAuditTimestamps(DateTime ahoraUtc)
+    {
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.State is not (EntityState.Added or EntityState.Modified))
+                continue;
+
+            var updatedProp = entry.Metadata.FindProperty("ActualizadoEn");
+            if (updatedProp is not null && updatedProp.ClrType == typeof(DateTime))
+            {
+                entry.Property("ActualizadoEn").CurrentValue = ahoraUtc;
+            }
+
+            if (entry.State == EntityState.Added)
+            {
+                var versionProp = entry.Metadata.FindProperty("VersionRegistro");
+                if (versionProp is not null && versionProp.ClrType == typeof(long))
+                {
+                    var currentVersion = entry.Property("VersionRegistro").CurrentValue is long v ? v : 0L;
+                    if (currentVersion < 1)
+                        entry.Property("VersionRegistro").CurrentValue = 1L;
+                }
+            }
         }
     }
 
@@ -388,7 +418,10 @@ public sealed class FarmDbContext(
     {
         modelBuilder.Entity<Usuario>(e =>
         {
-            e.ToTable("Usuario");
+            e.ToTable("Usuario", t =>
+            {
+                t.HasCheckConstraint("CK_Usuario_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdUsuario);
             e.Property(x => x.IdUsuario).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.Nombre).HasMaxLength(120).IsRequired();
@@ -398,39 +431,55 @@ public sealed class FarmDbContext(
             e.Property(x => x.FotoPerfilRuta).HasMaxLength(500);
             e.Property(x => x.ConfiguracionJson).HasMaxLength(4000);
             e.Property(x => x.CreadoEn).IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
+            e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.Correo).IsUnique();
         });
 
         modelBuilder.Entity<Rancho>(e =>
         {
-            e.ToTable("Rancho");
+            e.ToTable("Rancho", t =>
+            {
+                t.HasCheckConstraint("CK_Rancho_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdRancho);
             e.Property(x => x.IdRancho).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.Nombre).HasMaxLength(120).IsRequired();
             e.Property(x => x.UbicacionGeneral).HasMaxLength(250).IsRequired();
             e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<UsuarioRancho>(e =>
         {
-            e.ToTable("UsuarioRancho");
+            e.ToTable("UsuarioRancho", t =>
+            {
+                t.HasCheckConstraint("CK_UsuarioRancho_Fechas", "`FechaBaja` IS NULL OR `FechaBaja` >= `FechaAlta`");
+                t.HasCheckConstraint("CK_UsuarioRancho_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdUsuarioRancho);
             e.Property(x => x.IdUsuarioRancho).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.Rol).HasMaxLength(30).IsRequired();
             e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
+            e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => new { x.IdUsuario, x.IdRancho }).IsUnique();
+            e.HasIndex(x => new { x.IdUsuario, x.Estado, x.FechaBaja });
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Lote>(e =>
         {
-            e.ToTable("Lote");
+            e.ToTable("Lote", t =>
+            {
+                t.HasCheckConstraint("CK_Lote_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdLote);
             e.Property(x => x.IdLote).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
@@ -438,15 +487,20 @@ public sealed class FarmDbContext(
             e.Property(x => x.Ubicacion).HasMaxLength(250);
             e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => new { x.IdRancho, x.Nombre }).IsUnique();
+            e.HasIndex(x => new { x.IdRancho, x.EliminadoEn });
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Animal>(e =>
         {
-            e.ToTable("Animal");
+            e.ToTable("Animal", t =>
+            {
+                t.HasCheckConstraint("CK_Animal_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdAnimal);
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
@@ -461,8 +515,11 @@ public sealed class FarmDbContext(
             e.Property(x => x.Estado).HasMaxLength(25).IsRequired();
             e.Property(x => x.FechaSalida).HasColumnType("date");
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => new { x.IdRancho, x.Arete }).IsUnique();
+            e.HasIndex(x => new { x.IdRancho, x.EliminadoEn });
+            e.HasIndex(x => new { x.IdRancho, x.Estado });
             e.HasIndex(x => x.Procedencia);
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLote).OnDelete(DeleteBehavior.Restrict);
@@ -471,7 +528,13 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<Alimentacion>(e =>
         {
-            e.ToTable("Alimentacion");
+            e.ToTable("Alimentacion", t =>
+            {
+                t.HasCheckConstraint("CK_Alimentacion_Cantidad_Positiva", "`Cantidad` > 0");
+                t.HasCheckConstraint("CK_Alimentacion_Target_Exclusivo", "(`IdAnimal` IS NOT NULL AND `IdLote` IS NULL) OR (`IdAnimal` IS NULL AND `IdLote` IS NOT NULL)");
+                t.HasCheckConstraint("CK_Alimentacion_Fechas", "`Fin` IS NULL OR `Fin` >= `Inicio`");
+                t.HasCheckConstraint("CK_Alimentacion_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdAlimentacion);
             e.Property(x => x.IdAlimentacion).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)");
@@ -482,6 +545,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.Unidad).HasMaxLength(20).IsRequired();
             e.Property(x => x.Frecuencia).HasMaxLength(80).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal);
             e.HasIndex(x => x.IdLote);
@@ -492,7 +556,10 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<MovimientoAnimal>(e =>
         {
-            e.ToTable("MovimientoAnimal");
+            e.ToTable("MovimientoAnimal", t =>
+            {
+                t.HasCheckConstraint("CK_MovimientoAnimal_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdMovimiento);
             e.Property(x => x.IdMovimiento).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
@@ -502,9 +569,11 @@ public sealed class FarmDbContext(
             e.Property(x => x.OrigenExterno).HasMaxLength(250);
             e.Property(x => x.DestinoExterno).HasMaxLength(250);
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal);
             e.HasIndex(x => x.Fecha);
+            e.HasIndex(x => new { x.IdAnimal, x.Fecha });
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLoteOrigen).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLoteDestino).OnDelete(DeleteBehavior.Restrict);
@@ -513,7 +582,10 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<EventoSanitario>(e =>
         {
-            e.ToTable("EventoSanitario");
+            e.ToTable("EventoSanitario", t =>
+            {
+                t.HasCheckConstraint("CK_EventoSanitario_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdEventoSanitario);
             e.Property(x => x.IdEventoSanitario).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
@@ -522,15 +594,22 @@ public sealed class FarmDbContext(
             e.Property(x => x.EvidenciaDiagnosticoUri).HasMaxLength(500);
             e.Property(x => x.Responsable).HasMaxLength(180).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal);
+            e.HasIndex(x => new { x.IdAnimal, x.Fecha });
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<Tratamiento>(e =>
         {
-            e.ToTable("Tratamiento");
+            e.ToTable("Tratamiento", t =>
+            {
+                t.HasCheckConstraint("CK_Tratamiento_Dosis_Positiva", "`Dosis` > 0");
+                t.HasCheckConstraint("CK_Tratamiento_Fechas", "`FechaFin` IS NULL OR `FechaFin` >= `FechaInicio`");
+                t.HasCheckConstraint("CK_Tratamiento_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdTratamiento);
             e.Property(x => x.IdTratamiento).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdEventoSanitario).HasColumnType("char(36)").IsRequired();
@@ -543,6 +622,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.PrescripcionUri).HasMaxLength(500);
             e.Property(x => x.Estado).HasMaxLength(25).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdEventoSanitario);
             e.HasOne<EventoSanitario>().WithMany().HasForeignKey(x => x.IdEventoSanitario).OnDelete(DeleteBehavior.Restrict);
@@ -551,7 +631,11 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<Recordatorio>(e =>
         {
-            e.ToTable("Recordatorio");
+            e.ToTable("Recordatorio", t =>
+            {
+                t.HasCheckConstraint("CK_Recordatorio_Target_NoAmbos", "NOT (`IdAnimal` IS NOT NULL AND `IdLote` IS NOT NULL)");
+                t.HasCheckConstraint("CK_Recordatorio_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdRecordatorio);
             e.Property(x => x.IdRecordatorio).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
@@ -563,6 +647,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.Descripcion).HasMaxLength(250).IsRequired();
             e.Property(x => x.Estado).HasMaxLength(25).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdRancho);
             e.HasIndex(x => x.IdAnimal);
@@ -570,6 +655,7 @@ public sealed class FarmDbContext(
             e.HasIndex(x => x.IdTratamiento);
             e.HasIndex(x => x.IdResponsable);
             e.HasIndex(x => x.FechaProgramada);
+            e.HasIndex(x => new { x.IdRancho, x.EliminadoEn, x.FechaProgramada });
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLote).OnDelete(DeleteBehavior.Restrict);
@@ -580,7 +666,10 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<RegistroSyncServidor>(e =>
         {
-            e.ToTable("RegistroSyncServidor");
+            e.ToTable("RegistroSyncServidor", t =>
+            {
+                t.HasCheckConstraint("CK_RegistroSyncServidor_VersionResultante_Positiva", "`VersionResultante` >= 1");
+            });
             e.HasKey(x => x.IdOperacion);
             e.Property(x => x.IdOperacion).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
@@ -593,13 +682,18 @@ public sealed class FarmDbContext(
             e.Property(x => x.VersionResultante).IsRequired();
             e.Property(x => x.AplicadoEn).HasPrecision(6).IsRequired();
             e.HasIndex(x => new { x.IdRancho, x.Entidad, x.IdRegistro });
+            e.HasIndex(x => new { x.IdUsuario, x.AplicadoEn });
+            e.HasIndex(x => new { x.IdRancho, x.IdDispositivo, x.AplicadoEn });
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<CambioServidor>(e =>
         {
-            e.ToTable("CambioServidor");
+            e.ToTable("CambioServidor", t =>
+            {
+                t.HasCheckConstraint("CK_CambioServidor_Version_Positiva", "`Version` >= 1");
+            });
             e.HasKey(x => x.IdCambio);
             e.Property(x => x.IdCambio).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
@@ -615,8 +709,9 @@ public sealed class FarmDbContext(
             e.Property(x => x.Despues).HasColumnType("longtext");
             e.Property(x => x.Datos).HasColumnType("longtext");
             e.HasIndex(x => new { x.IdRancho, x.OcurrioEn, x.IdCambio });
+            e.HasIndex(x => new { x.IdRancho, x.Entidad, x.OcurrioEn, x.IdCambio });
             e.HasIndex(x => new { x.IdRancho, x.Entidad, x.IdRegistro, x.Version }).IsUnique();
-            e.HasIndex(x => x.IdOperacion);
+            e.HasIndex(x => x.IdOperacion).IsUnique();
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<RegistroSyncServidor>().WithMany().HasForeignKey(x => x.IdOperacion).OnDelete(DeleteBehavior.Restrict);
@@ -624,7 +719,13 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<GenealogiaAnimal>(e =>
         {
-            e.ToTable("GenealogiaAnimal");
+            e.ToTable("GenealogiaAnimal", t =>
+            {
+                t.HasCheckConstraint(
+                    "CK_GenealogiaAnimal_ProgenitoresValidos",
+                    "(`IdPadre` IS NOT NULL OR `IdMadre` IS NOT NULL) AND (`IdPadre` IS NULL OR `IdPadre` <> `IdAnimal`) AND (`IdMadre` IS NULL OR `IdMadre` <> `IdAnimal`) AND (`IdPadre` IS NULL OR `IdMadre` IS NULL OR `IdPadre` <> `IdMadre`)");
+                t.HasCheckConstraint("CK_GenealogiaAnimal_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdGenealogia);
             e.Property(x => x.IdGenealogia).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
@@ -632,6 +733,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdMadre).HasColumnType("char(36)");
             e.Property(x => x.Observaciones).HasMaxLength(500);
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal).IsUnique();
             e.HasIndex(x => x.IdPadre);
@@ -644,7 +746,11 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<ArchivoMultimedia>(e =>
         {
-            e.ToTable("ArchivoMultimedia");
+            e.ToTable("ArchivoMultimedia", t =>
+            {
+                t.HasCheckConstraint("CK_ArchivoMultimedia_TamanoBytes_NoNegativo", "`TamanoBytes` >= 0");
+                t.HasCheckConstraint("CK_ArchivoMultimedia_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdArchivo);
             e.Property(x => x.IdArchivo).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
@@ -662,6 +768,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.FechaCaptura).IsRequired();
             e.Property(x => x.FechaCarga).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdRancho);
             e.HasIndex(x => x.IdAnimal);
@@ -669,6 +776,8 @@ public sealed class FarmDbContext(
             e.HasIndex(x => x.FechaCarga);
             e.HasIndex(x => x.Estado);
             e.HasIndex(x => new { x.IdRancho, x.IdAnimal, x.Estado });
+            e.HasIndex(x => new { x.EntidadRelacionada, x.IdEntidadRelacionada });
+            e.HasIndex(x => new { x.IdRancho, x.ChecksumSha256 });
             e.HasIndex(x => x.RutaArchivo).IsUnique();
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
@@ -677,7 +786,12 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<Pesaje>(e =>
         {
-            e.ToTable("Pesaje");
+            e.ToTable("Pesaje", t =>
+            {
+                t.HasCheckConstraint("CK_Pesaje_PesoRealKg_Positivo", "`PesoRealKg` > 0");
+                t.HasCheckConstraint("CK_Pesaje_ConfianzaModelo_Rango", "`ConfianzaModelo` IS NULL OR (`ConfianzaModelo` >= 0 AND `ConfianzaModelo` <= 1)");
+                t.HasCheckConstraint("CK_Pesaje_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdPesaje);
             e.Property(x => x.IdPesaje).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
@@ -692,9 +806,11 @@ public sealed class FarmDbContext(
             e.Property(x => x.ConfianzaModelo).HasPrecision(5, 4);
             e.Property(x => x.VersionModelo).HasMaxLength(80);
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal);
             e.HasIndex(x => x.Fecha);
+            e.HasIndex(x => new { x.IdAnimal, x.Fecha });
             e.HasIndex(x => x.IdSolicitud).IsUnique();
             e.HasIndex(x => x.IdArchivoMultimedia);
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
@@ -704,7 +820,11 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<EventoReproductivo>(e =>
         {
-            e.ToTable("EventoReproductivo");
+            e.ToTable("EventoReproductivo", t =>
+            {
+                t.HasCheckConstraint("CK_EventoReproductivo_SementalDistinto", "`IdSemental` IS NULL OR `IdSemental` <> `IdAnimal`");
+                t.HasCheckConstraint("CK_EventoReproductivo_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdEventoReproductivo);
             e.Property(x => x.IdEventoReproductivo).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
@@ -715,6 +835,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.Observaciones).HasMaxLength(1000);
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.CreadoEn).IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
             e.HasIndex(x => x.IdAnimal);
             e.HasIndex(x => x.IdSemental);
@@ -747,7 +868,10 @@ public sealed class FarmDbContext(
 
         modelBuilder.Entity<SesionDispositivo>(e =>
         {
-            e.ToTable("SesionDispositivo");
+            e.ToTable("SesionDispositivo", t =>
+            {
+                t.HasCheckConstraint("CK_SesionDispositivo_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
             e.HasKey(x => x.IdSesion);
             e.Property(x => x.IdSesion).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdUsuario).HasColumnType("char(36)").IsRequired();
@@ -804,7 +928,10 @@ public sealed class FarmDbContext(
             e.HasIndex(x => new { x.IdUsuario, x.OcurrioEnUtc });
             e.HasIndex(x => new { x.TipoEvento, x.OcurrioEnUtc });
             e.HasIndex(x => x.IdSesion);
+            e.HasIndex(x => x.IdDispositivoUsuario);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdUsuario).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<SesionDispositivo>().WithMany().HasForeignKey(x => x.IdSesion).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<DispositivoUsuario>().WithMany().HasForeignKey(x => x.IdDispositivoUsuario).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

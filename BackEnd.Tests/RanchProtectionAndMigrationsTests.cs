@@ -421,7 +421,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     [Fact]
     public void Migraciones_ConservanHistorialCompletoGuidSinCambiosPendientesYLockValido()
     {
-        // 1. Verificar que el historial incremental completo de 10 migraciones está intacto (sin borrados ni migraciones int)
+        // 1. Verificar que el historial incremental completo de 12 migraciones está intacto (sin borrados ni migraciones int)
         var migrationTypes = typeof(FarmDbContext).Assembly.GetTypes()
             .Where(t => typeof(Migration).IsAssignableFrom(t) && !t.IsAbstract)
             .Select(t => t.Name)
@@ -440,6 +440,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 "AddUsuarioPerfilYConfiguracion",
                 "EnhanceArchivoMultimediaMetadata",
                 "ExpandAnimalProcedenciaCatalog",
+                "HardenDatabaseIntegrityAndAudit",
                 "InitialMySqlModels"
             ],
             migrationTypes);
