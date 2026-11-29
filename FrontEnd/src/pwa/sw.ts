@@ -34,6 +34,8 @@ interface SwNotificationEvent extends SwExtendableEvent {
 
 interface SwWindowClient {
   readonly url: string;
+  readonly focused?: boolean;
+  readonly visibilityState?: DocumentVisibilityState;
   postMessage(message: unknown): void;
   focus?(): Promise<SwWindowClient>;
 }
@@ -163,7 +165,15 @@ sw.addEventListener('message', (event: SwMessageEvent) => {
   }
 });
 
-// 8. Delegación ligera de Background Sync hacia SyncEngine activo
+// 8. Delegación progresiva de Background Sync hacia una ventana activa de SyncScheduler.
+// LIMITACIÓN DE PLATAFORMA:
+// - Background Sync (`SyncManager`) solo está soportado en navegadores Chromium (NO en iOS Safari ni Firefox).
+// - Con todas las pestañas cerradas (`windowClients.length === 0`), el Service Worker no posee el JWT en
+//   memoria/sessionStorage ni la llave de desbloqueo local, por lo que NO ejecuta mutaciones autenticadas
+//   en segundo plano ni promete sincronización garantizada con la app cerrada.
+// - Cuando existe al menos una ventana activa, notifica a un único cliente preferido (enfocado/visible)
+//   para evitar contención entre pestañas; si la app está cerrada, la recuperación garantizada se ejecuta
+//   al reabrirla (`SyncScheduler.handleAppStartup`) o al recuperar conectividad/foco.
 sw.addEventListener('sync', (event: SwSyncEvent) => {
   if (event.tag !== 'farmbovi-sync' && event.tag !== 'ganabivi-sync') return;
 
@@ -173,9 +183,20 @@ sw.addEventListener('sync', (event: SwSyncEvent) => {
         type: 'window',
         includeUncontrolled: false
       });
-      for (const client of windowClients) {
-        client.postMessage({ type: 'BACKGROUND_SYNC_REQUESTED' });
+      if (windowClients.length === 0) {
+        return;
       }
+
+      const preferredClient =
+        windowClients.find((client) => client.focused) ??
+        windowClients.find((client) => client.visibilityState === 'visible') ??
+        windowClients[0];
+
+      preferredClient.postMessage({
+        type: 'BACKGROUND_SYNC_REQUESTED',
+        tag: event.tag,
+        requestedAt: new Date().toISOString()
+      });
     })()
   );
 });

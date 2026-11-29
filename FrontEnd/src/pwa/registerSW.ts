@@ -1,5 +1,4 @@
 import { PwaUpdateManager } from './update-manager';
-import { SyncScheduler } from '../services/sync/sync-scheduler';
 
 let registeredOnce = false;
 
@@ -54,12 +53,8 @@ export function registerGanaBiviServiceWorker(): void {
 
   registeredOnce = true;
 
-  // Escuchar mensajes enviados desde src/pwa/sw.ts (ej. solicitud de Background Sync)
-  navigator.serviceWorker.addEventListener('message', (event: MessageEvent<{ type?: string }>) => {
-    if (event.data?.type === 'BACKGROUND_SYNC_REQUESTED') {
-      void SyncScheduler.triggerSync('online_recovered');
-    }
-  });
+  // Nota: los mensajes `BACKGROUND_SYNC_REQUESTED` enviados por src/pwa/sw.ts los atiende
+  // directamente `SyncScheduler.start()` para respetar sesión activa, rate limiting y aislamiento.
 
   // Recargar una única vez cuando el nuevo Service Worker toma el control tras SKIP_WAITING
   let refreshing = false;

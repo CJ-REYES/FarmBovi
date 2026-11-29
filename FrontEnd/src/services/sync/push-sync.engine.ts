@@ -1,6 +1,6 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { generateUuid } from '../../lib/uuid';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import type {
   BaseLocalEntity,
   LocalOutboxQueue,
@@ -25,6 +25,7 @@ export interface PushCycleSummary {
     | 'completed'
     | 'offline'
     | 'auth_required'
+    | 'session_changed'
     | 'already_running'
     | 'backend_pending'
     | 'nothing_to_push';
@@ -337,6 +338,7 @@ export const PushSyncEngine = {
    */
   async pushPendingOperations(options?: {
     ignoreReconciliationBackoff?: boolean;
+    isSessionStillValid?: () => boolean;
   }): Promise<PushCycleSummary> {
     if (activePushPromise) {
       return await activePushPromise;
@@ -356,8 +358,9 @@ export const PushSyncEngine = {
   async reconcileUnknownResultOperations(
     summary: PushCycleSummary,
     authorizedRanchIds: ReadonlySet<string> | null,
-    ignoreBackoff = false
-  ): Promise<'continue' | 'offline' | 'auth_required' | 'network_down'> {
+    ignoreBackoff = false,
+    isContextStillValid?: () => boolean
+  ): Promise<'continue' | 'offline' | 'auth_required' | 'network_down' | 'session_changed'> {
     const reconcilableOps = (
       await OutboxRepository.getReconcilableOperations(new Date().toISOString(), ignoreBackoff)
     ).filter((op) => BACKEND_PUSH_SUPPORTED_ENTITIES.has(op.entidad));
@@ -374,6 +377,9 @@ export const PushSyncEngine = {
     });
 
     for (const op of orderedOps) {
+      if (isContextStillValid && !isContextStillValid()) {
+        return 'session_changed';
+      }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         return 'offline';
       }
@@ -523,6 +529,7 @@ export const PushSyncEngine = {
 
   async executePushCycle(options?: {
     ignoreReconciliationBackoff?: boolean;
+    isSessionStillValid?: () => boolean;
   }): Promise<PushCycleSummary> {
     const summary: PushCycleSummary = {
       status: 'completed',
@@ -547,6 +554,20 @@ export const PushSyncEngine = {
       return { ...summary, status: 'offline' };
     }
 
+    if (DatabaseManager.isLocked()) {
+      return { ...summary, status: 'session_changed' };
+    }
+
+    const initialDbName = DatabaseManager.getActiveDatabaseName();
+    const isContextStillValid = (): boolean =>
+      !DatabaseManager.isLocked() &&
+      DatabaseManager.getActiveDatabaseName() === initialDbName &&
+      (options?.isSessionStillValid ? options.isSessionStillValid() : true);
+
+    if (!isContextStillValid()) {
+      return { ...summary, status: 'session_changed' };
+    }
+
     // Recuperar operaciones que quedaron en 'processing' tras cierre inesperado (-> 'unknown_result' si ya se enviaron)
     await OutboxRepository.recoverInterruptedOperations(inFlightOperationIds);
 
@@ -563,8 +584,12 @@ export const PushSyncEngine = {
     const reconcileOutcome = await this.reconcileUnknownResultOperations(
       summary,
       authorizedRanchIds,
-      options?.ignoreReconciliationBackoff === true
+      options?.ignoreReconciliationBackoff === true,
+      isContextStillValid
     );
+    if (reconcileOutcome === 'session_changed') {
+      return { ...summary, status: 'session_changed' };
+    }
     if (reconcileOutcome === 'offline') {
       return { ...summary, status: 'offline' };
     }
@@ -573,6 +598,10 @@ export const PushSyncEngine = {
     }
     if (reconcileOutcome === 'network_down') {
       return summary;
+    }
+
+    if (!isContextStillValid()) {
+      return { ...summary, status: 'session_changed' };
     }
 
     // FASE 2: Despachar operaciones `pending` y `retryable` (incluyendo las recién marcadas NOT_FOUND)
@@ -619,6 +648,11 @@ export const PushSyncEngine = {
       let blockedByEarlierUnconfirmed = false;
 
       for (const op of streamOps) {
+        if (!isContextStillValid()) {
+          summary.status = 'session_changed';
+          return summary;
+        }
+
         if (blockedByEarlierUnconfirmed) {
           summary.skippedBlockedByOrderCount++;
           continue;

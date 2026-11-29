@@ -816,7 +816,12 @@ export const AuthService = {
     }
     scheduleExpirationTimer(localSession);
     notifyAuthListeners();
-    void SyncScheduler.refreshState();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: localSession.idUsuario,
+      hasOnlineSession: false,
+      authMode: 'offline-local',
+      triggerSyncIfOnline: false
+    });
 
     // Si ya hay conectividad real al desbloquear, intentar revalidación silenciosa con el backend
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -863,10 +868,12 @@ export const AuthService = {
       await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
       await this.refreshDownloadedRanchIds();
       await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
-      void SyncScheduler.refreshState(true);
-      if (SyncScheduler.isStarted()) {
-        void SyncScheduler.triggerSync('online_recovered');
-      }
+      SyncScheduler.handleAuthSessionChanged({
+        userId: refreshed.idUsuario,
+        hasOnlineSession: true,
+        authMode: refreshed.authMode,
+        triggerSyncIfOnline: true
+      });
       return true;
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -897,6 +904,11 @@ export const AuthService = {
     clearExpirationTimer();
     await OfflineUnlockService.lockSession(prevUserId);
     notifyAuthListeners();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: null,
+      hasOnlineSession: false,
+      authMode: null
+    });
   },
 
   /**
@@ -913,6 +925,11 @@ export const AuthService = {
     clearExpirationTimer();
     await OfflineUnlockService.switchActiveAccount(targetUserId);
     notifyAuthListeners();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: null,
+      hasOnlineSession: false,
+      authMode: null
+    });
   },
 
   reloadFromSessionStorage(): AuthSession | null {
@@ -976,7 +993,12 @@ export const AuthService = {
         await this.refreshDownloadedRanchIds();
         await OfflineUnlockService.initialize(true);
         await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
-        void SyncScheduler.refreshState(true);
+        SyncScheduler.handleAuthSessionChanged({
+          userId: refreshed.idUsuario,
+          hasOnlineSession: true,
+          authMode: refreshed.authMode,
+          triggerSyncIfOnline: false
+        });
         return refreshed;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -1009,11 +1031,21 @@ export const AuthService = {
         // Otra pestaña cerró sesión
         if (currentSession !== null) {
           emit(null);
-          void SyncScheduler.refreshState();
+          SyncScheduler.handleAuthSessionChanged({
+            userId: null,
+            hasOnlineSession: false,
+            authMode: null
+          });
         }
       } else {
         const refreshed = readStoredSession();
         emit(refreshed);
+        SyncScheduler.handleAuthSessionChanged({
+          userId: refreshed?.idUsuario ?? null,
+          hasOnlineSession: Boolean(refreshed && refreshed.authMode !== 'offline-local'),
+          authMode: refreshed?.authMode ?? null,
+          triggerSyncIfOnline: false
+        });
       }
     };
 
@@ -1141,16 +1173,16 @@ export const AuthService = {
       () => null
     );
 
-    void SyncScheduler.refreshState(true);
-    if (
-      SyncScheduler.isStarted() &&
-      (typeof navigator === 'undefined' || navigator.onLine)
-    ) {
-      void SyncScheduler.triggerSync('startup');
-    }
+    const effectiveSession = currentSession ?? session;
+    SyncScheduler.handleAuthSessionChanged({
+      userId: effectiveSession.idUsuario,
+      hasOnlineSession: true,
+      authMode: effectiveSession.authMode,
+      triggerSyncIfOnline: true
+    });
 
     return {
-      session: currentSession ?? session,
+      session: effectiveSession,
       hasRanch
     };
   },
@@ -1256,7 +1288,12 @@ export const AuthService = {
       notifyAuthenticatedSessionEstablished();
       needsOnlineRevalidationFlag = false;
       emit(refreshedSession);
-      void SyncScheduler.refreshState(true);
+      SyncScheduler.handleAuthSessionChanged({
+        userId: refreshedSession.idUsuario,
+        hasOnlineSession: true,
+        authMode: refreshedSession.authMode,
+        triggerSyncIfOnline: false
+      });
       return true;
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -1284,7 +1321,11 @@ export const AuthService = {
     if (shouldNotifyServer) {
       void authApi.logout(refreshToken).catch(() => undefined);
     }
-    void SyncScheduler.refreshState();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: null,
+      hasOnlineSession: false,
+      authMode: null
+    });
   },
 
   /**
@@ -1316,7 +1357,11 @@ export const AuthService = {
     if (shouldNotifyServer) {
       await authApi.logout().catch(() => undefined);
     }
-    void SyncScheduler.refreshState();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: null,
+      hasOnlineSession: false,
+      authMode: null
+    });
   }
 };
 

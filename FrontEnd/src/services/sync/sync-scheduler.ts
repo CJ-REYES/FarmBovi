@@ -1,4 +1,4 @@
-import { hasActiveAuthSession } from '../../lib/api';
+import { PERSISTED_SESSION_META_KEY, hasActiveAuthSession } from '../../lib/api';
 import { DatabaseManager, db } from '../../lib/database/db';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
@@ -10,6 +10,7 @@ import { ConnectivityService } from '../connectivity.service';
 import { MediaSyncEngine } from './media-sync.engine';
 import { SyncHttpClient } from './sync-http.client';
 import { SyncEngine, type FullSyncCycleResult } from './sync-engine';
+import { SyncCrossTabChannel, SyncCrossTabLock, type CrossTabSyncEvent } from './sync-lock';
 
 export type GlobalSyncState =
   | 'offline'
@@ -39,9 +40,18 @@ export type SyncTriggerReason =
   | 'startup'
   | 'online_recovered'
   | 'app_resumed'
+  | 'auth_changed'
+  | 'background_sync'
   | 'manual'
   | 'local_mutation'
   | 'periodic_poll';
+
+export interface AuthSessionChangeEvent {
+  userId: string | null;
+  hasOnlineSession: boolean;
+  authMode?: 'bearer' | 'cookie' | 'offline-local' | null;
+  triggerSyncIfOnline?: boolean;
+}
 
 export interface SyncQueueCounts {
   pendingOperationsCount: number;
@@ -83,9 +93,37 @@ export interface SyncSchedulerSnapshot {
 
 type SchedulerListener = () => void;
 
-const FOREGROUND_POLL_INTERVAL_MS = 45000;
-const MUTATION_DEBOUNCE_MS = 1500;
-const RESUME_MIN_COOLDOWN_MS = 5000;
+const FOREGROUND_POLL_INTERVAL_MS = 45_000;
+const MUTATION_DEBOUNCE_MS = 1_500;
+const RESUME_MIN_COOLDOWN_MS = 5_000;
+
+/**
+ * Límites mínimos de frecuencia por tipo de disparador para evitar tormentas
+ * de solicitudes ante ráfagas de eventos (visibilitychange + focus + online + SW).
+ * `manual`, `startup` y `auth_changed` nunca se bloquean artificialmente;
+ * `online_recovered` siempre se permite inmediatamente al pasar de offline -> online.
+ */
+const TRIGGER_MIN_INTERVAL_MS: Record<SyncTriggerReason, number> = {
+  manual: 0,
+  startup: 0,
+  auth_changed: 0,
+  online_recovered: 1_500,
+  local_mutation: 1_500,
+  app_resumed: 5_000,
+  background_sync: 5_000,
+  periodic_poll: 30_000
+};
+
+const TRIGGER_PRIORITY: Record<SyncTriggerReason, number> = {
+  manual: 7,
+  auth_changed: 6,
+  online_recovered: 5,
+  startup: 4,
+  app_resumed: 3,
+  background_sync: 2,
+  local_mutation: 1,
+  periodic_poll: 0
+};
 
 const STATE_LABELS: Record<GlobalSyncState, string> = {
   offline: 'Sin conexión',
@@ -121,6 +159,38 @@ function resolveConnectivityState(isOnline: boolean): ConnectivityState {
     return 'backend_unreachable';
   }
   return 'offline';
+}
+
+function readStoredSessionUserId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const candidates: Array<string | null> = [];
+  try {
+    if (window.sessionStorage) {
+      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
+    }
+  } catch {
+    // Ignorar si sessionStorage no es legible
+  }
+  try {
+    if (window.localStorage) {
+      candidates.push(window.localStorage.getItem(PERSISTED_SESSION_META_KEY));
+    }
+  } catch {
+    // Ignorar si localStorage no es legible
+  }
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { idUsuario?: unknown };
+      if (typeof parsed.idUsuario === 'string' && parsed.idUsuario.trim().length > 0) {
+        return parsed.idUsuario.trim();
+      }
+    } catch {
+      // Ignorar JSON malformado
+    }
+  }
+  return null;
 }
 
 function createInitialSnapshot(): SyncSchedulerSnapshot {
@@ -170,13 +240,35 @@ const listeners = new Set<SchedulerListener>();
 
 let started = false;
 let activeRunPromise: Promise<FullSyncCycleResult | null> | null = null;
+let activeRunId = 0;
 let queuedFollowUpTrigger: SyncTriggerReason | null = null;
 let lastResumeTimestamp = 0;
+
+/**
+ * Control de generaciones monotónicas para:
+ * - Impedir que una sincronización o lectura antigua sobrescriba el estado de una más nueva.
+ * - Impedir que un ciclo iniciado bajo el usuario A escriba estado o siga ejecutándose tras
+ *   cerrar sesión o cambiar al usuario B.
+ */
+let sessionEpoch = 0;
+let stateReadSeq = 0;
+let latestCommittedStateSeq = 0;
+let syncRunSeq = 0;
+let activeSessionUserId: string | null = readStoredSessionUserId();
+
+let lastTriggerAttemptMs: Partial<Record<SyncTriggerReason, number>> = {};
 
 let pollTimerId: number | null = null;
 let retryTimerId: number | null = null;
 let mutationDebounceTimerId: number | null = null;
+let refreshDebounceTimerId: number | null = null;
 let cleanupLifecycleListeners: (() => void) | null = null;
+let detachDbHooks: (() => void) | null = null;
+let attachedDbName: string | null = null;
+
+function resolveActiveUserId(): string | null {
+  return DatabaseManager.getActiveUserId() ?? readStoredSessionUserId() ?? activeSessionUserId;
+}
 
 function clearRetryTimer(): void {
   if (retryTimerId !== null && typeof window !== 'undefined') {
@@ -185,9 +277,153 @@ function clearRetryTimer(): void {
   }
 }
 
-async function scheduleNextBackoffRetry(): Promise<void> {
+function clearPendingDebounceTimers(): void {
+  if (mutationDebounceTimerId !== null && typeof window !== 'undefined') {
+    window.clearTimeout(mutationDebounceTimerId);
+    mutationDebounceTimerId = null;
+  }
+  if (refreshDebounceTimerId !== null && typeof window !== 'undefined') {
+    window.clearTimeout(refreshDebounceTimerId);
+    refreshDebounceTimerId = null;
+  }
+}
+
+function hasActionableSyncWork(counts: SyncQueueCounts): boolean {
+  return (
+    counts.pendingOperationsCount > 0 ||
+    (counts.retryableOperationsCount ?? 0) > 0 ||
+    (counts.unknownResultOperationsCount ?? 0) > 0 ||
+    counts.pendingFilesCount > 0 ||
+    counts.failedOperationsCount > 0 ||
+    counts.failedFilesCount > 0
+  );
+}
+
+function shouldThrottleTrigger(reason: SyncTriggerReason): boolean {
+  const minInterval = TRIGGER_MIN_INTERVAL_MS[reason] ?? 0;
+  if (minInterval <= 0) return false;
+
+  // Recuperación real desde offline nunca se frena por ventana de rate-limit
+  if (reason === 'online_recovered' && !snapshot.isOnline) {
+    return false;
+  }
+
+  const lastAt = lastTriggerAttemptMs[reason];
+  if (lastAt === undefined) return false;
+
+  return Date.now() - lastAt < minInterval;
+}
+
+function queueFollowUpTrigger(reason: SyncTriggerReason): void {
+  const queueableReasons: ReadonlySet<SyncTriggerReason> = new Set([
+    'manual',
+    'auth_changed',
+    'online_recovered',
+    'app_resumed',
+    'local_mutation',
+    'background_sync'
+  ]);
+  if (!queueableReasons.has(reason)) return;
+
+  if (
+    queuedFollowUpTrigger === null ||
+    TRIGGER_PRIORITY[reason] >= TRIGGER_PRIORITY[queuedFollowUpTrigger]
+  ) {
+    queuedFollowUpTrigger = reason;
+  }
+}
+
+function attachDbHooksIfNeeded(): void {
+  if (!started || typeof window === 'undefined') return;
+  if (DatabaseManager.isLocked()) {
+    detachDbHooks?.();
+    detachDbHooks = null;
+    attachedDbName = null;
+    return;
+  }
+
+  const currentDbName = DatabaseManager.getActiveDatabaseName();
+  if (attachedDbName === currentDbName && detachDbHooks !== null) {
+    return;
+  }
+
+  detachDbHooks?.();
+  detachDbHooks = null;
+  attachedDbName = null;
+
+  const scheduleMutationCheck = () => {
+    if (mutationDebounceTimerId !== null) {
+      window.clearTimeout(mutationDebounceTimerId);
+    }
+    mutationDebounceTimerId = window.setTimeout(() => {
+      mutationDebounceTimerId = null;
+      void SyncScheduler.handleLocalMutationDetected();
+    }, MUTATION_DEBOUNCE_MS);
+  };
+
+  const scheduleCountRefreshOnly = () => {
+    if (refreshDebounceTimerId !== null) {
+      window.clearTimeout(refreshDebounceTimerId);
+    }
+    refreshDebounceTimerId = window.setTimeout(() => {
+      refreshDebounceTimerId = null;
+      void SyncScheduler.refreshState();
+    }, 250);
+  };
+
+  // Hooks de Dexie:
+  // - SOLO nuevas operaciones creadas (`creating`) disparan sincronización automática.
+  // - Actualizaciones/borrados internos de outbox/media/conflictos solo refrescan contadores UI
+  //   para evitar bucles infinitos cuando PushSyncEngine actualiza estados/backoffs.
+  const onNewOutboxItem = () => {
+    window.setTimeout(scheduleMutationCheck, 100);
+  };
+  const onNewMediaItem = () => {
+    window.setTimeout(scheduleMutationCheck, 100);
+  };
+
+  try {
+    const outboxTable = db.outbox;
+    const mediaTable = db.media;
+    const conflictsTable = db.syncConflicts;
+
+    outboxTable.hook('creating', onNewOutboxItem);
+    outboxTable.hook('updating', scheduleCountRefreshOnly);
+    outboxTable.hook('deleting', scheduleCountRefreshOnly);
+    mediaTable.hook('creating', onNewMediaItem);
+    mediaTable.hook('updating', scheduleCountRefreshOnly);
+    conflictsTable.hook('creating', scheduleCountRefreshOnly);
+    conflictsTable.hook('updating', scheduleCountRefreshOnly);
+
+    attachedDbName = currentDbName;
+    detachDbHooks = () => {
+      try {
+        outboxTable.hook('creating').unsubscribe(onNewOutboxItem);
+        outboxTable.hook('updating').unsubscribe(scheduleCountRefreshOnly);
+        outboxTable.hook('deleting').unsubscribe(scheduleCountRefreshOnly);
+        mediaTable.hook('creating').unsubscribe(onNewMediaItem);
+        mediaTable.hook('updating').unsubscribe(scheduleCountRefreshOnly);
+        conflictsTable.hook('creating').unsubscribe(scheduleCountRefreshOnly);
+        conflictsTable.hook('updating').unsubscribe(scheduleCountRefreshOnly);
+      } catch {
+        // Ignorar si la instancia previa ya fue cerrada
+      }
+    };
+  } catch {
+    // Base de datos bloqueada temporalmente; se volverá a enlazar al desbloquear o autenticar
+  }
+}
+
+async function scheduleNextBackoffRetry(expectedEpoch: number): Promise<void> {
   clearRetryTimer();
-  if (!started || typeof window === 'undefined' || !snapshot.isOnline || !hasActiveAuthSession()) {
+  if (
+    !started ||
+    typeof window === 'undefined' ||
+    !snapshot.isOnline ||
+    !hasActiveAuthSession() ||
+    DatabaseManager.isLocked() ||
+    expectedEpoch !== sessionEpoch
+  ) {
     return;
   }
 
@@ -195,8 +431,11 @@ async function scheduleNextBackoffRetry(): Promise<void> {
     const scheduledOps = await db.outbox
       .filter((op) => op.estado === 'retryable' || op.estado === 'unknown_result')
       .toArray();
-    let earliestRetryMs: number | null = null;
+    if (expectedEpoch !== sessionEpoch) {
+      return;
+    }
 
+    let earliestRetryMs: number | null = null;
     for (const op of scheduledOps) {
       const canSchedule =
         op.estado === 'unknown_result' || op.intentos < MAX_PUSH_RETRY_ATTEMPTS;
@@ -215,7 +454,12 @@ async function scheduleNextBackoffRetry(): Promise<void> {
     const delayMs = Math.max(500, Math.min(earliestRetryMs - Date.now() + 250, 10 * 60 * 1000));
     retryTimerId = window.setTimeout(() => {
       retryTimerId = null;
-      if (started && hasActiveAuthSession() && (typeof navigator === 'undefined' || navigator.onLine)) {
+      if (
+        started &&
+        expectedEpoch === sessionEpoch &&
+        hasActiveAuthSession() &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
         void SyncScheduler.triggerSync('periodic_poll');
       }
     }, delayMs);
@@ -243,8 +487,14 @@ function resolveDetailedSyncState(params: {
   pullEndpointReady: boolean;
   lastCompletedSyncAt: string | null;
 }): DetailedSyncState {
-  const { isSyncing, authRequired, counts, pushEndpointReady, pullEndpointReady, lastCompletedSyncAt } =
-    params;
+  const {
+    isSyncing,
+    authRequired,
+    counts,
+    pushEndpointReady,
+    pullEndpointReady,
+    lastCompletedSyncAt
+  } = params;
 
   if (isSyncing) return 'syncing';
   if (authRequired) return 'auth_required';
@@ -421,6 +671,10 @@ async function readCountsFromIndexedDb(): Promise<{
       pendingOperationsCount: 0,
       confirmedOperationsCount: 0,
       failedOperationsCount: 0,
+      retryableOperationsCount: 0,
+      unknownResultOperationsCount: 0,
+      exhaustedOperationsCount: 0,
+      interventionRequiredCount: 0,
       pendingFilesCount: 0,
       failedFilesCount: 0,
       pendingConflictsCount: 0
@@ -531,8 +785,8 @@ async function tryRegisterProgressiveBackgroundSync(): Promise<void> {
       await syncManager.register('farmbovi-sync');
     }
   } catch {
-    // Background Sync no disponible o bloqueado por políticas del navegador;
-    // el planificador en primer plano garantiza la ejecución.
+    // Background Sync no disponible o bloqueado por políticas del navegador (ej. iOS Safari/Firefox);
+    // la recuperación en primer plano (arranque, online, visibilitychange/focus/pageshow) garantiza la ejecución.
   }
 }
 
@@ -546,7 +800,7 @@ export const SyncScheduler = {
 
   /**
    * Suscribe una vista/contexto a cambios reales de datos producidos por sincronización
-   * (tanto ciclos completos como descargas Pull parciales donde otra entidad tuvo error/conflicto).
+   * (tanto ciclos completos como descargas Pull parciales y sincronizaciones completadas en otra pestaña).
    */
   subscribeToDataUpdates(
     entities: readonly SyncEntityName[],
@@ -554,15 +808,18 @@ export const SyncScheduler = {
   ): () => void {
     const entitySet = new Set<SyncEntityName>(entities);
     let previousSyncAt = snapshot.lastCompletedSyncAt;
+    let previousDataChangeAt = snapshot.lastDataChangeAt;
     let previousCycleFinishedAt = snapshot.lastCycleResult?.finishedAt ?? null;
 
     return this.subscribe(() => {
       const nextSyncAt = snapshot.lastCompletedSyncAt;
+      const nextDataChangeAt = snapshot.lastDataChangeAt;
       const cycle = snapshot.lastCycleResult;
       const nextCycleFinishedAt = cycle?.finishedAt ?? null;
 
       if (nextSyncAt && nextSyncAt !== previousSyncAt) {
         previousSyncAt = nextSyncAt;
+        previousDataChangeAt = nextDataChangeAt;
         previousCycleFinishedAt = nextCycleFinishedAt;
         onDataUpdated();
         return;
@@ -570,6 +827,7 @@ export const SyncScheduler = {
 
       if (cycle && nextCycleFinishedAt && nextCycleFinishedAt !== previousCycleFinishedAt) {
         previousCycleFinishedAt = nextCycleFinishedAt;
+        previousDataChangeAt = nextDataChangeAt;
         const pullTouchedEntities = cycle.pull.some(
           (item) =>
             entitySet.has(item.entidad) &&
@@ -583,6 +841,12 @@ export const SyncScheduler = {
         if (pullTouchedEntities || pushTouchedState) {
           onDataUpdated();
         }
+        return;
+      }
+
+      if (nextDataChangeAt && nextDataChangeAt !== previousDataChangeAt) {
+        previousDataChangeAt = nextDataChangeAt;
+        onDataUpdated();
       }
     });
   },
@@ -595,16 +859,166 @@ export const SyncScheduler = {
     return started;
   },
 
+  getSessionEpoch(): number {
+    return sessionEpoch;
+  },
+
+  /** Utilidad para pruebas deterministas de rate limiting y enfriamiento. */
+  resetRateLimitsForTests(): void {
+    lastTriggerAttemptMs = {};
+    lastResumeTimestamp = 0;
+  },
+
+  /**
+   * Notifica cambios en el ciclo de vida de autenticación (login, logout, bloqueo,
+   * cambio de cuenta, desbloqueo offline o renovación de sesión).
+   * Garantiza aislamiento total entre cuentas y evita que un ciclo de la sesión previa
+   * sobrescriba indicadores o ejecute operaciones del nuevo usuario.
+   */
+  handleAuthSessionChanged(event: AuthSessionChangeEvent): void {
+    const previousUserId = activeSessionUserId;
+    const userChanged = event.userId !== previousUserId;
+    const sessionLost = !event.userId || (!event.hasOnlineSession && event.authMode !== 'offline-local');
+    const gainedOnlineSession =
+      Boolean(event.userId) &&
+      event.hasOnlineSession &&
+      (userChanged || !snapshot.isOnline || snapshot.authRequired || event.triggerSyncIfOnline === true);
+
+    activeSessionUserId = event.userId;
+
+    if (userChanged || sessionLost) {
+      sessionEpoch += 1;
+      stateReadSeq += 1;
+      latestCommittedStateSeq = stateReadSeq;
+      activeRunPromise = null;
+      activeRunId = 0;
+      queuedFollowUpTrigger = null;
+      lastTriggerAttemptMs = {};
+      clearRetryTimer();
+      clearPendingDebounceTimers();
+      SyncCrossTabLock.forceReleaseLocalLease();
+
+      // Restablecer estado derivado del usuario anterior antes de leer la BD del nuevo usuario
+      const baseOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const endpoints = SyncHttpClient.getEndpointAvailability();
+      const emptyCounts: SyncQueueCounts = {
+        pendingOperationsCount: 0,
+        confirmedOperationsCount: 0,
+        failedOperationsCount: 0,
+        retryableOperationsCount: 0,
+        unknownResultOperationsCount: 0,
+        exhaustedOperationsCount: 0,
+        interventionRequiredCount: 0,
+        pendingFilesCount: 0,
+        failedFilesCount: 0,
+        pendingConflictsCount: 0
+      };
+      const resolved = resolveStateAndDetail({
+        isOnline: baseOnline,
+        isSyncing: false,
+        authRequired: false,
+        counts: emptyCounts,
+        pushEndpointReady: endpoints.pushDisponible,
+        pullEndpointReady: endpoints.pullDisponible,
+        lastCompletedSyncAt: null,
+        lastErrorMessage: null
+      });
+
+      emitSnapshot({
+        ...snapshot,
+        state: resolved.state,
+        stateLabel: STATE_LABELS[resolved.state],
+        connectivityState: resolved.connectivityState,
+        connectivityLabel: CONNECTIVITY_LABELS[resolved.connectivityState],
+        syncState: resolved.syncState,
+        syncStateLabel: SYNC_STATE_LABELS[resolved.syncState],
+        statusDetail: resolved.statusDetail,
+        isOnline: baseOnline,
+        isSyncing: false,
+        authRequired: false,
+        counts: emptyCounts,
+        totalPendingWork: 0,
+        pushEndpointReady: endpoints.pushDisponible,
+        pullEndpointReady: endpoints.pullDisponible,
+        lastTrigger: event.userId ? 'auth_changed' : null,
+        lastAttemptAt: null,
+        lastCompletedSyncAt: null,
+        lastDataChangeAt: null,
+        lastCycleResult: null,
+        lastErrorMessage: null
+      });
+    }
+
+    // Re-enlazar hooks de Dexie si DatabaseManager cambió de base de datos por cuenta
+    attachDbHooksIfNeeded();
+
+    if (event.hasOnlineSession && event.userId) {
+      void this.refreshState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+      if (
+        started &&
+        gainedOnlineSession &&
+        (event.triggerSyncIfOnline ?? true) &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        void this.triggerSync('auth_changed');
+      }
+    } else {
+      void this.refreshState();
+    }
+  },
+
+  /**
+   * Procesa la notificación enviada por otra pestaña al terminar su ciclo de sincronización.
+   */
+  handleCrossTabSyncEvent(event: CrossTabSyncEvent): void {
+    const currentUserId = resolveActiveUserId();
+    if (event.userId && currentUserId && event.userId !== currentUserId) {
+      // Evento de otra cuenta: ignorar estrictamente
+      return;
+    }
+
+    const mySessionEpoch = sessionEpoch;
+    const isNewerCompleted =
+      event.allTasksCompleted &&
+      (!snapshot.lastCompletedSyncAt || event.finishedAt > snapshot.lastCompletedSyncAt);
+    const isNewerDataChange =
+      (event.hasDataChanges || event.allTasksCompleted) &&
+      (!snapshot.lastDataChangeAt || event.finishedAt > snapshot.lastDataChangeAt);
+
+    if (isNewerCompleted || isNewerDataChange) {
+      const commitSeq = ++stateReadSeq;
+      latestCommittedStateSeq = commitSeq;
+      if (mySessionEpoch === sessionEpoch) {
+        emitSnapshot({
+          ...snapshot,
+          lastCompletedSyncAt: isNewerCompleted
+            ? event.finishedAt
+            : snapshot.lastCompletedSyncAt,
+          lastDataChangeAt: isNewerDataChange ? event.finishedAt : snapshot.lastDataChangeAt
+        });
+      }
+    }
+
+    void this.refreshState(true);
+  },
+
   /**
    * Recalcula los contadores reales desde IndexedDB sin bloquear la UI.
+   * Protegido contra sobreescritura por lecturas o sesiones antiguas.
    */
   async refreshState(overrideOnline?: boolean): Promise<SyncSchedulerSnapshot> {
+    const mySessionEpoch = sessionEpoch;
+    const myReadSeq = ++stateReadSeq;
+
     const { counts, latestServerTimestamp } = await readCountsFromIndexedDb();
+
+    // Si cambió la sesión o un estado más reciente ya fue confirmado mientras leíamos IndexedDB, no sobrescribir
+    if (mySessionEpoch !== sessionEpoch || myReadSeq < latestCommittedStateSeq) {
+      return snapshot;
+    }
+
     const endpoints = SyncHttpClient.getEndpointAvailability();
-    const isOnline =
-      overrideOnline !== undefined
-        ? overrideOnline
-        : snapshot.isOnline;
+    const isOnline = overrideOnline !== undefined ? overrideOnline : snapshot.isOnline;
 
     const lastCompletedSyncAt =
       snapshot.lastCompletedSyncAt ??
@@ -622,8 +1036,10 @@ export const SyncScheduler = {
       pushEndpointReady: endpoints.pushDisponible,
       pullEndpointReady: endpoints.pullDisponible,
       lastCompletedSyncAt,
-      lastErrorMessage: effectiveAuthRequired ? snapshot.lastErrorMessage : snapshot.lastErrorMessage
+      lastErrorMessage: snapshot.lastErrorMessage
     });
+
+    latestCommittedStateSeq = myReadSeq;
 
     const next: SyncSchedulerSnapshot = {
       ...snapshot,
@@ -650,61 +1066,26 @@ export const SyncScheduler = {
 
   /**
    * Inicia el planificador y lo conecta a todos los puntos del ciclo de vida de la app:
-   * arranque, recuperación de red, reanudación de visibilidad/foco, cambios en IndexedDB
-   * y sondeo periódico en primer plano.
+   * arranque, recuperación de red, reanudación de visibilidad/foco/pageshow,
+   * mensajes de Background Sync del Service Worker, coordinación entre pestañas,
+   * cambios en IndexedDB y sondeo periódico en primer plano.
    */
   start(): void {
     if (started || typeof window === 'undefined') {
       return;
     }
     started = true;
+    activeSessionUserId = resolveActiveUserId();
 
-    const scheduleMutationCheck = () => {
-      if (mutationDebounceTimerId !== null) {
-        window.clearTimeout(mutationDebounceTimerId);
-      }
-      mutationDebounceTimerId = window.setTimeout(() => {
-        mutationDebounceTimerId = null;
-        void this.handleLocalMutationDetected();
-      }, MUTATION_DEBOUNCE_MS);
-    };
+    attachDbHooksIfNeeded();
 
-    let refreshDebounceTimerId: number | null = null;
-    const scheduleCountRefreshOnly = () => {
-      if (refreshDebounceTimerId !== null) {
-        window.clearTimeout(refreshDebounceTimerId);
-      }
-      refreshDebounceTimerId = window.setTimeout(() => {
-        refreshDebounceTimerId = null;
-        void this.refreshState();
-      }, 250);
-    };
-
-    // Hooks de Dexie:
-    // - SOLO nuevas operaciones creadas (`creating`) disparan sincronización automática.
-    // - Actualizaciones/borrados internos de outbox/media/conflictos solo refrescan contadores UI
-    //   para evitar bucles infinitos cuando PushSyncEngine actualiza estados/backoffs.
-    const onNewOutboxItem = () => {
-      window.setTimeout(scheduleMutationCheck, 100);
-    };
-    const onNewMediaItem = () => {
-      window.setTimeout(scheduleMutationCheck, 100);
-    };
-
-    db.outbox.hook('creating', onNewOutboxItem);
-    db.outbox.hook('updating', scheduleCountRefreshOnly);
-    db.outbox.hook('deleting', scheduleCountRefreshOnly);
-    db.media.hook('creating', onNewMediaItem);
-    db.media.hook('updating', scheduleCountRefreshOnly);
-    db.syncConflicts.hook('creating', scheduleCountRefreshOnly);
-    db.syncConflicts.hook('updating', scheduleCountRefreshOnly);
-
-    // 1. Recuperación de conexión de red
+    // 1. Recuperación y pérdida de conexión de red
     const handleOnline = () => {
       void this.triggerSync('online_recovered');
     };
 
     const handleOffline = () => {
+      clearRetryTimer();
       void this.refreshState(false);
     };
 
@@ -719,6 +1100,9 @@ export const SyncScheduler = {
 
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
+        const now = Date.now();
+        if (now - lastResumeTimestamp < RESUME_MIN_COOLDOWN_MS) return;
+        lastResumeTimestamp = now;
         void this.handleAppResumed();
       }
     };
@@ -729,8 +1113,28 @@ export const SyncScheduler = {
       if (probe.isOnline && wasOffline) {
         void this.triggerSync('online_recovered');
       } else if (!probe.isOnline && snapshot.isOnline) {
+        clearRetryTimer();
         void this.refreshState(false);
       }
+    });
+
+    // 4. Mensajes del Service Worker (`BACKGROUND_SYNC_REQUESTED`)
+    const handleServiceWorkerMessage = (event: MessageEvent<{ type?: string }>) => {
+      if (event.data?.type === 'BACKGROUND_SYNC_REQUESTED') {
+        void this.handleBackgroundSyncRequested();
+      }
+    };
+    const swContainer =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? navigator.serviceWorker
+        : null;
+    if (swContainer && typeof swContainer.addEventListener === 'function') {
+      swContainer.addEventListener('message', handleServiceWorkerMessage as EventListener);
+    }
+
+    // 5. Coordinación entre pestañas (BroadcastChannel + respaldo localStorage)
+    const unsubscribeCrossTab = SyncCrossTabChannel.subscribe((event) => {
+      this.handleCrossTabSyncEvent(event);
     });
 
     window.addEventListener('online', handleOnline);
@@ -739,7 +1143,7 @@ export const SyncScheduler = {
     window.addEventListener('focus', handleResumeCheck);
     window.addEventListener('pageshow', handlePageShow);
 
-    // 4. Sondeo periódico en primer plano (independiente de Background Sync)
+    // 6. Sondeo periódico en primer plano (independiente de Background Sync)
     pollTimerId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void this.handlePeriodicPoll();
@@ -747,15 +1151,16 @@ export const SyncScheduler = {
     }, FOREGROUND_POLL_INTERVAL_MS);
 
     cleanupLifecycleListeners = () => {
-      db.outbox.hook('creating').unsubscribe(onNewOutboxItem);
-      db.outbox.hook('updating').unsubscribe(scheduleCountRefreshOnly);
-      db.outbox.hook('deleting').unsubscribe(scheduleCountRefreshOnly);
-      db.media.hook('creating').unsubscribe(onNewMediaItem);
-      db.media.hook('updating').unsubscribe(scheduleCountRefreshOnly);
-      db.syncConflicts.hook('creating').unsubscribe(scheduleCountRefreshOnly);
-      db.syncConflicts.hook('updating').unsubscribe(scheduleCountRefreshOnly);
+      detachDbHooks?.();
+      detachDbHooks = null;
+      attachedDbName = null;
 
       unsubscribeConnectivity();
+      unsubscribeCrossTab();
+      if (swContainer && typeof swContainer.removeEventListener === 'function') {
+        swContainer.removeEventListener('message', handleServiceWorkerMessage as EventListener);
+      }
+
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleResumeCheck);
@@ -767,36 +1172,40 @@ export const SyncScheduler = {
         pollTimerId = null;
       }
       clearRetryTimer();
-      if (mutationDebounceTimerId !== null) {
-        window.clearTimeout(mutationDebounceTimerId);
-        mutationDebounceTimerId = null;
-      }
-      if (refreshDebounceTimerId !== null) {
-        window.clearTimeout(refreshDebounceTimerId);
-        refreshDebounceTimerId = null;
-      }
+      clearPendingDebounceTimers();
     };
 
-    // 5. Revisión inmediata al iniciar GanaBivi
+    // 7. Revisión inmediata al iniciar GanaBivi
     void this.handleAppStartup();
   },
 
   stop(): void {
+    queuedFollowUpTrigger = null;
+    lastTriggerAttemptMs = {};
+    lastResumeTimestamp = 0;
+    activeSessionUserId = null;
+    clearRetryTimer();
+    clearPendingDebounceTimers();
     if (!started) return;
     started = false;
-    clearRetryTimer();
     cleanupLifecycleListeners?.();
     cleanupLifecycleListeners = null;
   },
 
   async handleAppStartup(): Promise<void> {
-    // 1. Recuperar cualquier operación Outbox o archivo multimedia interrumpido en un cierre previo
-    //    (incluso si la app reabre sin conexión)
+    const mySessionEpoch = sessionEpoch;
+    attachDbHooksIfNeeded();
+
+    // 1. Recuperar integridad local tras cualquier cierre inesperado (operaciones `processing`,
+    //    archivos `subiendo`, trabajos IA interrumpidos y desalineaciones entidad<->Outbox<->conflicto)
     await Promise.all([
-      OutboxRepository.recoverInterruptedOperations(new Set()),
+      StorageMonitor.verifyAndRecoverIntegrity(new Set()),
       MediaSyncEngine.recoverInterruptedUploads()
     ]);
-    // 2. Solicitar almacenamiento persistente del navegador para proteger IndexedDB
+
+    if (mySessionEpoch !== sessionEpoch) return;
+
+    // 2. Solicitar almacenamiento persistente del navegador y revisar cuota
     void StorageMonitor.initPersistenceAndCheck();
 
     // Sin sesión JWT/cookie activa no iniciar sondeos automáticos contra endpoints protegidos
@@ -806,16 +1215,19 @@ export const SyncScheduler = {
     }
 
     const probe = await ConnectivityService.checkBackendAvailability();
+    if (mySessionEpoch !== sessionEpoch) return;
+
     const current = await this.refreshState(probe.isOnline);
+    if (mySessionEpoch !== sessionEpoch) return;
 
     if (probe.isOnline) {
       if (
-        current.totalPendingWork > 0 ||
+        hasActionableSyncWork(current.counts) ||
         (current.pushEndpointReady && current.pullEndpointReady)
       ) {
         await this.triggerSync('startup');
       } else {
-        void scheduleNextBackoffRetry();
+        void scheduleNextBackoffRetry(mySessionEpoch);
       }
     } else if (current.totalPendingWork > 0) {
       await tryRegisterProgressiveBackgroundSync();
@@ -823,21 +1235,46 @@ export const SyncScheduler = {
   },
 
   async handleAppResumed(): Promise<void> {
+    const mySessionEpoch = sessionEpoch;
+    attachDbHooksIfNeeded();
+
     if (!hasActiveAuthSession()) {
       await this.refreshState();
       return;
     }
 
     const probe = await ConnectivityService.checkBackendAvailability();
-    const current = await this.refreshState(probe.isOnline);
+    if (mySessionEpoch !== sessionEpoch) return;
 
-    if (probe.isOnline && current.totalPendingWork > 0) {
+    const current = await this.refreshState(probe.isOnline);
+    if (mySessionEpoch !== sessionEpoch) return;
+
+    // Al volver de segundo plano comprobamos SIEMPRE el estado real (pendientes, unknown_result,
+    // fallidas/reintentables y cambios remotos Pull) si hay conectividad y sesión activa.
+    if (
+      probe.isOnline &&
+      (hasActionableSyncWork(current.counts) ||
+        (current.pushEndpointReady && current.pullEndpointReady))
+    ) {
       await this.triggerSync('app_resumed');
+    } else if (!probe.isOnline && current.totalPendingWork > 0) {
+      await tryRegisterProgressiveBackgroundSync();
     }
   },
 
+  async handleBackgroundSyncRequested(): Promise<void> {
+    if (!hasActiveAuthSession() || DatabaseManager.isLocked()) {
+      await this.refreshState();
+      return;
+    }
+    await this.triggerSync('background_sync');
+  },
+
   async handleLocalMutationDetected(): Promise<void> {
-    if (activeRunPromise) return;
+    if (activeRunPromise) {
+      queueFollowUpTrigger('local_mutation');
+      return;
+    }
     const current = await this.refreshState();
     if (current.totalPendingWork === 0) return;
 
@@ -857,7 +1294,7 @@ export const SyncScheduler = {
   },
 
   async handlePeriodicPoll(): Promise<void> {
-    if (!hasActiveAuthSession() || activeRunPromise) {
+    if (!hasActiveAuthSession() || activeRunPromise || DatabaseManager.isLocked()) {
       return;
     }
 
@@ -866,7 +1303,7 @@ export const SyncScheduler = {
 
     if (
       probe.isOnline &&
-      (current.totalPendingWork > 0 ||
+      (hasActionableSyncWork(current.counts) ||
         (current.pushEndpointReady && current.pullEndpointReady))
     ) {
       await this.triggerSync('periodic_poll');
@@ -901,27 +1338,55 @@ export const SyncScheduler = {
   },
 
   /**
-   * Ejecuta un ciclo único de sincronización evitando concurrencia simultánea.
+   * Ejecuta un ciclo único de sincronización evitando concurrencia simultánea,
+   * respetando límites de frecuencia, aislamiento por usuario y protección contra
+   * sobreescritura por sincronizaciones antiguas.
    */
   async triggerSync(reason: SyncTriggerReason): Promise<FullSyncCycleResult | null> {
+    if (DatabaseManager.isLocked()) {
+      await this.refreshState();
+      return null;
+    }
+
     if (activeRunPromise) {
-      // Si ya hay una sincronización en curso, registrar seguimiento único sin duplicar procesos
-      if (reason === 'local_mutation' || reason === 'manual' || reason === 'online_recovered') {
-        queuedFollowUpTrigger = reason;
-      }
+      // Si ya hay una sincronización en curso, registrar seguimiento único priorizado sin duplicar procesos
+      queueFollowUpTrigger(reason);
       return await activeRunPromise;
     }
 
+    if (shouldThrottleTrigger(reason)) {
+      return null;
+    }
+
+    const mySessionEpoch = sessionEpoch;
+    const expectedUserId = resolveActiveUserId();
+    lastTriggerAttemptMs[reason] = Date.now();
+
     const probe = await ConnectivityService.checkBackendAvailability();
+    if (mySessionEpoch !== sessionEpoch) {
+      return null;
+    }
     if (!probe.isOnline) {
       await this.refreshState(false);
       await tryRegisterProgressiveBackgroundSync();
       return null;
     }
 
-    activeRunPromise = (async () => {
+    // Otra llamada pudo iniciar mientras esperábamos el probe de conectividad
+    if (activeRunPromise) {
+      queueFollowUpTrigger(reason);
+      return await activeRunPromise;
+    }
+
+    const myRunId = ++syncRunSeq;
+    activeRunId = myRunId;
+
+    const runPromise = (async () => {
       const attemptAt = new Date().toISOString();
       const preCounts = await readCountsFromIndexedDb();
+      if (mySessionEpoch !== sessionEpoch) {
+        return null;
+      }
       const endpoints = SyncHttpClient.getEndpointAvailability();
 
       const syncingDetail = resolveStateAndDetail({
@@ -933,6 +1398,9 @@ export const SyncScheduler = {
         lastCompletedSyncAt: snapshot.lastCompletedSyncAt,
         lastErrorMessage: null
       });
+
+      const preCommitSeq = ++stateReadSeq;
+      latestCommittedStateSeq = preCommitSeq;
 
       emitSnapshot({
         ...snapshot,
@@ -958,17 +1426,41 @@ export const SyncScheduler = {
 
       let cycleResult: FullSyncCycleResult | null = null;
       let cycleError: string | null = null;
+      let skippedByOtherTab = false;
 
       try {
         cycleResult = await SyncEngine.sync({
           ignoreReconciliationBackoff:
-            reason === 'online_recovered' || reason === 'manual' || reason === 'startup'
+            reason === 'online_recovered' ||
+            reason === 'manual' ||
+            reason === 'startup' ||
+            reason === 'app_resumed' ||
+            reason === 'auth_changed' ||
+            reason === 'background_sync',
+          expectedUserId,
+          isSessionStillValid: () => mySessionEpoch === sessionEpoch
         });
+
+        if (mySessionEpoch !== sessionEpoch) {
+          return null;
+        }
+
         if (!cycleResult) {
-          const isNowOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-          cycleError = isNowOffline
-            ? null
-            : 'No fue posible completar el ciclo de sincronización.';
+          const skipReason = SyncEngine.getLastSkipReason();
+          if (skipReason === 'session_changed') {
+            return null;
+          }
+          if (skipReason === 'locked_by_other_tab') {
+            skippedByOtherTab = true;
+            cycleError = null;
+          } else {
+            const isNowOffline =
+              skipReason === 'offline' ||
+              (typeof navigator !== 'undefined' && !navigator.onLine);
+            cycleError = isNowOffline
+              ? null
+              : 'No fue posible completar el ciclo de sincronización.';
+          }
         } else if (cycleResult.authRequired || cycleResult.push.status === 'auth_required') {
           cycleError =
             'Sesión expirada (401). Inicia sesión nuevamente para continuar sincronizando.';
@@ -978,19 +1470,33 @@ export const SyncScheduler = {
           if (!endpoints.pushDisponible || !endpoints.pullDisponible) {
             cycleError = null; // Pendiente de endpoints en backend, no es error fatal
           } else if (!cycleResult.pushCompleted) {
-            cycleError = 'El envío saliente (Push) finalizó con elementos pendientes o con error.';
+            cycleError =
+              'El envío saliente (Push) finalizó con elementos pendientes o con error.';
           } else if (!cycleResult.pullCompleted) {
             cycleError = 'La descarga incremental (Pull) no completó todas las entidades.';
           }
         }
       } catch (err) {
+        if (mySessionEpoch !== sessionEpoch) {
+          return null;
+        }
         cycleError =
           err instanceof Error ? err.message : 'Error inesperado durante la sincronización.';
       } finally {
-        activeRunPromise = null;
+        if (activeRunId === myRunId) {
+          activeRunPromise = null;
+          activeRunId = 0;
+        }
+      }
+
+      if (mySessionEpoch !== sessionEpoch) {
+        return null;
       }
 
       const postData = await readCountsFromIndexedDb();
+      if (mySessionEpoch !== sessionEpoch) {
+        return null;
+      }
       const postEndpoints = SyncHttpClient.getEndpointAvailability();
 
       const cycleWentOffline =
@@ -1032,6 +1538,9 @@ export const SyncScheduler = {
         lastErrorMessage: cycleError
       });
 
+      const postCommitSeq = ++stateReadSeq;
+      latestCommittedStateSeq = postCommitSeq;
+
       emitSnapshot({
         ...snapshot,
         state: resolved.state,
@@ -1040,7 +1549,9 @@ export const SyncScheduler = {
         connectivityLabel: CONNECTIVITY_LABELS[resolved.connectivityState],
         syncState: resolved.syncState,
         syncStateLabel: SYNC_STATE_LABELS[resolved.syncState],
-        statusDetail: resolved.statusDetail,
+        statusDetail: skippedByOtherTab
+          ? 'Otra pestaña está sincronizando los datos en este momento.'
+          : resolved.statusDetail,
         isOnline: postOnline,
         isSyncing: false,
         authRequired: cycleAuthRequired,
@@ -1049,11 +1560,21 @@ export const SyncScheduler = {
           postData.counts.pendingOperationsCount + postData.counts.pendingFilesCount,
         pushEndpointReady: postEndpoints.pushDisponible,
         pullEndpointReady: postEndpoints.pullDisponible,
-        lastCycleResult: cycleResult,
+        lastCycleResult: cycleResult ?? snapshot.lastCycleResult,
         lastCompletedSyncAt: verifiedCompletedAt,
         lastDataChangeAt: nextDataChangeAt,
         lastErrorMessage: cycleError
       });
+
+      if (cycleResult) {
+        SyncCrossTabChannel.publish({
+          type: 'SYNC_CYCLE_COMPLETED',
+          userId: expectedUserId,
+          finishedAt: cycleResult.finishedAt,
+          hasDataChanges: cycleResult.hasDataChanges,
+          allTasksCompleted: cycleResult.allTasksCompleted
+        });
+      }
 
       if (cycleAuthRequired) {
         clearRetryTimer();
@@ -1062,17 +1583,20 @@ export const SyncScheduler = {
         clearRetryTimer();
         await tryRegisterProgressiveBackgroundSync();
       } else {
-        void scheduleNextBackoffRetry();
+        void scheduleNextBackoffRetry(mySessionEpoch);
       }
 
       return cycleResult;
     })();
 
-    const result = await activeRunPromise;
+    activeRunPromise = runPromise;
+    const result = await runPromise;
 
-    if (queuedFollowUpTrigger) {
+    if (mySessionEpoch === sessionEpoch && queuedFollowUpTrigger) {
       const nextReason = queuedFollowUpTrigger;
       queuedFollowUpTrigger = null;
+      // Permitir el seguimiento inmediato encolado por mutación/manual/online sin esperar cooldown duplicado
+      delete lastTriggerAttemptMs[nextReason];
       return await this.triggerSync(nextReason);
     }
 
