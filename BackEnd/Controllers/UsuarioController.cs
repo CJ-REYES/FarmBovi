@@ -43,8 +43,8 @@ public sealed record UsuarioResponse(
 public sealed class UsuarioController(
     FarmDbContext db,
     RanchAccessService access,
-    ProfilePhotoStorageService? photoStorage = null,
-    IDeviceSessionService? sessionService = null) : ControllerBase
+    IDeviceSessionService sessionService,
+    ProfilePhotoStorageService? photoStorage = null) : ControllerBase
 {
     private static readonly PasswordHasher<Usuario> Hasher = new();
 
@@ -130,34 +130,15 @@ public sealed class UsuarioController(
         if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
         if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
-        if (string.IsNullOrWhiteSpace(input.ContrasenaActual) ||
-            Hasher.VerifyHashedPassword(item, item.Contrasena, input.ContrasenaActual) == PasswordVerificationResult.Failed)
-        {
-            return this.ValidationError("La contraseña actual no es correcta.", "contrasenaActual");
-        }
-
         if (string.IsNullOrWhiteSpace(input.NuevaContrasena) || input.NuevaContrasena.Length < 8)
             return this.ValidationError("La nueva contraseña debe tener al menos 8 caracteres.", "nuevaContrasena");
 
-        if (string.Equals(input.ContrasenaActual, input.NuevaContrasena, StringComparison.Ordinal))
-            return this.ValidationError("La nueva contraseña debe ser distinta a la contraseña actual.", "nuevaContrasena");
+        if (ValidatePasswordChange(item, input.ContrasenaActual, input.NuevaContrasena, "nuevaContrasena") is { } error)
+            return error;
 
         item.Contrasena = Hasher.HashPassword(item, input.NuevaContrasena);
         item.VersionRegistro += 1;
-        await db.SaveChangesAsync(ct);
-
-        // Revocar todas las demás sesiones activas del usuario al cambiar su contraseña
-        if (sessionService is not null)
-        {
-            var currentSessionId = DeviceSessionService.GetSessionId(User);
-            await sessionService.RevokeAllUserSessionsAsync(
-                me,
-                exceptSessionId: currentSessionId,
-                reason: "Cambio de contraseña realizado por el usuario; otras sesiones invalidadas.",
-                eventType: "PASSWORD_CHANGED_SESSIONS_REVOKED",
-                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
-                ct: ct);
-        }
+        await SavePasswordChangeAsync(me, ct);
 
         return Ok(new OperationMessageResponse("Contraseña actualizada correctamente."));
     }
@@ -257,7 +238,8 @@ public sealed class UsuarioController(
         if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var adminRanchIds = access.AdminRanchIds(me);
         var visibleUserIds = db.UsuarioRanchos.AsNoTracking()
-            .Where(ur => ur.FechaBaja == null && adminRanchIds.Contains(ur.IdRancho))
+            .Where(ur => ur.FechaBaja == null && ur.Estado.ToLower() == "activo" &&
+                         adminRanchIds.Contains(ur.IdRancho))
             .Select(ur => ur.IdUsuario);
         var users = await db.Usuarios.AsNoTracking()
             .Where(u => u.IdUsuario == me || visibleUserIds.Contains(u.IdUsuario))
@@ -307,13 +289,8 @@ public sealed class UsuarioController(
             return this.ForbiddenProblem("No puedes cambiar el estado de tu propia cuenta.");
 
         var passwordChanged = !string.IsNullOrWhiteSpace(input.Contrasena);
-        if (passwordChanged)
-        {
-            // Cambio de contraseña propio: exige la contraseña vigente.
-            if (string.IsNullOrWhiteSpace(input.ContrasenaActual) ||
-                Hasher.VerifyHashedPassword(item, item.Contrasena, input.ContrasenaActual) == PasswordVerificationResult.Failed)
-                return this.ValidationError("La contraseña actual no es correcta.", "contrasenaActual");
-        }
+        if (passwordChanged && ValidatePasswordChange(item, input.ContrasenaActual, input.Contrasena!, "contrasena") is { } error)
+            return error;
 
         item.Nombre = input.Nombre.Trim();
         item.Correo = input.Correo.Trim().ToLowerInvariant();
@@ -323,22 +300,14 @@ public sealed class UsuarioController(
 
         try
         {
-            await db.SaveChangesAsync(ct);
+            if (passwordChanged)
+                await SavePasswordChangeAsync(me, ct);
+            else
+                await db.SaveChangesAsync(ct);
         }
         catch (DbUpdateException)
         {
             return this.ConflictProblem("Ya existe un usuario con ese correo.");
-        }
-
-        if (passwordChanged && sessionService is not null)
-        {
-            await sessionService.RevokeAllUserSessionsAsync(
-                item.IdUsuario,
-                exceptSessionId: DeviceSessionService.GetSessionId(User),
-                reason: "Contraseña actualizada; demás sesiones revocadas.",
-                eventType: "PASSWORD_CHANGED_SESSIONS_REVOKED",
-                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
-                ct: ct);
         }
 
         return NoContent();
@@ -348,4 +317,25 @@ public sealed class UsuarioController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public IActionResult Delete(Guid id) => this.ForbiddenProblem("La eliminación de una cuenta requiere autoridad global.");
+
+    private ActionResult? ValidatePasswordChange(Usuario user, string? current, string replacement, string replacementField)
+    {
+        if (string.IsNullOrWhiteSpace(current) ||
+            Hasher.VerifyHashedPassword(user, user.Contrasena, current) == PasswordVerificationResult.Failed)
+            return this.ValidationError("La contraseña actual no es correcta.", "contrasenaActual");
+
+        return string.Equals(current, replacement, StringComparison.Ordinal)
+            ? this.ValidationError("La nueva contraseña debe ser distinta a la contraseña actual.", replacementField)
+            : null;
+    }
+
+    // DeviceSessionService comparte el DbContext y guarda la contraseña y las revocaciones en la misma operación.
+    private Task SavePasswordChangeAsync(Guid holderId, CancellationToken ct) =>
+        sessionService.RevokeAllUserSessionsAsync(
+            holderId,
+            exceptSessionId: DeviceSessionService.GetSessionId(User),
+            reason: "Cambio de contraseña realizado por el titular; otras sesiones invalidadas.",
+            eventType: "PASSWORD_CHANGED_SESSIONS_REVOKED",
+            ipOrigen: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ct: ct);
 }

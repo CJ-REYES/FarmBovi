@@ -157,8 +157,8 @@ public sealed class RanchAccessService(FarmDbContext db)
     /// <list type="bullet">
     /// <item>Impide vincular unilateralmente usuarios que pertenecen a ranchos ajenos (anti-BOLA cross-tenant).</item>
     /// <item>Impide apropiarse de cuentas externas sin rancho (anti-enumeración y anti-takeover).</item>
-    /// <item>Permite: (1) auto-referencia del admin, (2) usuarios cuyos ranchos activos pertenecen todos al ámbito
-    /// administrativo del actor, o (3) reactivar una membresía histórica previa en el mismo rancho.</item>
+    /// <item>Exige una cuenta global activa. Permite al propio administrador, a una cuenta con todos sus ranchos
+    /// activos dentro del ámbito del actor o a un exmiembro del mismo rancho sin otros ranchos activos.</item>
     /// </list>
     /// </summary>
     public async Task<bool> CanAssignUserToRanchAsync(
@@ -176,9 +176,9 @@ public sealed class RanchAccessService(FarmDbContext db)
         if (targetUserId == actorId)
             return true;
 
-        var targetUserExists = await db.Usuarios.AsNoTracking()
-            .AnyAsync(u => u.IdUsuario == targetUserId, ct);
-        if (!targetUserExists)
+        var targetAccountActive = await db.Usuarios.AsNoTracking()
+            .AnyAsync(u => u.IdUsuario == targetUserId && u.Estado.ToLower() == "activo", ct);
+        if (!targetAccountActive)
             return false;
 
         var adminRanchIds = await AdminRanchIds(actorId).Distinct().ToListAsync(ct);

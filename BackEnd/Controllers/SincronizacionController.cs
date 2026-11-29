@@ -600,16 +600,8 @@ public sealed partial class SincronizacionController(
         if (idRancho == Guid.Empty)
             return this.ValidationError("El identificador del rancho (idRancho) es obligatorio.", nameof(OperacionSyncRequest.IdRancho));
 
-        var tieneMembresia = await (from ur in db.UsuarioRanchos.AsNoTracking()
-                                    join r in db.Ranchos.AsNoTracking() on ur.IdRancho equals r.IdRancho
-                                    where ur.IdUsuario == idUsuario
-                                       && ur.IdRancho == idRancho
-                                       && ur.Estado.ToLower() == "activo"
-                                       && ur.FechaBaja == null
-                                       && r.EliminadoEn == null
-                                    select ur.IdUsuarioRancho).AnyAsync(ct);
-
-        if (!tieneMembresia)
+        var access = new RanchAccessService(db);
+        if (!await access.CanAccessAsync(idUsuario, idRancho, ct))
         {
             return this.ForbiddenProblem("No tienes membresía activa en el rancho solicitado.");
         }

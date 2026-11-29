@@ -68,11 +68,8 @@ public sealed partial class SincronizacionController
 
         if (requestedRanchId == Guid.Empty)
         {
-            var activeRanchIds = await db.UsuarioRanchos.AsNoTracking()
-                .Where(ur => ur.IdUsuario == idUsuario && ur.FechaBaja == null &&
-                             ur.Estado.ToLower() == "activo")
-                .Join(db.Ranchos.AsNoTracking().Where(r => r.EliminadoEn == null),
-                    ur => ur.IdRancho, r => r.IdRancho, (ur, r) => ur.IdRancho)
+            var access = new RanchAccessService(db);
+            var activeRanchIds = await access.ActiveRanchIds(idUsuario)
                 .Distinct()
                 .OrderBy(id => id)
                 .Take(2)
