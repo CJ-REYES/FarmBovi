@@ -71,14 +71,19 @@ export function registerGanaBiviServiceWorker(): void {
 
   // Capturar si ya existía un controlador previo antes de registrar:
   // evita recargar inesperadamente la página durante la PRIMERA instalación (`clients.claim()`),
-  // pero garantiza recarga limpia cuando una nueva versión reemplaza a una versión anterior.
-  const hadInitialController = Boolean(navigator.serviceWorker.controller);
+  // pero marca `hadController = true` al primer control para que una actualización posterior
+  // dentro de la misma sesión SPA SÍ recargue limpiamente la nueva versión.
+  let hadController = Boolean(navigator.serviceWorker.controller);
 
   // Recargar una única vez cuando un nuevo Service Worker reemplaza al controlador anterior,
   // esperando a que termine cualquier sincronización activa para no interrumpir operaciones locales.
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadInitialController || refreshing) return;
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (refreshing) return;
     refreshing = true;
     reloadSafelyAfterSync();
   });

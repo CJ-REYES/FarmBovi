@@ -45,22 +45,26 @@ const DEVICE_ID_STORAGE_KEY = 'farmbovi_device_id';
 let fallbackDeviceId: string | null = null;
 
 export function getOrCreateDeviceId(): string {
-  const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
-  if (nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)) {
-    return nativeDeviceId;
-  }
   if (typeof window !== 'undefined') {
     try {
       const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
       if (existing && /^[A-Za-z0-9._:@-]{3,120}$/.test(existing)) {
         return existing;
       }
-      const generated = `pwa-web-${generateUuid()}`;
+      const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
+      const generated =
+        nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)
+          ? nativeDeviceId
+          : `pwa-web-${generateUuid()}`;
       window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
       return generated;
     } catch {
       // Continuar con identificador de memoria si localStorage no está disponible
     }
+  }
+  const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
+  if (nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)) {
+    return nativeDeviceId;
   }
   if (!fallbackDeviceId) {
     fallbackDeviceId = `pwa-web-${generateUuid()}`;

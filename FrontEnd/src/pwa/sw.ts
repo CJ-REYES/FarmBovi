@@ -183,7 +183,7 @@ sw.addEventListener('message', (event: SwMessageEvent) => {
   if (!data?.type) return;
 
   if (data.type === 'SKIP_WAITING') {
-    void sw.skipWaiting();
+    event.waitUntil(sw.skipWaiting());
     return;
   }
 
