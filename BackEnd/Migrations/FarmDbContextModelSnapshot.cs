@@ -114,6 +114,13 @@ namespace FarmBovi.Api.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("varchar(50)");
 
+                    b.Property<string>("AreteNormalizado")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasComputedColumnSql("TRIM(`Arete`)", true)
+                        .UseCollation("utf8mb4_unicode_ci");
+
                     b.Property<DateTime>("CreadoEn")
                         .HasColumnType("datetime(6)");
 
@@ -170,14 +177,15 @@ namespace FarmBovi.Api.Migrations
 
                     b.HasKey("IdAnimal");
 
+                    b.HasIndex("AreteNormalizado")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Animal_AreteNormalizado");
+
                     b.HasIndex("IdAutor");
 
                     b.HasIndex("IdLote");
 
                     b.HasIndex("Procedencia");
-
-                    b.HasIndex("IdRancho", "Arete")
-                        .IsUnique();
 
                     b.HasIndex("IdRancho", "EliminadoEn");
 

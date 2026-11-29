@@ -293,7 +293,7 @@ export default function RanchTransferModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Sin conexión: el traslado entre ranchos requiere conexión al servidor para validar permisos y evitar aretes o lotes duplicados en el rancho destino.
+                Sin conexión: el traslado entre ranchos requiere conexión al servidor para validar permisos y la ubicación de destino.
               </span>
             </div>
           )}

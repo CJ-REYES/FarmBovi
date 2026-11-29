@@ -24,24 +24,16 @@ import type {
   RanchOption
 } from '../types/cattle';
 import {
+  CattleValidationError,
   getTodayDateString,
   normalizeAnimalEstado,
   normalizeAnimalSex,
   normalizeCattleInput,
   toDateInputValue,
-  validateCattleInput,
-  type CattleValidationErrors
+  validateCattleInput
 } from './cattle.validation';
 
-export class CattleValidationError extends Error {
-  readonly fieldErrors: CattleValidationErrors;
-
-  constructor(message: string, fieldErrors: CattleValidationErrors) {
-    super(message);
-    this.name = 'CattleValidationError';
-    this.fieldErrors = fieldErrors;
-  }
-}
+export { CattleValidationError } from './cattle.validation';
 
 export interface CattleMutationResult {
   animal: Cattle;
@@ -385,14 +377,9 @@ export const CattleService = {
   async create(rawInput: CattleInput): Promise<CattleMutationResult> {
     const normalized = normalizeCattleInput(rawInput);
     const catalogs = await this.loadCatalogsFromLocal();
-    const duplicate = normalized.idRancho
-      ? await CattleRepository.getByAreteInRanch(normalized.idRancho, normalized.arete)
-      : undefined;
-
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
-      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
-      duplicateAreteExists: Boolean(duplicate)
+      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined
     });
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -448,14 +435,9 @@ export const CattleService = {
     });
 
     const catalogs = await this.loadCatalogsFromLocal();
-    const duplicate = normalized.idRancho
-      ? await CattleRepository.getByAreteInRanch(normalized.idRancho, normalized.arete, existing.id)
-      : undefined;
-
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
-      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
-      duplicateAreteExists: Boolean(duplicate)
+      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined
     });
 
     if (Object.keys(fieldErrors).length > 0) {

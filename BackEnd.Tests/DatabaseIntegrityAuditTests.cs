@@ -40,11 +40,12 @@ public sealed class DatabaseIntegrityAuditTests
             "El modelo EF Core tiene cambios pendientes sin migración.");
 
         var migrations = db.Database.GetMigrations().ToList();
-        Assert.Equal(12, migrations.Count);
+        Assert.Equal(13, migrations.Count);
         Assert.Equal("20261116071310_InitialMySqlModels", migrations[0]);
         Assert.Equal("20261116232038_AddSincronizacionYAuditoriaModels", migrations[1]);
         Assert.Equal("20261127085725_ExpandAnimalProcedenciaCatalog", migrations[10]);
         Assert.Equal("20261129070643_HardenDatabaseIntegrityAndAudit", migrations[11]);
+        Assert.Equal("20261129224724_EnforceGlobalAnimalEarTag", migrations[12]);
 
         // Orden cronológico estricto sin duplicados
         Assert.Equal(migrations.Count, migrations.Distinct(StringComparer.Ordinal).Count());
@@ -306,11 +307,10 @@ public sealed class MariaDbDatabaseIntegrityIntegrationTests
             {
                 await db.Database.MigrateAsync();
                 Assert.False(db.Database.HasPendingModelChanges());
-                var applied = (await db.Database.GetAppliedMigrationsAsync()).ToList();
-                Assert.Equal(12, applied.Count);
+                Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync());
             }
 
-            // 2. Instalación existente en BD 2 (hasta la penúltima migración) + datos reales + referencia huérfana en EventoSeguridadSesion
+            // 2. Instalación existente anterior al endurecimiento, con datos y una referencia huérfana en EventoSeguridadSesion.
             var userId = Guid.NewGuid();
             var ranchId = Guid.NewGuid();
             var loteId = Guid.NewGuid();

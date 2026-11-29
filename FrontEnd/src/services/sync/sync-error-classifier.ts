@@ -206,6 +206,7 @@ export function classifySyncError(
       const conflictType = typeof body?.tipoConflicto === 'string' ? body.tipoConflicto : '';
       if (
         conflictType === 'DUPLICATE_OR_INVALID_REFERENCE' ||
+        conflictType === 'EAR_TAG_UNAVAILABLE' ||
         conflictType === 'CONSTRAINT_VIOLATION' ||
         conflictType === 'IDEMPOTENCY_HASH_MISMATCH'
       ) {

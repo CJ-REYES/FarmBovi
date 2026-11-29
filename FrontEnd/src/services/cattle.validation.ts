@@ -26,6 +26,15 @@ export type CattleValidationField =
 
 export type CattleValidationErrors = Partial<Record<CattleValidationField, string>>;
 
+export const EAR_TAG_UNAVAILABLE_MESSAGE = 'El arete indicado no está disponible. Revisa la identificación del bovino.';
+
+export class CattleValidationError extends Error {
+  constructor(message: string, readonly fieldErrors: CattleValidationErrors) {
+    super(message);
+    this.name = 'CattleValidationError';
+  }
+}
+
 const GUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -213,7 +222,6 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
 export interface ValidateCattleContext {
   ranches?: RanchOption[];
   lots?: LotOption[];
-  duplicateAreteExists?: boolean;
   today?: string;
 }
 
@@ -263,8 +271,6 @@ export function validateCattleInput(
     errors.arete = 'El arete / identificación del animal es obligatorio.';
   } else if (arete.length > ANIMAL_FIELD_LIMITS.areteMax) {
     errors.arete = `El arete no puede exceder ${ANIMAL_FIELD_LIMITS.areteMax} caracteres.`;
-  } else if (context.duplicateAreteExists) {
-    errors.arete = 'Ya existe un animal activo con este arete en el mismo rancho.';
   }
 
   if (!raza) {

@@ -78,7 +78,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdAnimal = id,
             IdRancho = dto.IdRancho,
             IdLote = dto.IdLote,
-            Arete = dto.Arete.Trim(),
+            Arete = AnimalEarTag.Normalize(dto.Arete),
             Raza = dto.Raza.Trim(),
             Sexo = dto.Sexo.Trim(),
             FechaNacimiento = ApiProblemResults.EnsureUtcDate(dto.FechaNacimiento),
@@ -93,8 +93,10 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             VersionRegistro = 1
         };
 
-        var validationError = await validator.ValidateAnimalAsync(item, excludeAnimalId: null, ct);
+        var validationError = await validator.ValidateAnimalAsync(item, ct);
         if (validationError is not null) return this.ValidationError(validationError);
+        if (await AnimalEarTag.IsAssignedToAnotherAsync(db, item.Arete, id, ct))
+            return this.EarTagUnavailable();
 
         await using var tx = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(ct)
@@ -122,7 +124,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             await db.SaveChangesAsync(ct);
             if (tx is not null) await tx.CommitAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex)
         {
             if (tx is not null) await tx.RollbackAsync(ct);
 
@@ -140,7 +142,9 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
                 return this.IdentifierUnavailable();
             }
 
-            return this.ConflictProblem("El arete ya existe en este rancho o las referencias no son válidas.");
+            return AnimalEarTag.IsUniqueIndexViolation(ex)
+                ? this.EarTagUnavailable()
+                : this.ConflictProblem("No se pudo guardar el animal por una restricción de integridad.");
         }
 
         return CreatedAtAction(nameof(Get), new { id = item.IdAnimal }, ToResponseDto(item));
@@ -179,7 +183,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdAnimal = item.IdAnimal,
             IdRancho = item.IdRancho,
             IdLote = dto.IdLote,
-            Arete = dto.Arete.Trim(),
+            Arete = AnimalEarTag.Normalize(dto.Arete),
             Raza = dto.Raza.Trim(),
             Sexo = dto.Sexo.Trim(),
             FechaNacimiento = ApiProblemResults.EnsureUtcDate(dto.FechaNacimiento),
@@ -191,8 +195,10 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             Observaciones = dto.Observaciones?.Trim(),
             IdAutor = authorId
         };
-        var validationError = await validator.ValidateAnimalAsync(candidate, excludeAnimalId: id, ct);
+        var validationError = await validator.ValidateAnimalAsync(candidate, ct);
         if (validationError is not null) return this.ValidationError(validationError);
+        if (await AnimalEarTag.IsAssignedToAnotherAsync(db, candidate.Arete, id, ct))
+            return this.EarTagUnavailable();
 
         await using var tx = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(ct)
@@ -260,10 +266,12 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             await db.SaveChangesAsync(ct);
             if (tx is not null) await tx.CommitAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex)
         {
             if (tx is not null) await tx.RollbackAsync(ct);
-            return this.ConflictProblem("El arete ya existe en este rancho o las referencias no son válidas.");
+            return AnimalEarTag.IsUniqueIndexViolation(ex)
+                ? this.EarTagUnavailable()
+                : this.ConflictProblem("No se pudo guardar el animal por una restricción de integridad.");
         }
 
         return NoContent();

@@ -8,6 +8,9 @@ using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using MySql.Data.MySqlClient;
 using Xunit;
 
 namespace FarmBovi.Tests;
@@ -16,6 +19,121 @@ namespace FarmBovi.Tests;
 public sealed class TenantIsolationIntegrationTests
 {
     private const string Password = "PruebaAislamiento123!";
+
+    [MySqlIntegrationFact]
+    public async Task AreteGlobal_AltasConcurrentesEntreRestYSyncPersistenUnSoloBovino()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var ownerA = await world.LoginAsync(world.OwnerA, "tag-owner-a");
+            using var ownerB = await world.LoginAsync(world.OwnerB, "tag-owner-b");
+            var animalA = Guid.NewGuid();
+            var animalB = Guid.NewGuid();
+            var push = NewOperation(world.RanchB, "tag-owner-b", "Animal", animalB,
+                AnimalPayload(world.RanchB, animalB, "000e-701"));
+
+            var pending = await Task.WhenAll(
+                ownerA.PostAsJsonAsync("/api/animales", AnimalPayload(world.RanchA, animalA, " 000E-701 ")),
+                ownerB.PostAsJsonAsync("/api/sync/operaciones", push));
+            using var restResponse = pending[0];
+            using var syncResponse = pending[1];
+            Assert.Single(pending, response => response.StatusCode == HttpStatusCode.Created);
+            var rejected = Assert.Single(pending, response => response.StatusCode == HttpStatusCode.Conflict);
+            await AssertEarTagUnavailableAsync(rejected);
+
+            var saved = await world.Db.Animales.AsNoTracking().SingleAsync(a => a.IdAnimal == animalA || a.IdAnimal == animalB);
+            Assert.Equal("000E-701", saved.Arete, ignoreCase: true);
+            Assert.Equal(restResponse == rejected ? animalB : animalA, saved.IdAnimal);
+            Assert.Equal(syncResponse == rejected ? 0 : 1,
+                await world.Db.RegistrosSyncServidor.CountAsync(record => record.IdOperacion == push.IdOperacion));
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task AreteGlobal_LaBajaReservaAreteYRestYSyncRechazanCambiosSinDatosAjenos()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var ownerA = await world.LoginAsync(world.OwnerA, "tag-active-a");
+            using var ownerB = await world.LoginAsync(world.OwnerB, "tag-deleted-b");
+            using var rejectedWhileActive = await ownerA.PutAsJsonAsync($"/api/animales/{world.AnimalA.IdAnimal}",
+                AnimalPayload(world.RanchA, world.AnimalA.IdAnimal, " ten-b "));
+
+            using var deleted = await ownerB.DeleteAsync($"/api/animales/{world.AnimalB.IdAnimal}");
+            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+
+            using var rejectedAfterDelete = await ownerA.PostAsJsonAsync("/api/animales",
+                AnimalPayload(world.RanchA, Guid.NewGuid(), "ten-b"));
+            var activeConflict = await AssertEarTagUnavailableAsync(rejectedWhileActive);
+            var deletedConflict = await AssertEarTagUnavailableAsync(rejectedAfterDelete);
+            Assert.Equal(activeConflict.GetProperty("title").GetString(), deletedConflict.GetProperty("title").GetString());
+
+            using var rejectedPush = await ownerA.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tag-active-a", "Animal", world.AnimalA.IdAnimal, new { arete = " ten-b " }, "Actualizar"));
+            var issue = await AssertEarTagUnavailableAsync(rejectedPush);
+            Assert.Equal("arete", issue.GetProperty("campo").GetString());
+            Assert.False(issue.TryGetProperty("versionServidor", out _));
+            Assert.False(issue.TryGetProperty("idExistente", out _));
+
+            var unchanged = await world.Db.Animales.AsNoTracking().SingleAsync(animal => animal.IdAnimal == world.AnimalA.IdAnimal);
+            Assert.Equal("TEN-A", unchanged.Arete);
+            Assert.Equal(1, unchanged.VersionRegistro);
+            Assert.Equal(2, await world.Db.Animales.CountAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task AreteGlobal_MigracionBloqueaDuplicadosHistoricosSinCambiarDatosNiIndiceAnterior()
+    {
+        const string previous = "20261129070643_HardenDatabaseIntegrityAndAudit";
+        await WithTenantsAsync(async world =>
+        {
+            var migrator = world.Db.GetService<IMigrator>();
+            await migrator.MigrateAsync(previous);
+            await world.Db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE `Animal` SET `Arete` = ' ten-a ' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}");
+
+            var collision = await Assert.ThrowsAsync<MySqlException>(() => migrator.MigrateAsync());
+            // MariaDB puede rechazar el ALTER de una tabla referenciada con 1834 cuando el nuevo índice encuentra duplicados.
+            Assert.Contains(collision.Number, new[] { 1062, 1834 });
+            Assert.DoesNotContain("20261129224724_EnforceGlobalAnimalEarTag", await world.Db.Database.GetAppliedMigrationsAsync());
+            var retained = await world.Db.Database.SqlQueryRaw<string>("SELECT `Arete` AS `Value` FROM `Animal` ORDER BY `Arete`").ToListAsync();
+            Assert.Equal(2, retained.Count);
+            Assert.Contains(" ten-a ", retained);
+            Assert.Contains("TEN-A", retained);
+            var index = await world.Db.Database.SqlQueryRaw<string>(
+                "SELECT DISTINCT INDEX_NAME AS `Value` FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Animal' AND INDEX_NAME IN ('IX_Animal_IdRancho_Arete', 'IX_Animal_AreteNormalizado')").SingleAsync();
+            Assert.Equal("IX_Animal_IdRancho_Arete", index);
+
+            await world.Db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE `Animal` SET `Arete` = 'TEN-B' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}");
+            await migrator.MigrateAsync();
+            Assert.Equal(2, await world.Db.Animales.CountAsync());
+            Assert.Contains("20261129224724_EnforceGlobalAnimalEarTag", await world.Db.Database.GetAppliedMigrationsAsync());
+
+            var databaseRejection = await Assert.ThrowsAsync<MySqlException>(() =>
+                world.Db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE `Animal` SET `Arete` = ' ten-a ' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}"));
+            Assert.Equal(1062, databaseRejection.Number);
+            Assert.Equal("TEN-B", await world.Db.Animales.AsNoTracking().Where(a => a.IdAnimal == world.AnimalB.IdAnimal)
+                .Select(a => a.Arete).SingleAsync());
+        });
+    }
+
+    private static async Task<JsonElement> AssertEarTagUnavailableAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("EAR_TAG_UNAVAILABLE", problem.GetProperty("errorCode").GetString());
+        Assert.Equal("El arete indicado no está disponible. Revisa la identificación del bovino.", problem.GetProperty("detail").GetString());
+        return problem;
+    }
+
+    private static object AnimalPayload(Rancho ranch, Guid animalId, string tag) => new
+    {
+        idAnimal = animalId, idRancho = ranch.IdRancho, arete = tag, raza = "Angus", sexo = "Hembra",
+        fechaIngreso = "2026-11-29", procedencia = "PROPIO", estado = "Activo"
+    };
 
     [MySqlIntegrationFact]
     public async Task AccesoPorIdDistingueRolLocalSinRevelarRegistrosFueraDelRancho()

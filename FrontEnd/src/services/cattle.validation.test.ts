@@ -103,16 +103,6 @@ describe('cattle.validation', () => {
     expect(errors.fechaSalida).toMatch(/fecha de salida/i);
   });
 
-  it('bloquea arete duplicado en el mismo rancho (Regla 03)', () => {
-    const errors = validateCattleInput(validInput(), {
-      ranches,
-      lots,
-      duplicateAreteExists: true,
-      today: '2026-11-19'
-    });
-    expect(errors.arete).toMatch(/ya existe/i);
-  });
-
   it('normaliza espacios y limpia fechaSalida cuando el animal está Activo', () => {
     const normalized = normalizeCattleInput(
       validInput({

@@ -1,3 +1,4 @@
+using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
@@ -79,6 +80,9 @@ internal static class ApiProblemResults
 
     public static ObjectResult IdentifierUnavailable(this ControllerBase controller) =>
         controller.ConflictProblem("No se pudo usar el identificador solicitado.", "IDENTIFIER_UNAVAILABLE");
+
+    public static ObjectResult EarTagUnavailable(this ControllerBase controller) =>
+        controller.ConflictProblem(AnimalEarTag.ConflictDetail, AnimalEarTag.ConflictCode);
 
     public static ObjectResult UnprocessableProblem(
         this ControllerBase controller,

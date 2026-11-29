@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using FarmBovi.Api.Models;
+using FarmBovi.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 
@@ -505,7 +506,11 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.IdLote).HasColumnType("char(36)");
-            e.Property(x => x.Arete).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Arete).HasMaxLength(AnimalEarTag.MaxLength).IsRequired();
+            e.Property<string>(AnimalEarTag.NormalizedColumn)
+                .HasMaxLength(AnimalEarTag.MaxLength)
+                .UseCollation(AnimalEarTag.Collation)
+                .HasComputedColumnSql("TRIM(`Arete`)", stored: true);
             e.Property(x => x.Raza).HasMaxLength(80).IsRequired();
             e.Property(x => x.Sexo).HasMaxLength(15).IsRequired();
             e.Property(x => x.FechaNacimiento).HasColumnType("date");
@@ -517,7 +522,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
-            e.HasIndex(x => new { x.IdRancho, x.Arete }).IsUnique();
+            e.HasIndex(AnimalEarTag.NormalizedColumn).HasDatabaseName(AnimalEarTag.UniqueIndex).IsUnique();
             e.HasIndex(x => new { x.IdRancho, x.EliminadoEn });
             e.HasIndex(x => new { x.IdRancho, x.Estado });
             e.HasIndex(x => x.Procedencia);

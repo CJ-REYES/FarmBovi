@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
+  E2E_API_URL,
   fetchServerAnimals,
   loginViaUi,
   provisionIsolatedAccount,
@@ -7,6 +8,54 @@ import {
   setNetworkOnlineState,
   waitForZeroPendingOutbox
 } from './support/e2e-helpers';
+
+test('corrige un arete global rechazado al reconectar y sincroniza el mismo expediente', async ({
+  page, context, request
+}) => {
+  const owner = await provisionIsolatedAccount(request, { prefix: 'arete-owner' });
+  const editor = await provisionIsolatedAccount(request, { prefix: 'arete-editor', createLot: true });
+  const reserved = `000E2E-${crypto.randomUUID().slice(0, 8)}`;
+  const registered = await request.post(`${E2E_API_URL}/api/animales`, {
+    headers: { Authorization: `Bearer ${owner.token}` },
+    data: {
+      idRancho: owner.idRancho, arete: reserved, raza: 'Angus', sexo: 'Hembra',
+      fechaIngreso: '2026-11-29', procedencia: 'PROPIO', estado: 'Activo'
+    }
+  });
+  expect(registered.status()).toBe(201);
+
+  await loginViaUi(page, editor.correo, editor.contrasena);
+  await page.goto('/cattle');
+  await waitForZeroPendingOutbox(page, editor.idUsuario);
+  await setNetworkOnlineState(context, [page], false);
+  await page.getByRole('button', { name: /Registrar Animal/i }).first().click();
+  await page.locator('#cattle-arete').fill(reserved);
+  await page.locator('#cattle-sexo').selectOption('Hembra');
+  await page.locator('#cattle-raza-select').selectOption('Angus');
+  await page.locator('#cattle-procedencia').selectOption('PROPIO');
+  await page.getByRole('button', { name: /Registrar Animal/i }).click();
+  await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+  const animalId = page.url().split('/').at(-1);
+
+  await setNetworkOnlineState(context, [page], true);
+  await expect.poll(async () => {
+    const local = await readUserIndexedDb(page, editor.idUsuario);
+    return local.outbox.find((op) => op.idEntidad === animalId);
+  }).toMatchObject({ estado: 'failed', ultimoCodigoHttp: 409, erroresValidacion: { arete: [expect.any(String)] } });
+  expect(await fetchServerAnimals(request, editor.token)).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Editar', exact: true }).click();
+  await page.locator('#cattle-arete').fill(`${reserved}-R`);
+  await page.getByRole('button', { name: /Guardar Cambios/i }).click();
+  await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+  await waitForZeroPendingOutbox(page, editor.idUsuario);
+  await expect.poll(() => fetchServerAnimals(request, editor.token)).toMatchObject([
+    { idAnimal: animalId, arete: `${reserved}-R` }
+  ]);
+  const local = await readUserIndexedDb(page, editor.idUsuario);
+  expect(local.cattle).toMatchObject([{ id: animalId, arete: `${reserved}-R`, syncStatus: 'synced' }]);
+  expect(local.outbox.filter((op) => op.idEntidad === animalId && op.estado === 'failed')).toHaveLength(0);
+});
 
 test.describe('Escenarios A, B, C y G — CRUD Offline de Animales y Recuperación de Conexión', () => {
   test('A/B/C/G: crea, actualiza y elimina un animal offline y sincroniza automáticamente al reconectar', async ({

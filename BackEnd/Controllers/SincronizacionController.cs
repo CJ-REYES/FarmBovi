@@ -537,6 +537,15 @@ public sealed partial class SincronizacionController(
         return result;
     }
 
+    private ObjectResult SyncEarTagUnavailable(Guid operationId, Guid animalId)
+    {
+        var result = SyncIntegrityConflictProblem(
+            AnimalEarTag.ConflictCode, AnimalEarTag.ConflictDetail, operationId, nameof(Animal), animalId, "arete");
+        if (result.Value is ProblemDetails problem)
+            problem.Extensions["errors"] = new Dictionary<string, string[]> { ["arete"] = [AnimalEarTag.ConflictDetail] };
+        return result;
+    }
+
     private async Task<IActionResult> BuildIdempotentResultAsync(
         RegistroSyncServidor existente,
         Guid idUsuarioJwt,
@@ -751,6 +760,9 @@ public sealed partial class SincronizacionController(
                 return await BuildIdempotentResultAsync(concurrentOp, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
             }
 
+            if (entidadNueva is Animal && AnimalEarTag.IsUniqueIndexViolation(ex))
+                return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
+
             logger?.LogWarning(
                 ex,
                 "Sync CREATE DbUpdateException entidad={Entidad} idRegistro={IdRegistro} idRancho={IdRancho} idOperacion={IdOperacion}: {Detalle}",
@@ -949,6 +961,13 @@ public sealed partial class SincronizacionController(
                 db.ChangeTracker.Clear();
                 return postUpdateIsolation;
             }
+
+            if (existente is Animal animal && await AnimalEarTag.IsAssignedToAnotherAsync(db, animal.Arete, idRegistro, ct))
+            {
+                if (tx is not null) await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
+            }
         }
         else
         {
@@ -1055,6 +1074,9 @@ public sealed partial class SincronizacionController(
             {
                 return await BuildIdempotentResultAsync(concurrentOp, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
             }
+
+            if (existente is Animal && AnimalEarTag.IsUniqueIndexViolation(ex))
+                return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
 
             logger?.LogWarning(
                 ex,
@@ -1432,6 +1454,9 @@ public sealed partial class SincronizacionController(
             {
                 if (a.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
+                a.Arete = AnimalEarTag.Normalize(a.Arete);
+                if (a.Arete.Length is 0 or > AnimalEarTag.MaxLength)
+                    return this.ValidationError($"El arete es obligatorio y admite hasta {AnimalEarTag.MaxLength} caracteres.", "arete");
                 if (a.IdLote.HasValue && a.IdLote.Value != Guid.Empty)
                 {
                     var loteOk = await db.Lotes.AsNoTracking()
@@ -1760,30 +1785,9 @@ public sealed partial class SincronizacionController(
         switch (entidadNueva)
         {
             case Animal a:
-            {
-                var normalizedArete = (a.Arete ?? string.Empty).Trim();
-                if (normalizedArete.Length > 0)
-                {
-                    var dupArete = await db.Animales.AsNoTracking()
-                        .FirstOrDefaultAsync(
-                            x => x.IdRancho == request.IdRancho && x.Arete.ToLower() == normalizedArete.ToLower(),
-                            ct);
-                    if (dupArete is not null)
-                    {
-                        var detalleEstado = dupArete.EliminadoEn.HasValue
-                            ? "en un registro desactivado previamente"
-                            : "en otro bovino activo";
-                        return SyncIntegrityConflictProblem(
-                            tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
-                            detail: $"Ya existe el arete '{normalizedArete}' en este rancho ({detalleEstado}).",
-                            idOperacion: request.IdOperacion,
-                            entidad: entidadNormalizada,
-                            idRegistro: idRegistro,
-                            campo: "arete");
-                    }
-                }
+                if (await AnimalEarTag.IsAssignedToAnotherAsync(db, a.Arete, idRegistro, ct))
+                    return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
                 break;
-            }
             case Lote l:
             {
                 var normalizedNombre = (l.Nombre ?? string.Empty).Trim();

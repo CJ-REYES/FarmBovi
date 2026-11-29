@@ -293,18 +293,6 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             }
         }
 
-        var normalizedArete = animal.Arete.Trim();
-        var duplicateArete = await db.Animales.AsNoTracking().AnyAsync(
-            a => a.IdRancho == ranchoDestino.IdRancho &&
-                 a.IdAnimal != animal.IdAnimal &&
-                 a.Arete.ToLower() == normalizedArete.ToLower(),
-            ct);
-        if (duplicateArete)
-        {
-            return this.ConflictProblem(
-                $"Ya existe un bovino con el arete '{normalizedArete}' en el rancho destino '{ranchoDestino.Nombre}'.");
-        }
-
         var ahora = DateTime.UtcNow;
         var fecha = dto.Fecha.HasValue ? ApiProblemResults.EnsureUtc(dto.Fecha.Value) : ahora;
         var loteOrigenId = animal.IdLote;
@@ -468,32 +456,6 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                         "El lote de destino no existe o no pertenece al rancho de destino.",
                         nameof(dto.IdLoteDestino));
                 }
-            }
-        }
-
-        if (animalesEnLote.Count > 0)
-        {
-            var aretesLower = animalesEnLote
-                .Select(a => a.Arete.Trim().ToLowerInvariant())
-                .Distinct()
-                .ToList();
-            var animalIds = animalesEnLote.Select(a => a.IdAnimal).ToHashSet();
-
-            var colisiones = await db.Animales.AsNoTracking()
-                .Where(a => a.IdRancho == ranchoDestino.IdRancho &&
-                            aretesLower.Contains(a.Arete.ToLower()))
-                .Select(a => new { a.IdAnimal, a.Arete })
-                .ToListAsync(ct);
-            var aretesDuplicados = colisiones
-                .Where(c => !animalIds.Contains(c.IdAnimal))
-                .Select(c => c.Arete)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (aretesDuplicados.Count > 0)
-            {
-                return this.ConflictProblem(
-                    $"No se puede trasladar el lote porque los siguientes aretes ya existen en '{ranchoDestino.Nombre}': {string.Join(", ", aretesDuplicados)}.");
             }
         }
 

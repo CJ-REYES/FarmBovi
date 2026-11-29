@@ -77,6 +77,7 @@
 - **Último administrador efectivo.** Cuenta un rol administrativo reconocido si la cuenta y la membresía están activas y la membresía carece de fecha de baja. Una mutación que retire al último devuelve `409 LAST_ACTIVE_RANCH_ADMIN`. Para un relevo, confirma la promoción del sustituto antes de retirar al administrador saliente. La API no ofrece una operación autorizada de desactivación global de cuentas.
 - Las mutaciones de membresía y el cierre del rancho por REST o Push comparten una transacción `READ COMMITTED` con bloqueos de filas. El orden es cuentas involucradas por UUID y después rancho. Se comprueba la autorización con el bloqueo adquirido. El cierre guarda la baja del rancho y de la membresía del actor en la misma transacción. Ante un deadlock o espera agotada, la transacción se descarta y la API devuelve `503 RANCH_ADMIN_LOCK_CONTENTION` con `Retry-After: 1`. El cliente puede reintentar la solicitud completa.
 - **Animales:** `/api/animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`) — catálogo estricto de `procedencia` + `procedenciaDetalle`.
+- El mismo arete solo puede figurar en un expediente en toda la plataforma, incluidas las bajas lógicas. El arete es texto y conserva los ceros iniciales. La comparación ignora espacios exteriores, mayúsculas y acentos según `utf8mb4_unicode_ci`. Un traslado conserva el UUID y el arete originales. Un alta o edición que choque con otro expediente devuelve `409 EAR_TAG_UNAVAILABLE`, sin identificar al expediente, al rancho o al titular que reserva el arete.
 - **Lotes / Potreros:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Movimientos:** `/api/movimientos-animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`, traslados entre ranchos)
 - **Alimentación:** `/api/alimentacion` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
@@ -134,7 +135,9 @@ El cuerpo está limitado a 128 KiB. Crear y actualizar aceptan las propiedades d
 Campos canónicos: `tipoConflicto` (`VERSION_MISMATCH` | `DELETED_ON_SERVER`), `mensaje`, `idOperacion`, `entidad`, `idRegistro`, `versionEnviada`, `versionServidor`, `camposModificados`, `estadoServidor`.
 
 **Conflicto de integridad/idempotencia (`409 Conflict` — `ProblemDetails` RFC 7807):**
-Incluye extensiones estructuradas `errorCode`, `tipoConflicto` (`IDEMPOTENCY_HASH_MISMATCH` | `DUPLICATE_OR_INVALID_REFERENCE` | `CONSTRAINT_VIOLATION`), `idOperacion`, `entidad`, `idRegistro` y opcionalmente `campo`, `idExistente`, `versionServidor`.
+Incluye extensiones estructuradas `errorCode`, `tipoConflicto` (`IDEMPOTENCY_HASH_MISMATCH` | `DUPLICATE_OR_INVALID_REFERENCE` | `CONSTRAINT_VIOLATION` | `EAR_TAG_UNAVAILABLE`), `idOperacion`, `entidad`, `idRegistro` y opcionalmente `campo`, `idExistente`, `versionServidor`.
+
+`EAR_TAG_UNAVAILABLE` incluye `campo: "arete"` y `errors.arete` para el registro solicitado. La Outbox requiere corrección del usuario. Al corregir el arete, la PWA conserva el UUID del expediente y encola una nueva operación con el valor corregido. Los intentos sin resultado confirmado mantienen su identidad de operación hasta reconciliarse.
 
 ### 4.2 Reconciliación Individual — `GET /api/sync/operaciones/{idOperacion:guid}`
 

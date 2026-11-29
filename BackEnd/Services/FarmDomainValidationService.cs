@@ -53,7 +53,7 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
         return (resolvedId, null);
     }
 
-    public async Task<string?> ValidateAnimalAsync(Animal animal, Guid? excludeAnimalId, CancellationToken ct)
+    public async Task<string?> ValidateAnimalAsync(Animal animal, CancellationToken ct)
     {
         if (animal.IdRancho == Guid.Empty)
             return "El rancho del animal (idRancho) es obligatorio.";
@@ -92,15 +92,6 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
             .AnyAsync(r => r.IdRancho == animal.IdRancho && r.EliminadoEn == null, ct);
         if (!ranchoExists)
             return "El rancho especificado no existe o está eliminado.";
-
-        var normalizedArete = animal.Arete.Trim();
-        var duplicateArete = await db.Animales.AsNoTracking()
-            .AnyAsync(a => a.IdRancho == animal.IdRancho
-                        && a.Arete == normalizedArete
-                        && a.EliminadoEn == null
-                        && (!excludeAnimalId.HasValue || a.IdAnimal != excludeAnimalId.Value), ct);
-        if (duplicateArete)
-            return "Ya existe un animal activo con ese arete en el rancho.";
 
         if (animal.IdLote.HasValue)
         {

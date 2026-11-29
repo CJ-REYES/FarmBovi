@@ -274,19 +274,9 @@ export default function CattleForm() {
       idRancho: effectiveRanchId
     };
 
-    const normalizedArete = submissionData.arete.trim().toLowerCase();
-    const duplicateLocal = cattle.some(
-      (item) =>
-        !item.deletedAt &&
-        item.id !== id &&
-        item.idRancho === submissionData.idRancho.trim() &&
-        item.arete.trim().toLowerCase() === normalizedArete
-    );
-
     const validationErrors = validateCattleInput(submissionData, {
       ranches: ranches.length > 0 ? ranches : undefined,
-      lots: lots.length > 0 ? lots : undefined,
-      duplicateAreteExists: duplicateLocal
+      lots: lots.length > 0 ? lots : undefined
     });
 
     if (Object.keys(validationErrors).length > 0) {

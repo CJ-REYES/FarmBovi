@@ -51,7 +51,7 @@ Configura `Jwt__SigningKey` con una clave aleatoria de al menos 32 bytes, ademá
 
 Los ambientes sin `Jwt:SigningKey`, `Jwt:Issuer` o `Jwt:Audience` configurados no inician la API. `CambioServidor` mantiene el historial compartido entre Pull, Push y auditoría.
 
-Las relaciones entre animal, lote y rancho, y entre usuario y rancho, tienen claves foráneas. Los aretes y nombres de lote son únicos dentro de cada rancho; el correo y la asignación usuario-rancho también son únicos.
+Las relaciones entre animal, lote y rancho, y entre usuario y rancho, tienen claves foráneas. El arete es único en toda la plataforma y sigue reservado tras una baja lógica. El nombre del lote es único dentro del rancho. El correo y la asignación usuario-rancho también son únicos.
 
 ## Esquema y cambio desde SQLite
 
