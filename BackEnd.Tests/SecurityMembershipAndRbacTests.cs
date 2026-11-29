@@ -231,14 +231,14 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         Assert.Equal(0, leakedMemberships);
 
         // _adminA sigue sin poder consultar ni desactivar a _adminB ni a _ranchlessUser
-        Assert.Equal(HttpStatusCode.Forbidden, (await adminA.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await adminA.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await adminA.PutAsJsonAsync($"/api/usuarios/{_adminB}", new
         {
             nombre = "Hackeado",
             correo = "admin-b@rbac.test",
             estado = "Inactivo"
         })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await adminA.GetAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await adminA.GetAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
     }
 
     // ---------- ESCENARIOS 2, 3 y 4: Rol Consulta (lectura sí, crear/modificar/eliminar 403) ----------
@@ -468,8 +468,8 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
     {
         var adminA = Client(_adminA);
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await adminA.GetAsync($"/api/animales/{_animalB}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await adminA.PutAsJsonAsync($"/api/animales/{_animalB}", new
+        Assert.Equal(HttpStatusCode.NotFound, (await adminA.GetAsync($"/api/animales/{_animalB}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await adminA.PutAsJsonAsync($"/api/animales/{_animalB}", new
         {
             idRancho = _ranchB,
             arete = "HACK-B",

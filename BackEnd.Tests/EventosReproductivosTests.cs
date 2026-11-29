@@ -587,7 +587,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         // 5. Aislamiento estricto por rancho: usuario de Rancho B no puede consultar, modificar, eliminar ni referenciar animales/IDs de Rancho A
         await AssertProblemAsync(
             await clientB.GetAsync($"/api/eventos-reproductivos/{eventIdA}"),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         await AssertProblemAsync(
             await clientB.GetAsync($"/api/eventos-reproductivos?idRancho={_ranchA}"),
@@ -624,7 +624,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                 tipo = "Detección de celo",
                 fecha = "2024-06-20T08:00:00Z"
             }),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.Conflict);
 
         await AssertProblemAsync(
             await clientB.PutAsJsonAsync($"/api/eventos-reproductivos/{eventIdA}", new
@@ -634,11 +634,11 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                 fecha = "2024-06-15T09:30:00Z",
                 versionRegistro = 1L
             }),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         await AssertProblemAsync(
             await clientB.DeleteAsync($"/api/eventos-reproductivos/{eventIdA}"),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         // Listado general de Rancho B no expone registros de Rancho A
         var listB = await clientB.GetFromJsonAsync<List<EventoReproductivoResponseDto>>("/api/eventos-reproductivos");

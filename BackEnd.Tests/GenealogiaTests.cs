@@ -226,9 +226,9 @@ public sealed class GenealogiaTests
     }
 
     [Fact]
-    public async Task RegistrarYConsultar_RanchoAjeno_Retorna403Forbidden()
+    public async Task RegistrarYConsultar_RanchoAjeno_RechazaSinDatos()
     {
-        await using var db = CreateInMemoryDb(nameof(RegistrarYConsultar_RanchoAjeno_Retorna403Forbidden));
+        await using var db = CreateInMemoryDb(nameof(RegistrarYConsultar_RanchoAjeno_RechazaSinDatos));
         var (userId, ranchoId, otroRanchoId) = await SeedBaseAsync(db);
 
         var animalPropio = NewAnimal(ranchoId, userId, "PROP-01");
@@ -239,12 +239,12 @@ public sealed class GenealogiaTests
         var controller = CreateController(db, userId);
 
         var forbiddenParent = await controller.Registrar(new RegistrarGenealogiaRequest(animalPropio.IdAnimal, animalAjeno.IdAnimal, null), default);
-        var p1 = AssertForbiddenProblem(forbiddenParent);
+        var p1 = AssertBadRequestProblem(forbiddenParent);
         Assert.DoesNotContain("AJEN-01", p1.Detail ?? string.Empty);
         Assert.DoesNotContain(otroRanchoId.ToString(), p1.Detail ?? string.Empty);
 
         var forbiddenQuery = await controller.ObtenerPadres(animalAjeno.IdAnimal, 1, default);
-        var p2 = AssertForbiddenProblem(forbiddenQuery);
+        var p2 = AssertNotFoundProblem(forbiddenQuery);
         Assert.DoesNotContain("AJEN-01", p2.Detail ?? string.Empty);
     }
 
@@ -452,7 +452,7 @@ public sealed class GenealogiaTests
 
         AssertNotFoundProblem(await controller.ObtenerPorId(Guid.NewGuid(), default));
 
-        AssertForbiddenProblem(await controller.ObtenerPorId(relAjena.IdGenealogia, default));
+        AssertNotFoundProblem(await controller.ObtenerPorId(relAjena.IdGenealogia, default));
     }
 
     [Fact]
@@ -822,9 +822,9 @@ public sealed class GenealogiaApiTests : IAsyncLifetime
         });
         await AssertHttpProblemAsync(retryDiffPost, HttpStatusCode.Conflict);
 
-        // 403 Forbidden desde otro rancho en formato ProblemDetails (sin propiedad "mensaje").
+        // 404 desde otro rancho en formato ProblemDetails (sin propiedad "mensaje").
         var getOtherRanch = await clientB.GetAsync($"/api/genealogia/{createdDto.IdGenealogia}");
-        await AssertHttpProblemAsync(getOtherRanch, HttpStatusCode.Forbidden);
+        await AssertHttpProblemAsync(getOtherRanch, HttpStatusCode.NotFound);
 
         // 400 BadRequest al actualizar sin enviar versionRegistro, con 0 o con negativo.
         var missingVersionPut = await clientA.PutAsJsonAsync($"/api/genealogia/{_criaA}", new

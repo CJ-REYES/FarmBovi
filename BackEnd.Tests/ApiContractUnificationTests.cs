@@ -305,9 +305,9 @@ public sealed class ApiContractUnificationTests : IAsyncLifetime
         });
         using (await AssertProblemDetailsAsync(badPwd, HttpStatusCode.BadRequest, expectValidationErrors: true)) { }
 
-        // 6. Consultar usuario de otro rancho -> 403 RFC 7807 ProblemDetails
+        // 6. Consultar usuario de otro rancho -> 404 RFC 7807 ProblemDetails
         var forbiddenUser = await adminA.GetAsync($"/api/usuarios/{_adminB}");
-        using (await AssertProblemDetailsAsync(forbiddenUser, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemDetailsAsync(forbiddenUser, HttpStatusCode.NotFound)) { }
 
         // 7. Avatar inexistente en MediaController -> 404 RFC 7807 ProblemDetails
         var missingMedia = await anon.GetAsync("/api/media/public/imagenes/perfil-usuario/no-existe.jpg");

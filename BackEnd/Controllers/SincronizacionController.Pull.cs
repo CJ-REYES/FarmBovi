@@ -129,7 +129,7 @@ public sealed partial class SincronizacionController
         // Se procesa en orden; ante el primer cambio que no puede construirse se corta la página
         // para que el cursor nunca avance más allá de un registro no entregado.
         var cambios = new List<CambioPullResponse>(page.Count);
-        CambioServidor? lastDelivered = null;
+        CambioServidor? lastProcessed = null;
         foreach (var change in page)
         {
             var (pullChange, error) = await ToPullChangeAsync(entidad, requestedRanchId, change, ct);
@@ -151,12 +151,13 @@ public sealed partial class SincronizacionController
                 break;
             }
 
-            cambios.Add(pullChange!);
-            lastDelivered = change;
+            if (pullChange is not null)
+                cambios.Add(pullChange);
+            lastProcessed = change;
         }
 
-        var nextCursor = lastDelivered is not null
-            ? SyncCursorCodec.Encode(lastDelivered.OcurrioEn, lastDelivered.IdCambio)
+        var nextCursor = lastProcessed is not null
+            ? SyncCursorCodec.Encode(lastProcessed.OcurrioEn, lastProcessed.IdCambio)
             : cursorOpaco;
 
         return Ok(new CambiosPullResponse(
@@ -176,6 +177,13 @@ public sealed partial class SincronizacionController
         var deleted = PullDeleteOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase);
         if (!deleted && !PullUpsertOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase))
             return (null, ("OPERACION_DESCONOCIDA", $"La operación '{change.Operacion}' no se puede sincronizar."));
+
+        if (await ResolveSyncRecordRanchAsync(change.Entidad, change.IdRegistro, ct) is { } currentRanch &&
+            currentRanch != ranchId)
+        {
+            // Consumir la entrada sin emitir datos ni versiones de un registro de otro ámbito.
+            return (null, null);
+        }
 
         JsonElement? data = null;
         if (deleted)

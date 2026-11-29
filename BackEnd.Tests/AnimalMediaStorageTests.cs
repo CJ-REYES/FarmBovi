@@ -311,7 +311,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AccesoNoAutorizadoYAislamientoPorRancho_Bloquea401Y403EnTodosLosEndpoints()
+    public async Task AccesoNoAutorizadoYAislamientoPorRancho_ProtegeListasArchivosYColisiones()
     {
         var clientA = Client(_userA);
         var clientB = Client(_userB);
@@ -344,12 +344,12 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await clientAnon.GetAsync($"/api/media/App_Data/media/{mediaA.RutaArchivo}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await clientAnon.GetAsync($"/api/media/public/imagenes/perfil-ganado/{_animalA1:N}/foto.png")).StatusCode);
 
-        // 3. Usuario de Rancho B -> 403 Forbidden al consultar, descargar, subir o eliminar recursos de Rancho A
+        // 3. Los filtros fuera de alcance devuelven 403 y los archivos por UUID quedan ocultos.
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos?idRancho={_ranchA}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos?idAnimal={_animalA1}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync(mediaA.UrlContenido)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.GetAsync(mediaA.UrlContenido)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
 
         // Listado general de Usuario B no debe filtrar archivos de Rancho A
         var listB = await (await clientB.GetAsync("/api/media/archivos")).Content.ReadFromJsonAsync<List<ArchivoMultimediaDto>>();
@@ -364,16 +364,16 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         {
             Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsync("/api/media/archivos", crossUpload2)).StatusCode);
         }
-        // Usuario B probando idempotencia con el IdArchivo de Rancho A -> 403 (nunca filtra metadatos ajenos)
+        // Colisión con identificador de otro rancho -> 409 (nunca filtra metadatos ajenos)
         using (var idempProbe = BuildUploadForm(ValidPngBytes, "probe.png", "image/png", idAnimal: _animalB1, idArchivo: mediaAId))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsync("/api/media/archivos", idempProbe)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await clientB.PostAsync("/api/media/archivos", idempProbe)).StatusCode);
         }
 
-        // 4. Usuario inactivo -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        // 4. Usuario inactivo -> 404 para recursos concretos
+        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
 
         // 5. Usuario miembro de ambos ranchos enviando incoherencia (animal de Rancho A con idRancho = Rancho B) -> 400 BadRequest
         using (var mismatchForm = BuildUploadForm(ValidPngBytes, "mismatch.png", "image/png", idAnimal: _animalA1, idRancho: _ranchB))

@@ -62,6 +62,9 @@ public sealed class EventosSanitariosController(FarmDbContext db, FarmDomainVali
         var existing = await db.EventosSanitarios.AsNoTracking().FirstOrDefaultAsync(e => e.IdEventoSanitario == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.EventoSanitario, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesEventoSanitario(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un evento sanitario con el identificador proporcionado y contenido diferente o eliminado.");
@@ -103,14 +106,14 @@ public sealed class EventosSanitariosController(FarmDbContext db, FarmDomainVali
                 var userId = RanchAccessService.GetUserId(User);
                 var collisionRanch = await access.RanchOfAnimalAsync(collision.IdAnimal, ct);
                 if (userId is { } uid && collisionRanch is { } ranchId &&
-                    await access.CanAccessAsync(uid, ranchId, ct))
+                    await access.CanWriteAsync(uid, ranchId, ct))
                 {
                     return collision.EliminadoEn is null && MatchesEventoSanitario(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un evento sanitario con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo crear el evento sanitario; verifica que el animal exista.");

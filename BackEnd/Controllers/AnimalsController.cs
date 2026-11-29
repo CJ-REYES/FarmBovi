@@ -62,6 +62,9 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         var existing = await db.Animales.AsNoTracking().FirstOrDefaultAsync(a => a.IdAnimal == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Animal, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesAnimal(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un animal con el identificador proporcionado y contenido diferente o eliminado.");
@@ -127,14 +130,14 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             if (collision is not null)
             {
                 var userId = RanchAccessService.GetUserId(User);
-                if (userId is { } uid && await access.CanAccessAsync(uid, collision.IdRancho, ct))
+                if (userId is { } uid && await access.CanWriteAsync(uid, collision.IdRancho, ct))
                 {
                     return collision.EliminadoEn is null && MatchesAnimal(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un animal con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("El arete ya existe en este rancho o las referencias no son válidas.");

@@ -380,7 +380,7 @@ public sealed class PesajeSyncPullTests
     }
 
     [Fact]
-    public async Task PullPesaje_DeleteConPesajePertenecienteAOtroRancho_RechazaCon422()
+    public async Task PullPesaje_DeleteConPesajePertenecienteAOtroRancho_OmiteElRegistroYAvanzaCursor()
     {
         await using var db = CreateDb(Guid.NewGuid().ToString("N"));
         var (userA, userB, ranchA, _, _, animalB) = await SeedTwoRanchesAsync(db);
@@ -407,11 +407,10 @@ public sealed class PesajeSyncPullTests
         await db.SaveChangesAsync();
 
         var result = await PullController(db, userA).GetCambios("weighings", ranchA, null, 10);
-        var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
-        var error = Assert.IsType<PullErrorResponse>(unprocessable.Value);
-        Assert.Equal("REFERENCIA_INEXISTENTE", error.Codigo);
-        Assert.Equal(weighingFromRanchB, error.RemoteId);
-        Assert.Null(error.CursorVigente);
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var page = Assert.IsType<CambiosPullResponse>(ok.Value);
+        Assert.Empty(page.Cambios);
+        Assert.NotNull(page.SiguienteCursorOpaco);
     }
 
     [Theory]

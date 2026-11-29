@@ -265,12 +265,12 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     {
         var other = Client(_adminB);
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/animales/{_animalA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/lotes/{_loteA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/ranchos/{_ranchA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/eventos-sanitarios/{_eventA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.DeleteAsync($"/api/animales/{_animalA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.PutAsJsonAsync($"/api/lotes/{_loteA}",
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/animales/{_animalA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/lotes/{_loteA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/ranchos/{_ranchA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/eventos-sanitarios/{_eventA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.DeleteAsync($"/api/animales/{_animalA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"/api/lotes/{_loteA}",
             new { idLote = _loteA, idRancho = _ranchB, nombre = "Robado", estado = "Activo" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.PostAsJsonAsync("/api/animales", new
         {
@@ -327,7 +327,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             .EnumerateArray().Select(u => u.GetProperty("idUsuario").GetGuid()).ToList();
         Assert.Contains(_workerA, visibleToAdmin);
         Assert.DoesNotContain(_adminB, visibleToAdmin);
-        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
 
         // Un administrador de otro rancho no puede modificar ni eliminar usuarios de A.
         Assert.Equal(HttpStatusCode.Forbidden, (await otherAdmin.DeleteAsync($"/api/usuarios/{_workerA}")).StatusCode);
@@ -396,7 +396,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         }
 
         // Sin permisos de rancho -> 403 AUTH_FORBIDDEN
-        var forbiddenRes = await Client(_adminB).GetAsync($"/api/animales/{_animalA}");
+        var forbiddenRes = await Client(_adminB).GetAsync($"/api/animales?idRancho={_ranchA}");
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenRes.StatusCode);
         Assert.Equal("application/problem+json", forbiddenRes.Content.Headers.ContentType?.MediaType);
         using (var doc = JsonDocument.Parse(await forbiddenRes.Content.ReadAsStringAsync()))
@@ -507,6 +507,6 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
 
         // Otro usuario NO tiene acceso al rancho recién sincronizado
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_adminB).GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client(_adminB).GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
     }
 }

@@ -62,14 +62,11 @@ public sealed class MediaController(
                 return this.ValidationError("El identificador del animal (idAnimal) no es válido.", nameof(idAnimal));
 
             var animalRanch = await access.RanchOfAnimalAsync(requestedAnimalId, ct);
-            if (animalRanch is { } ownerRanch)
-            {
-                if (!await access.CanAccessAsync(userId.Value, ownerRanch, ct))
-                    return this.ForbiddenProblem("No tienes permisos sobre el rancho de este animal.");
+            if (animalRanch is not { } ownerRanch || !await access.CanAccessAsync(userId.Value, ownerRanch, ct))
+                return this.ForbiddenProblem("El recurso relacionado no está disponible.");
 
-                if (idRancho.HasValue && idRancho.Value != ownerRanch)
-                    return this.ValidationError("El animal indicado no pertenece al rancho solicitado.", nameof(idAnimal));
-            }
+            if (idRancho.HasValue && idRancho.Value != ownerRanch)
+                return this.ValidationError("El animal indicado no pertenece al rancho solicitado.", nameof(idAnimal));
         }
 
         string? normalizedTipo = null;
@@ -88,9 +85,7 @@ public sealed class MediaController(
                 return this.ValidationError("Estado de archivo no válido. Valores permitidos: Pendiente, Disponible, Eliminado, Error.", nameof(estado));
         }
 
-        var activeRanchIds = access.ActiveRanchIds(userId.Value);
-        var query = db.ArchivosMultimedia.AsNoTracking()
-            .Where(m => activeRanchIds.Contains(m.IdRancho));
+        var query = VisibleMedia(userId.Value).AsNoTracking();
 
         if (!incluirEliminados)
             query = query.Where(m => m.EliminadoEn == null && m.Estado != EstadosArchivoMultimedia.Eliminado);
@@ -129,13 +124,10 @@ public sealed class MediaController(
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null) return this.UnauthorizedProblem();
 
-        var item = await db.ArchivosMultimedia.AsNoTracking()
+        var item = await VisibleMedia(userId.Value).AsNoTracking()
             .FirstOrDefaultAsync(m => m.IdArchivo == id, ct);
         if (item is null)
-            return this.NotFoundProblem("El archivo multimedia solicitado no existe.");
-
-        if (!await access.CanAccessAsync(userId.Value, item.IdRancho, ct))
-            return this.ForbiddenProblem("No tienes permisos sobre el rancho de este archivo.");
+            return this.ResourceUnavailable();
 
         return Ok(ToDto(item));
     }
@@ -155,13 +147,10 @@ public sealed class MediaController(
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null) return this.UnauthorizedProblem();
 
-        var item = await db.ArchivosMultimedia.AsNoTracking()
+        var item = await VisibleMedia(userId.Value).AsNoTracking()
             .FirstOrDefaultAsync(m => m.IdArchivo == id, ct);
         if (item is null)
-            return this.NotFoundProblem("El archivo multimedia solicitado no existe.");
-
-        if (!await access.CanAccessAsync(userId.Value, item.IdRancho, ct))
-            return this.ForbiddenProblem("No tienes permisos sobre el rancho de este archivo.");
+            return this.ResourceUnavailable();
 
         if (item.EliminadoEn is not null ||
             !string.Equals(item.Estado, EstadosArchivoMultimedia.Disponible, StringComparison.OrdinalIgnoreCase))
@@ -212,29 +201,6 @@ public sealed class MediaController(
 
         var mediaId = form.IdArchivo ?? Guid.NewGuid();
 
-        // Idempotencia sin sobrescritura accidental
-        var existing = await db.ArchivosMultimedia.AsNoTracking()
-            .FirstOrDefaultAsync(m => m.IdArchivo == mediaId, ct);
-        if (existing is not null)
-        {
-            if (!await access.CanWriteAsync(userId.Value, existing.IdRancho, ct))
-                return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos de escritura sobre archivos.");
-
-            if (existing.EliminadoEn is not null ||
-                string.Equals(existing.Estado, EstadosArchivoMultimedia.Eliminado, StringComparison.OrdinalIgnoreCase))
-            {
-                return this.ConflictProblem("El identificador de archivo ya fue utilizado por un registro eliminado.");
-            }
-
-            if ((form.IdAnimal.HasValue && existing.IdAnimal != form.IdAnimal.Value) ||
-                (form.IdRancho.HasValue && existing.IdRancho != form.IdRancho.Value))
-            {
-                return this.ConflictProblem("Ya existe un archivo con el mismo identificador asociado a otro animal o rancho.");
-            }
-
-            return Ok(ToDto(existing));
-        }
-
         // Validación estricta de pertenencia de Animal y Rancho
         Guid resolvedRanchId = form.IdRancho ?? Guid.Empty;
         Guid? resolvedAnimalId = form.IdAnimal;
@@ -243,11 +209,8 @@ public sealed class MediaController(
         {
             var animal = await db.Animales.AsNoTracking()
                 .FirstOrDefaultAsync(a => a.IdAnimal == resolvedAnimalId.Value && a.EliminadoEn == null, ct);
-            if (animal is null)
-                return this.ValidationError("El bovino asociado no existe o está eliminado.", nameof(form.IdAnimal));
-
-            if (!await access.CanWriteAsync(userId.Value, animal.IdRancho, ct))
-                return this.ForbiddenProblem("Tu rol en el rancho del bovino no tiene permisos para cargar fotografías.");
+            if (animal is null || !await access.CanWriteAsync(userId.Value, animal.IdRancho, ct))
+                return this.ForbiddenProblem("El recurso relacionado no está disponible.");
 
             if (form.IdRancho.HasValue && form.IdRancho.Value != animal.IdRancho)
             {
@@ -270,6 +233,35 @@ public sealed class MediaController(
                 return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para subir fotografías.");
         }
 
+        var entityType = form.EntidadRelacionada?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "cattle" => "cattle",
+            "weighings" => "weighings",
+            "healthrecords" => "healthRecords",
+            _ => null
+        };
+        if (entityType is null)
+            return this.ValidationError("El tipo de recurso relacionado no es válido.", nameof(form.EntidadRelacionada));
+
+        var relatedId = form.IdEntidadRelacionada ?? (entityType == "cattle" ? resolvedAnimalId : null);
+        if (entityType == "cattle")
+        {
+            if (relatedId != resolvedAnimalId)
+                return this.ValidationError("El recurso relacionado no corresponde al animal indicado.", nameof(form.IdEntidadRelacionada));
+        }
+        else
+        {
+            var relatedAnimals = entityType == "weighings"
+                ? db.Pesajes.Where(p => p.IdPesaje == relatedId && p.EliminadoEn == null).Select(p => p.IdAnimal)
+                : db.EventosSanitarios.Where(e => e.IdEventoSanitario == relatedId && e.EliminadoEn == null).Select(e => e.IdAnimal);
+            var relatedAnimal = await db.Animales.AsNoTracking()
+                .Where(a => a.IdRancho == resolvedRanchId && a.EliminadoEn == null && relatedAnimals.Contains(a.IdAnimal))
+                .Select(a => (Guid?)a.IdAnimal).FirstOrDefaultAsync(ct);
+            if (!relatedAnimal.HasValue || (resolvedAnimalId.HasValue && resolvedAnimalId != relatedAnimal))
+                return this.ValidationError("El recurso relacionado no está disponible para este animal.", nameof(form.IdEntidadRelacionada));
+            resolvedAnimalId = relatedAnimal;
+        }
+
         string tipoNormalizado;
         if (string.IsNullOrWhiteSpace(form.Tipo))
         {
@@ -285,6 +277,17 @@ public sealed class MediaController(
                 "Tipo multimedia no válido. Valores permitidos: FotoPerfil, BoviScaleVision, Documento.",
                 nameof(form.Tipo));
         }
+
+        var existing = await VisibleMedia(userId.Value).AsNoTracking()
+            .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
+        if (existing is not null)
+            return MatchesUpload(existing, resolvedAnimalId, entityType, relatedId, tipoNormalizado, form.ChecksumSha256)
+                ? Ok(ToDto(existing))
+                : this.IdentifierUnavailable();
+
+        if (form.IdArchivo.HasValue &&
+            await db.ArchivosMultimedia.AsNoTracking().AnyAsync(m => m.IdArchivo == mediaId, ct))
+            return this.IdentifierUnavailable();
 
         // Validación de seguridad de archivo (tamaño, MIME real, extensión, ejecutables, path traversal)
         var validation = await fileValidator.ValidateAsync(form.Archivo, form.NombreArchivo, ct);
@@ -355,12 +358,8 @@ public sealed class MediaController(
             IdArchivo = mediaId,
             IdRancho = resolvedRanchId,
             IdAnimal = resolvedAnimalId,
-            EntidadRelacionada = string.IsNullOrWhiteSpace(form.EntidadRelacionada)
-                ? "cattle"
-                : form.EntidadRelacionada.Trim(),
-            IdEntidadRelacionada = form.IdEntidadRelacionada is { } relId && relId != Guid.Empty
-                ? relId
-                : resolvedAnimalId,
+            EntidadRelacionada = entityType,
+            IdEntidadRelacionada = relatedId,
             Tipo = tipoNormalizado,
             NombreArchivo = validation.SanitizedDisplayFileName!,
             MimeType = validation.RealMimeType!,
@@ -388,21 +387,12 @@ public sealed class MediaController(
             // Compensación: evitar archivos huérfanos en el almacenamiento físico
             await mediaStorage.DeleteAsync(stored.StorageLocation, ct);
 
-            var concurrent = await db.ArchivosMultimedia.AsNoTracking()
-                .FirstOrDefaultAsync(m => m.IdArchivo == mediaId, ct);
-            if (concurrent is not null)
-            {
-                if (!await access.CanWriteAsync(userId.Value, concurrent.IdRancho, ct))
-                    return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos de escritura sobre archivos.");
-
-                return concurrent.EliminadoEn is null &&
-                       concurrent.IdRancho == resolvedRanchId &&
-                       concurrent.IdAnimal == resolvedAnimalId
-                    ? Ok(ToDto(concurrent))
-                    : this.ConflictProblem("Conflicto de identificador con un archivo existente.");
-            }
-
-            return this.ConflictProblem("No se pudieron registrar los metadatos de la fotografía en la base de datos.");
+            var concurrent = await VisibleMedia(userId.Value).AsNoTracking()
+                .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
+            return concurrent is not null &&
+                   MatchesUpload(concurrent, resolvedAnimalId, entityType, relatedId, tipoNormalizado, stored.Sha256)
+                ? Ok(ToDto(concurrent))
+                : this.IdentifierUnavailable();
         }
 
         return CreatedAtAction(nameof(GetArchivo), new { id = entity.IdArchivo }, ToDto(entity));
@@ -423,9 +413,9 @@ public sealed class MediaController(
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null) return this.UnauthorizedProblem();
 
-        var item = await db.ArchivosMultimedia.FirstOrDefaultAsync(m => m.IdArchivo == id, ct);
+        var item = await VisibleMedia(userId.Value).AsTracking().FirstOrDefaultAsync(m => m.IdArchivo == id, ct);
         if (item is null)
-            return this.NotFoundProblem("El archivo multimedia solicitado no existe.");
+            return this.ResourceUnavailable();
 
         if (!await access.CanWriteAsync(userId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para eliminar archivos.");
@@ -463,6 +453,27 @@ public sealed class MediaController(
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         return PhysicalFile(resolved.Value.FullPath, resolved.Value.ContentType);
     }
+
+    private IQueryable<ArchivoMultimedia> VisibleMedia(Guid userId)
+    {
+        var ranches = access.ActiveRanchIds(userId);
+        return db.ArchivosMultimedia.Where(m => ranches.Contains(m.IdRancho) &&
+            (!m.IdAnimal.HasValue || db.Animales.Any(a => a.IdAnimal == m.IdAnimal && a.IdRancho == m.IdRancho)) &&
+            (!m.IdEntidadRelacionada.HasValue ||
+             (m.EntidadRelacionada == "cattle" && m.IdEntidadRelacionada == m.IdAnimal) ||
+             (m.EntidadRelacionada == "weighings" && db.Pesajes.Any(p =>
+                 p.IdPesaje == m.IdEntidadRelacionada && p.IdAnimal == m.IdAnimal)) ||
+             (m.EntidadRelacionada == "healthRecords" && db.EventosSanitarios.Any(e =>
+                 e.IdEventoSanitario == m.IdEntidadRelacionada && e.IdAnimal == m.IdAnimal))));
+    }
+
+    private static bool MatchesUpload(
+        ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum) =>
+        existing.EliminadoEn is null && existing.Estado == EstadosArchivoMultimedia.Disponible &&
+        existing.IdAnimal == animalId && existing.IdEntidadRelacionada == relatedId &&
+        ApiProblemResults.SameText(existing.EntidadRelacionada, entityType) &&
+        ApiProblemResults.SameText(existing.Tipo, type) &&
+        (string.IsNullOrWhiteSpace(checksum) || ApiProblemResults.SameText(existing.ChecksumSha256, checksum));
 
     private static ArchivoMultimediaDto ToDto(ArchivoMultimedia m)
     {

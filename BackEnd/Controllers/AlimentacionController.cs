@@ -71,6 +71,9 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
         var existing = await db.Alimentaciones.AsNoTracking().FirstOrDefaultAsync(a => a.IdAlimentacion == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Alimentacion, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesAlimentacion(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un registro de alimentación con el identificador proporcionado y contenido diferente o eliminado.");
@@ -115,14 +118,14 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
                 var userId = RanchAccessService.GetUserId(User);
                 var collisionRanch = await access.RanchOfAlimentacionAsync(collision.IdAlimentacion, ct);
                 if (userId is { } uid && collisionRanch is { } ranchId && ranchId != Guid.Empty &&
-                    await access.CanAccessAsync(uid, ranchId, ct))
+                    await access.CanWriteAsync(uid, ranchId, ct))
                 {
                     return collision.EliminadoEn is null && MatchesAlimentacion(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un registro de alimentación con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo registrar la alimentación; verifica las referencias.");

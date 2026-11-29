@@ -402,8 +402,8 @@ public sealed class SyncPushAndAuditTests
                 Payload = JsonSerializer.SerializeToElement(new { raza = "Intruso" })
             }, default);
 
-            var forbidden = Assert.IsType<ObjectResult>(crossRanch);
-            Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+            var unavailable = Assert.IsType<NotFoundObjectResult>(crossRanch);
+            Assert.Equal(StatusCodes.Status404NotFound, unavailable.StatusCode);
         }
     }
 

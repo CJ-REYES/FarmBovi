@@ -460,7 +460,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task UsuarioSinAutorizacionYAnimalDeOtroRancho_Bloquea401Y403SinInvocarAPython()
+    public async Task UsuarioSinAutorizacionYAnimalDeOtroRancho_BloqueaSinInvocarAPython()
     {
         _pythonHandler.Reset();
         var requestId = Guid.NewGuid();
@@ -475,32 +475,32 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, anonRes.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
-        // 2. Usuario inactivo -> 403
+        // 2. Usuario inactivo -> 404
         var inactiveRes = await Client(_userInactive).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaA1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, inactiveRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, inactiveRes.StatusCode);
 
-        // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 403
+        // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 404
         var crossRanchRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaA1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, crossRanchRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, crossRanchRes.StatusCode);
 
-        // 4. Usuario de Rancho B intentando usar foto de Rancho B para animal de Rancho A -> 403
+        // 4. Usuario de Rancho B intentando usar foto de Rancho B para animal de Rancho A -> 404
         var crossPhotoRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaB1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, crossPhotoRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, crossPhotoRes.StatusCode);
 
         Assert.Equal(0, _pythonHandler.CallCount);
         await AssertNoPesajeRecordedAsync(requestId);
@@ -568,9 +568,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, conflictRes.StatusCode);
         Assert.Equal(1, _pythonHandler.CallCount);
 
-        // 4. Usuario de otro rancho sondeando ese IdSolicitud -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
+        // 4. Colisión de solicitud: conflicto genérico. Lectura fuera de alcance: 404
+        Assert.Equal(HttpStatusCode.Conflict, (await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client(_userB).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
         // Confirmar exactamente 1 registro en Pesaje
         await using var scope = _factory.Services.CreateAsyncScope();

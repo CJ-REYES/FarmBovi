@@ -62,6 +62,9 @@ public sealed class RecordatoriosController(FarmDbContext db, FarmDomainValidati
         var existing = await db.Recordatorios.AsNoTracking().FirstOrDefaultAsync(r => r.IdRecordatorio == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Recordatorio, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesRecordatorio(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un recordatorio con el identificador proporcionado y contenido diferente o eliminado.");
@@ -105,14 +108,14 @@ public sealed class RecordatoriosController(FarmDbContext db, FarmDomainValidati
             if (collision is not null)
             {
                 var userId = RanchAccessService.GetUserId(User);
-                if (userId is { } uid && await access.CanAccessAsync(uid, collision.IdRancho, ct))
+                if (userId is { } uid && await access.CanWriteAsync(uid, collision.IdRancho, ct))
                 {
                     return collision.EliminadoEn is null && MatchesRecordatorio(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un recordatorio con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo crear el recordatorio; verifica que el rancho y las referencias existan.");

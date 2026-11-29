@@ -153,7 +153,7 @@ public sealed class SyncReconciliationTests
     }
 
     [Fact]
-    public async Task ObtenerOperacion_UsuarioDeOtroRancho_Devuelve403Forbidden()
+    public async Task ObtenerOperacion_UsuarioDeOtroRancho_Devuelve404IgualQueInexistente()
     {
         var dbName = $"reconcile-forbidden-{Guid.NewGuid():N}";
         await using var db = CreateInMemoryDb(dbName);
@@ -196,8 +196,10 @@ public sealed class SyncReconciliationTests
         var otherCtrl = new SincronizacionController(db);
         AttachUser(otherCtrl, otherUserId);
         var result = await otherCtrl.ObtenerOperacion(opId, CancellationToken.None);
-        var obj = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(StatusCodes.Status403Forbidden, obj.StatusCode);
+        var obj = Assert.IsType<NotFoundObjectResult>(result);
+        var body = Assert.IsType<EstadoOperacionSyncResponse>(obj.Value);
+        Assert.Equal("not_found", body.Estado);
+        Assert.Null(body.Datos);
     }
 
     [Fact]

@@ -256,10 +256,10 @@ public sealed class UsuarioController(
     public async Task<ActionResult<UsuarioResponse>> Get(Guid id, CancellationToken ct)
     {
         if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
-        var item = await db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.IdUsuario == id, ct);
-        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
         if (!await access.CanViewUserAsync(me, id, ct))
-            return this.ForbiddenProblem("No tienes permisos para consultar este usuario.");
+            return this.ResourceUnavailable();
+        var item = await db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.IdUsuario == id, ct);
+        if (item is null) return this.ResourceUnavailable();
         return Ok(ToResponse(item));
     }
 

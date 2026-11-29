@@ -93,9 +93,11 @@ public sealed class BoviScaleEstimationService(
                 ValidationField: "idSolicitud");
         }
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
-                              where p.IdSolicitud == idSolicitud
+                              where p.IdSolicitud == idSolicitud && p.IdAutor == userId &&
+                                    activeRanches.Contains(a.IdRancho)
                               select new { Pesaje = p, a.IdRancho })
             .FirstOrDefaultAsync(ct);
 
@@ -105,14 +107,6 @@ public sealed class BoviScaleEstimationService(
                 StatusCodes.Status404NotFound,
                 ErrorTitle: "Recurso no encontrado.",
                 ErrorDetail: "No existe una estimación registrada para el identificador de solicitud indicado.");
-        }
-
-        if (!await access.CanAccessAsync(userId, existing.IdRancho, ct))
-        {
-            return new BoviScaleServiceOutcome(
-                StatusCodes.Status403Forbidden,
-                ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho de esta estimación.");
         }
 
         return new BoviScaleServiceOutcome(
@@ -148,8 +142,10 @@ public sealed class BoviScaleEstimationService(
             return duplicateAfterLock;
 
         // 3. Validar existencia del animal y pertenencia al rancho autorizado
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == request.IdAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == request.IdAnimal && a.EliminadoEn == null &&
+                activeRanches.Contains(a.IdRancho), ct);
         if (animal is null)
         {
             return new BoviScaleServiceOutcome(
@@ -183,7 +179,8 @@ public sealed class BoviScaleEstimationService(
 
         // 4. Validar fotografía privada asociada al mismo rancho y animal
         var media = await db.ArchivosMultimedia.AsNoTracking()
-            .FirstOrDefaultAsync(m => m.IdArchivo == request.IdArchivo, ct);
+            .FirstOrDefaultAsync(m => m.IdArchivo == request.IdArchivo &&
+                activeRanches.Contains(m.IdRancho), ct);
         if (media is null)
         {
             return new BoviScaleServiceOutcome(
@@ -419,13 +416,9 @@ public sealed class BoviScaleEstimationService(
         if (existing is null)
             return null;
 
-        if (!await access.CanAccessAsync(userId, existing.IdRancho, ct))
-        {
-            return new BoviScaleServiceOutcome(
-                StatusCodes.Status403Forbidden,
-                ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho de la solicitud indicada.");
-        }
+        if (existing.Pesaje.IdAutor != userId || !await access.CanWriteAsync(userId, existing.IdRancho, ct))
+            return new BoviScaleServiceOutcome(StatusCodes.Status409Conflict,
+                ErrorTitle: "Conflicto de solicitud.", ErrorDetail: "No se pudo usar el identificador solicitado.");
 
         if (existing.Pesaje.EliminadoEn is not null ||
             existing.Pesaje.IdAnimal != request.IdAnimal ||

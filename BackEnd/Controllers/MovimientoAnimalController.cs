@@ -62,6 +62,9 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         var existing = await db.MovimientosAnimales.AsNoTracking().FirstOrDefaultAsync(m => m.IdMovimiento == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.MovimientoAnimal, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesMovimiento(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un movimiento con el identificador proporcionado y contenido diferente o eliminado.");
@@ -130,14 +133,14 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 var userId = RanchAccessService.GetUserId(User);
                 var collisionRanch = await access.RanchOfAnimalAsync(collision.IdAnimal, ct);
                 if (userId is { } uid && collisionRanch is { } ranchId &&
-                    await access.CanAccessAsync(uid, ranchId, ct))
+                    await access.CanWriteAsync(uid, ranchId, ct))
                 {
                     return collision.EliminadoEn is null && MatchesMovimiento(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un movimiento con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo registrar el movimiento; verifica las referencias.");

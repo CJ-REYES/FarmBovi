@@ -84,28 +84,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
         animal.Procedencia = ProcedenciaAnimalCatalog.ToCanonicalString(canonicalProcedencia);
         animal.ProcedenciaDetalleJson = normalizedDetailJson;
 
-        if (canonicalProcedencia == ProcedenciaAnimal.NACIDO && rawDetail is not null)
-        {
-            if (rawDetail.IdMadre.HasValue)
-            {
-                if (rawDetail.IdMadre.Value == animal.IdAnimal)
-                    return "Un animal no puede referenciarse a sí mismo como madre.";
-                var madreOk = await db.Animales.AsNoTracking()
-                    .AnyAsync(a => a.IdAnimal == rawDetail.IdMadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
-                if (!madreOk)
-                    return "La madre seleccionada en procedencia no existe en el rancho del animal.";
-            }
-
-            if (rawDetail.IdPadre.HasValue)
-            {
-                if (rawDetail.IdPadre.Value == animal.IdAnimal)
-                    return "Un animal no puede referenciarse a sí mismo como padre.";
-                var padreOk = await db.Animales.AsNoTracking()
-                    .AnyAsync(a => a.IdAnimal == rawDetail.IdPadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
-                if (!padreOk)
-                    return "El padre seleccionado en procedencia no existe en el rancho del animal.";
-            }
-        }
+        var parentError = await ValidateOriginParentsAsync(animal, canonicalProcedencia, rawDetail, ct);
+        if (parentError is not null)
+            return parentError;
 
         var ranchoExists = await db.Ranchos.AsNoTracking()
             .AnyAsync(r => r.IdRancho == animal.IdRancho && r.EliminadoEn == null, ct);
@@ -137,6 +118,41 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
 
         return null;
     }
+
+    internal async Task<string?> ValidateOriginParentsAsync(
+        Animal animal, ProcedenciaAnimal procedencia, ProcedenciaDetalleDto? detail, CancellationToken ct)
+    {
+        if (procedencia == ProcedenciaAnimal.NACIDO && detail is not null)
+        {
+            if (detail.IdMadre.HasValue)
+            {
+                if (detail.IdMadre.Value == animal.IdAnimal)
+                    return "Un animal no puede referenciarse a sí mismo como madre.";
+                var madreOk = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdAnimal == detail.IdMadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
+                if (!madreOk)
+                    return "La madre seleccionada en procedencia no existe en el rancho del animal.";
+            }
+
+            if (detail.IdPadre.HasValue)
+            {
+                if (detail.IdPadre.Value == animal.IdAnimal)
+                    return "Un animal no puede referenciarse a sí mismo como padre.";
+                var padreOk = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdAnimal == detail.IdPadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
+                if (!padreOk)
+                    return "El padre seleccionado en procedencia no existe en el rancho del animal.";
+            }
+        }
+
+        return null;
+    }
+
+    internal static bool IsSafeExternalUri(string? value) =>
+        string.IsNullOrWhiteSpace(value) ||
+        (Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+         (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp) &&
+         string.IsNullOrEmpty(uri.UserInfo) && !string.IsNullOrEmpty(uri.Host) && uri.IsWellFormedOriginalString());
 
     public async Task<string?> ValidateAlimentacionAsync(
         Guid? idAnimal, Guid? idLote, decimal cantidad, DateTime inicio, DateTime? fin, CancellationToken ct)
@@ -223,6 +239,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
 
     public async Task<string?> ValidateEventoSanitarioAsync(EventoSanitario item, CancellationToken ct)
     {
+        if (!IsSafeExternalUri(item.EvidenciaDiagnosticoUri))
+            return "La URL de evidencia debe ser HTTP o HTTPS y no contener credenciales.";
+
         if (item.IdAnimal == Guid.Empty)
             return "El identificador del animal (idAnimal) es obligatorio.";
 
@@ -239,6 +258,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
 
     public async Task<string?> ValidateTratamientoAsync(Tratamiento item, CancellationToken ct)
     {
+        if (!IsSafeExternalUri(item.PrescripcionUri))
+            return "La URL de prescripción debe ser HTTP o HTTPS y no contener credenciales.";
+
         if (item.IdEventoSanitario == Guid.Empty)
             return "El identificador del evento sanitario (idEventoSanitario) es obligatorio.";
 

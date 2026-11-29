@@ -51,7 +51,7 @@ public sealed class UsuarioRanchosController(
             return this.UnauthorizedProblem();
 
         if (item.IdUsuario != userId.Value && !await access.IsAdminAsync(userId.Value, item.IdRancho, ct))
-            return this.ForbiddenProblem("Solo un administrador del rancho puede consultar membresías de otros usuarios.");
+            return this.ResourceUnavailable();
 
         return Ok(ToResponseDto(item));
     }
@@ -104,7 +104,7 @@ public sealed class UsuarioRanchosController(
         if (existingById is not null)
         {
             if (existingById.IdUsuario != actorId.Value && !await access.IsAdminAsync(actorId.Value, existingById.IdRancho, ct))
-                return this.ForbiddenProblem("No tienes permisos sobre el recurso solicitado.");
+                return this.IdentifierUnavailable();
 
             if (existingById.IdUsuario != dto.IdUsuario || existingById.IdRancho != dto.IdRancho)
                 return this.ConflictProblem("Ya existe una asignación con el identificador proporcionado y contenido diferente.");
@@ -176,7 +176,7 @@ public sealed class UsuarioRanchosController(
                         : this.ConflictProblem("Ya existe una asignación con el identificador proporcionado y contenido diferente.");
                 }
 
-                return this.ForbiddenProblem("No tienes permisos sobre el recurso solicitado.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo registrar la membresía por un conflicto con un registro existente.");

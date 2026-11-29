@@ -1,0 +1,316 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using FarmBovi.Api.Controllers;
+using FarmBovi.Api.Data;
+using FarmBovi.Api.DTOs;
+using FarmBovi.Api.Models;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace FarmBovi.Tests;
+
+[Collection("MySqlIntegration")]
+public sealed class TenantIsolationIntegrationTests
+{
+    private const string Password = "PruebaAislamiento123!";
+
+    [MySqlIntegrationFact]
+    public async Task AccesoPorIdDistingueRolLocalSinRevelarRegistrosFueraDelRancho()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var owner = await world.LoginAsync(world.OwnerA, "tenant-owner-a");
+            using var outsider = await world.LoginAsync(world.OwnerB, "tenant-owner-b");
+            using var reader = await world.LoginAsync(world.ReaderA, "tenant-reader-a");
+            var localLot = $"/api/lotes/{world.LotA.IdLote}";
+            var missingLot = $"/api/lotes/{Guid.NewGuid()}";
+            using var allowed = await owner.GetAsync(localLot);
+            Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+            using var hidden = await outsider.GetAsync(localLot);
+            using var missing = await outsider.GetAsync(missingLot);
+            await AssertSameProblemAsync(hidden, missing, HttpStatusCode.NotFound);
+            using var deniedMutation = await outsider.DeleteAsync(localLot);
+            using var missingMutation = await outsider.DeleteAsync(missingLot);
+            await AssertSameProblemAsync(deniedMutation, missingMutation, HttpStatusCode.NotFound);
+
+            using var readerRead = await reader.GetAsync(localLot);
+            Assert.Equal(HttpStatusCode.OK, readerRead.StatusCode);
+            using var readerWrite = await reader.DeleteAsync(localLot);
+            Assert.Equal(HttpStatusCode.Forbidden, readerWrite.StatusCode);
+            using var readerPush = await reader.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-reader-a", "Lote", world.LotA.IdLote, new { nombre = "Sin escritura" }, "Actualizar"));
+            Assert.Equal(HttpStatusCode.Forbidden, readerPush.StatusCode);
+
+            var persisted = await world.Db.Lotes.AsNoTracking().SingleAsync(l => l.IdLote == world.LotA.IdLote);
+            Assert.Null(persisted.EliminadoEn);
+            Assert.Equal(world.LotA.Nombre, persisted.Nombre);
+            Assert.Equal(world.LotA.VersionRegistro, persisted.VersionRegistro);
+            Assert.Empty(await world.Db.RegistrosSyncServidor.AsNoTracking().ToListAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task SyncMantieneAuditoriaDeServidor_YAcotaRecibosAIdentidadYRancho()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var actor = await world.LoginAsync(world.OperatorA, "tenant-op-a");
+            using var otherMember = await world.LoginAsync(world.OwnerA, "tenant-admin-a");
+            using var outside = await world.LoginAsync(world.OwnerB, "tenant-admin-b");
+            using var otherDevice = await world.LoginAsync(world.OperatorA, "tenant-other-device");
+
+            var weighingId = Guid.NewGuid();
+            var request = NewOperation(world.RanchA, "tenant-op-a", "Pesaje", weighingId, new
+            {
+                world.AnimalA.IdAnimal,
+                pesoRealKg = 340m,
+                origenPesaje = "boviscale_ia",
+                idAutor = world.OwnerB.IdUsuario,
+                versionRegistro = 42,
+                idArchivoMultimedia = world.MediaB.IdArchivo,
+                idSolicitud = Guid.NewGuid(),
+                confianzaModelo = 0.5m
+            });
+
+            using var create = await actor.PostAsJsonAsync("/api/sync/operaciones", request);
+            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+            using var duplicate = await actor.PostAsJsonAsync("/api/sync/operaciones", request);
+            Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
+            using var receipt = await actor.GetAsync($"/api/sync/operaciones/{request.IdOperacion}");
+            Assert.Equal(HttpStatusCode.OK, receipt.StatusCode);
+
+            foreach (var client in new[] { otherMember, outside, otherDevice })
+            {
+                using var hidden = await client.GetAsync($"/api/sync/operaciones/{request.IdOperacion}");
+                using var missing = await client.GetAsync($"/api/sync/operaciones/{Guid.NewGuid()}");
+                await AssertSameProblemAsync(hidden, missing, HttpStatusCode.NotFound, "estado", "aplicada", "datos");
+            }
+
+            using var ownAudit = await otherMember.GetAsync($"/api/sync/auditoria?idRancho={world.RanchA.IdRancho}");
+            Assert.Equal(HttpStatusCode.OK, ownAudit.StatusCode);
+            using var forbiddenAudit = await outside.GetAsync($"/api/sync/auditoria?idRancho={world.RanchA.IdRancho}");
+            Assert.Equal(HttpStatusCode.Forbidden, forbiddenAudit.StatusCode);
+            using var operatorAudit = await actor.GetAsync($"/api/sync/auditoria?idRancho={world.RanchA.IdRancho}");
+            Assert.Equal(HttpStatusCode.Forbidden, operatorAudit.StatusCode);
+
+            var weighing = await world.Db.Pesajes.AsNoTracking().SingleAsync(p => p.IdPesaje == weighingId);
+            Assert.Equal(340m, weighing.PesoRealKg);
+            Assert.Equal("manual", weighing.OrigenPesaje);
+            Assert.Equal(world.OperatorA.IdUsuario, weighing.IdAutor);
+            Assert.Equal(1, weighing.VersionRegistro);
+            Assert.Null(weighing.IdSolicitud);
+            Assert.Null(weighing.IdArchivoMultimedia);
+            Assert.Null(weighing.ConfianzaModelo);
+            Assert.Equal(1, await world.Db.RegistrosSyncServidor.CountAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task ReferenciasDeGenealogiaYMultimediaSeValidanDentroDelRancho()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var actor = await world.LoginAsync(world.OperatorA, "tenant-relationships");
+            using var ownerB = await world.LoginAsync(world.OwnerB, "tenant-media-owner");
+            using var available = await ownerB.GetAsync($"/api/media/archivos/{world.MediaB.IdArchivo}");
+            Assert.Equal(HttpStatusCode.OK, available.StatusCode);
+            using var hidden = await actor.GetAsync($"/api/media/archivos/{world.MediaB.IdArchivo}/contenido");
+            using var missing = await actor.GetAsync($"/api/media/archivos/{Guid.NewGuid()}/contenido");
+            await AssertSameProblemAsync(hidden, missing, HttpStatusCode.NotFound);
+
+            using var foreignParent = await actor.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-relationships", "GenealogiaAnimal", Guid.NewGuid(),
+                    new { world.AnimalA.IdAnimal, idPadre = world.AnimalB.IdAnimal }));
+            using var missingParent = await actor.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-relationships", "GenealogiaAnimal", Guid.NewGuid(),
+                    new { world.AnimalA.IdAnimal, idPadre = Guid.NewGuid() }));
+            await AssertSameProblemAsync(foreignParent, missingParent, HttpStatusCode.Forbidden);
+
+            using var mismatchedMetadata = new MultipartFormDataContent
+            {
+                { new StringContent(world.RanchA.IdRancho.ToString()), "idRancho" },
+                { new StringContent(world.AnimalA.IdAnimal.ToString()), "idAnimal" },
+                { new StringContent("cattle"), "entidadRelacionada" },
+                { new StringContent(world.AnimalB.IdAnimal.ToString()), "idEntidadRelacionada" }
+            };
+            using var rejectedMedia = await actor.PostAsync("/api/media/archivos", mismatchedMetadata);
+            Assert.Equal(HttpStatusCode.BadRequest, rejectedMedia.StatusCode);
+            Assert.Empty(await world.Db.GenealogiasAnimales.AsNoTracking().ToListAsync());
+            Assert.Equal(1, await world.Db.ArchivosMultimedia.CountAsync());
+            Assert.Empty(await world.Db.RegistrosSyncServidor.AsNoTracking().ToListAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task AltaConIdentificadorNoDisponible_NoDevuelveElRegistroPrevio()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var actor = await world.LoginAsync(world.OperatorA, "tenant-id-collision");
+            var input = new
+            {
+                world.AnimalB.IdAnimal, world.RanchA.IdRancho, arete = "TEN-COLISION",
+                raza = "Criollo", sexo = "Macho", estado = "Activo", procedencia = "PROPIO",
+                fechaIngreso = DateTime.UtcNow.Date
+            };
+            using var rest = await actor.PostAsJsonAsync("/api/animales", input);
+            using var sync = await actor.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-id-collision", "Animal", world.AnimalB.IdAnimal, input));
+            foreach (var response in new[] { rest, sync })
+            {
+                Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+                var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.False(body.TryGetProperty("versionServidor", out _));
+                Assert.False(body.TryGetProperty("estadoServidor", out _));
+                Assert.False(body.TryGetProperty("idExistente", out _));
+                Assert.False(body.TryGetProperty("datos", out _));
+            }
+            var stored = await world.Db.Animales.AsNoTracking().SingleAsync(a => a.IdAnimal == world.AnimalB.IdAnimal);
+            Assert.Equal(world.RanchB.IdRancho, stored.IdRancho);
+            Assert.Equal("TEN-B", stored.Arete);
+            Assert.Equal(1, stored.VersionRegistro);
+            Assert.Empty(await world.Db.RegistrosSyncServidor.AsNoTracking().ToListAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task EvidenciaSanitaria_AdmiteEnlaceHttpSinCredencialesEnRestYSync()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var actor = await world.LoginAsync(world.OperatorA, "tenant-health-links");
+            var rejected = new
+            {
+                world.AnimalA.IdAnimal, tipo = "Revision", fecha = DateTime.UtcNow,
+                responsable = "Operadora", evidenciaDiagnosticoUri = "urn:example:diagnostico"
+            };
+            using var rest = await actor.PostAsJsonAsync("/api/eventos-sanitarios", rejected);
+            using var sync = await actor.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-health-links", "EventoSanitario", Guid.NewGuid(), rejected));
+            Assert.Equal(HttpStatusCode.BadRequest, rest.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, sync.StatusCode);
+            Assert.Empty(await world.Db.EventosSanitarios.AsNoTracking().ToListAsync());
+
+            const string external = "https://example.test/evidencia";
+            var admitted = new
+            {
+                rejected.IdAnimal, rejected.tipo, rejected.fecha, rejected.responsable,
+                evidenciaDiagnosticoUri = external
+            };
+            using var restAllowed = await actor.PostAsJsonAsync("/api/eventos-sanitarios", admitted);
+            using var syncAllowed = await actor.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchA, "tenant-health-links", "EventoSanitario", Guid.NewGuid(), admitted));
+            Assert.Equal(HttpStatusCode.Created, restAllowed.StatusCode);
+            Assert.Equal(HttpStatusCode.Created, syncAllowed.StatusCode);
+            var stored = await world.Db.EventosSanitarios.AsNoTracking().ToListAsync();
+            Assert.Equal(2, stored.Count);
+            Assert.All(stored, e => Assert.Equal(external, e.EvidenciaDiagnosticoUri));
+        });
+    }
+
+    private static async Task AssertSameProblemAsync(
+        HttpResponseMessage hidden, HttpResponseMessage missing, HttpStatusCode status, params string[] fields)
+    {
+        Assert.Equal(status, hidden.StatusCode);
+        Assert.Equal(status, missing.StatusCode);
+        var left = await hidden.Content.ReadFromJsonAsync<JsonElement>();
+        var right = await missing.Content.ReadFromJsonAsync<JsonElement>();
+        foreach (var field in fields.Length == 0 ? new[] { "title", "detail", "errorCode" } : fields)
+            Assert.Equal(right.TryGetProperty(field, out var b) ? b.GetRawText() : null,
+                left.TryGetProperty(field, out var a) ? a.GetRawText() : null);
+    }
+
+    private static OperacionSyncRequest NewOperation(
+        Rancho ranch, string device, string entity, Guid id, object payload, string operation = "Crear") => new()
+    {
+        IdOperacion = Guid.NewGuid(),
+        IdRancho = ranch.IdRancho,
+        IdDispositivo = device,
+        Entidad = entity,
+        IdRegistro = id,
+        Operacion = operation,
+        VersionBase = operation == "Crear" ? null : 1,
+        Payload = JsonSerializer.SerializeToElement(payload)
+    };
+
+    private static async Task WithTenantsAsync(Func<TenantWorld, Task> verify)
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("tenant_isolation");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            using var api = new FarmBoviApiFactory(connection);
+            var ownerA = NewUser("Admin A");
+            var ownerB = NewUser("Admin B");
+            var operatorA = NewUser("Operadora A");
+            var readerA = NewUser("Consulta A");
+            var ranchA = new Rancho { Nombre = "Rancho A", IdAutor = ownerA.IdUsuario, Estado = "Activo" };
+            var ranchB = new Rancho { Nombre = "Rancho B", IdAutor = ownerB.IdUsuario, Estado = "Activo" };
+            var lotA = new Lote { Nombre = "Lote local", IdRancho = ranchA.IdRancho, IdAutor = ownerA.IdUsuario, Estado = "Activo" };
+            var animalA = NewAnimal("TEN-A", ranchA, ownerA);
+            var animalB = NewAnimal("TEN-B", ranchB, ownerB);
+            var mediaB = new ArchivoMultimedia
+            {
+                IdRancho = ranchB.IdRancho,
+                IdAnimal = animalB.IdAnimal,
+                IdEntidadRelacionada = animalB.IdAnimal,
+                IdAutor = ownerB.IdUsuario,
+                Estado = "Disponible",
+                NombreArchivo = "foto.png",
+                MimeType = "image/png",
+                Extension = ".png",
+                TamanoBytes = 10,
+                RutaArchivo = "pruebas/foto.png"
+            };
+            db.AddRange(ownerA, ownerB, operatorA, readerA, ranchA, ranchB, lotA, animalA, animalB, mediaB,
+                Member(ownerA, ranchA, "Admin"), Member(ownerB, ranchB, "Admin"),
+                Member(operatorA, ranchA, "Operador"), Member(readerA, ranchA, "Consulta"));
+            await db.SaveChangesAsync();
+            await verify(new TenantWorld(db, api, ownerA, ownerB, operatorA, readerA, ranchA, ranchB, lotA, animalA, animalB, mediaB));
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+        }
+    }
+
+    private static Usuario NewUser(string name)
+    {
+        var user = new Usuario { Nombre = name, Correo = $"{Guid.NewGuid():N}@farmbovi.test", Estado = "Activo" };
+        user.Contrasena = new PasswordHasher<Usuario>().HashPassword(user, Password);
+        return user;
+    }
+
+    private static Animal NewAnimal(string tag, Rancho ranch, Usuario owner) => new()
+    {
+        IdRancho = ranch.IdRancho, IdAutor = owner.IdUsuario, Arete = tag, Raza = "Criollo", Sexo = "Macho",
+        Estado = "Activo", Procedencia = "PROPIO", FechaIngreso = DateTime.UtcNow.Date
+    };
+
+    private static UsuarioRancho Member(Usuario user, Rancho ranch, string role) => new()
+    {
+        IdUsuario = user.IdUsuario, IdRancho = ranch.IdRancho, Rol = role, Estado = "Activo"
+    };
+
+    private sealed record TenantWorld(
+        FarmDbContext Db, FarmBoviApiFactory Api, Usuario OwnerA, Usuario OwnerB, Usuario OperatorA, Usuario ReaderA,
+        Rancho RanchA, Rancho RanchB, Lote LotA, Animal AnimalA, Animal AnimalB, ArchivoMultimedia MediaB)
+    {
+        public async Task<HttpClient> LoginAsync(Usuario user, string device)
+        {
+            var client = Api.CreateClient();
+            using var response = await client.PostAsJsonAsync("/api/auth/login",
+                new { correo = user.Correo, contrasena = Password, idDispositivo = device });
+            response.EnsureSuccessStatusCode();
+            var login = await response.Content.ReadFromJsonAsync<LoginResponse>();
+            Assert.NotNull(login);
+            Assert.NotNull(login.IdSesion);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.Token);
+            return client;
+        }
+    }
+}

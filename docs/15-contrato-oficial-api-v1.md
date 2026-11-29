@@ -67,9 +67,13 @@
 
 ### 3.3 Gestión Ganadera Multi-Rancho (CRUD REST)
 
+- Un recurso concreto fuera de alcance por UUID y un UUID inexistente comparten `404`. Un rol de lectura conserva acceso mediante GET dentro de su rancho y recibe `403` si intenta modificarlo. Una colisión de alta fuera del alcance devuelve un conflicto genérico sin estado, versión ni metadatos del registro previo.
+- El contrato existente conserva UUID global y unicidad global. El conflicto genérico puede indicar que el identificador no está disponible. Eliminar esa señal queda pendiente de un cambio compatible con referencias e identificadores pendientes de la Outbox.
+- Las fotos se autorizan por rancho, animal y tipo de vínculo, con `cattle`, `weighings` y `healthRecords` como tipos admitidos. Las referencias de evidencia sanitaria y prescripción aceptan URLs HTTP o HTTPS sin credenciales. El servidor guarda estas URLs como datos y no consulta sus destinos.
+
 - **Ranchos:** `/api/ranchos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Membresías Usuario-Rancho.** `/api/usuario-ranchos` admite consulta y, para administradores del rancho, `POST`, `PUT /{id:guid}` y `DELETE /{id:guid}`. Al vincular una cuenta o reactivar una membresía histórica, la cuenta global debe estar activa. POST y PUT comparten la regla que exige autoridad sobre todos los ranchos activos del destinatario y limita la reincorporación de un exmiembro sin ranchos activos al rancho de su membresía previa. Sin `fechaAlta`, ambas rutas conservan la fecha original al reactivar. Un POST equivalente devuelve `200` con la membresía previa, incluso sin ID de membresía. Un POST que pretenda editar una membresía existente en lugar de reactivarla devuelve `409`. La baja es lógica. Las mutaciones preservan al último administrador efectivo mediante una transacción en la base de datos.
-- Tras una baja, las siguientes solicitudes online a ese rancho reciben `403` en REST, Push, Pull y la consulta de recibos de Sync, incluso con el JWT previo. Ese JWT conserva su sesión y el acceso autorizado a otros ranchos. Una degradación a un rol de lectura conserva las lecturas del rancho y retira los permisos de escritura.
+- Tras una baja, las peticiones al rancho rechazadas por ámbito reciben `403` en listados por rancho, Push, Pull y consulta del recibo propio. Las rutas REST que direccionan un recurso concreto por UUID responden `404`. El JWT previo conserva su sesión y el acceso autorizado a otros ranchos. Una degradación a un rol de lectura conserva las lecturas del rancho y retira los permisos de escritura.
 - **Último administrador efectivo.** Cuenta un rol administrativo reconocido si la cuenta y la membresía están activas y la membresía carece de fecha de baja. Una mutación que retire al último devuelve `409 LAST_ACTIVE_RANCH_ADMIN`. Para un relevo, confirma la promoción del sustituto antes de retirar al administrador saliente. La API no ofrece una operación autorizada de desactivación global de cuentas.
 - Las mutaciones de membresía y el cierre del rancho por REST o Push comparten una transacción `READ COMMITTED` con bloqueos de filas. El orden es cuentas involucradas por UUID y después rancho. Se comprueba la autorización con el bloqueo adquirido. El cierre guarda la baja del rancho y de la membresía del actor en la misma transacción. Ante un deadlock o espera agotada, la transacción se descarta y la API devuelve `503 RANCH_ADMIN_LOCK_CONTENTION` con `Retry-After: 1`. El cliente puede reintentar la solicitud completa.
 - **Animales:** `/api/animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`) — catálogo estricto de `procedencia` + `procedenciaDetalle`.
@@ -91,6 +95,8 @@
 Todos los endpoints de sincronización viven en un único controlador unificado (`SincronizacionController` + partial `SincronizacionController.Pull.cs`), compartiendo el mismo codificador de cursor opaco (`SyncCursorCodec`), validación de identidad y aislamiento por rancho.
 
 ### 4.1 Push Transaccional Idempotente — `POST /api/sync/operaciones`
+
+El cuerpo está limitado a 128 KiB. Crear y actualizar aceptan las propiedades de negocio de sus listas por entidad. Las relaciones de identidad de los registros sanitarios, movimientos, pesajes, genealogía, tratamientos y reproducción se fijan al crear. Claves, ámbito, autor, versiones, timestamps de auditoría, resultado del modelo y origen del pesaje se controlan en el servidor. Los campos fuera de lista se descartan para conservar la compatibilidad con la Outbox previa. Las claves JSON repetidas o los valores incompatibles reciben `400`. Eliminar no modifica campos del payload. Una colisión global devuelve un conflicto genérico sin datos previos.
 
 **Request canónico (`OperacionSyncRequest`):**
 ```json
@@ -131,6 +137,8 @@ Campos canónicos: `tipoConflicto` (`VERSION_MISMATCH` | `DELETED_ON_SERVER`), `
 Incluye extensiones estructuradas `errorCode`, `tipoConflicto` (`IDEMPOTENCY_HASH_MISMATCH` | `DUPLICATE_OR_INVALID_REFERENCE` | `CONSTRAINT_VIOLATION`), `idOperacion`, `entidad`, `idRegistro` y opcionalmente `campo`, `idExistente`, `versionServidor`.
 
 ### 4.2 Reconciliación Individual — `GET /api/sync/operaciones/{idOperacion:guid}`
+
+El recibo solo se entrega al autor de la operación, en el dispositivo vinculado si el token incluye ese claim, y con membresía vigente en el rancho original. Operaciones ajenas o de otro dispositivo regresan el mismo `404 not_found` que un recibo inexistente. La consulta propia tras revocar la membresía devuelve `403`. Si el registro cambió de rancho, el recibo conserva el resultado de la operación y omite sus datos. La auditoría requiere administración del rancho y omite instantáneas de registros cuyo ámbito actual es distinto.
 
 - `200 OK` (`EstadoOperacionSyncResponse`): `estado: "applied"`, `aplicada: true`, `entidad`, `idRegistro`, `operacion`, `version`, `idCambio`, `idRancho`, `idDispositivo`, `aplicadoEn`, `eliminado`, `datos`, `consultadoEn`.
 - `404 Not Found` (`EstadoOperacionSyncResponse`): `estado: "not_found"`, `aplicada: false`, `consultadoEn`.

@@ -303,11 +303,11 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RanchScope_BloqueaIdorEnPostIdempotentes_Con403ProblemDetails()
+    public async Task RanchScope_BloqueaIdorEnPostIdempotentes_ConConflictoGenerico()
     {
         var attacker = Client(_adminB);
 
-        // Alimentacion ajena con id existente de Rancho A -> 403 ProblemDetails
+        // Alimentacion ajena con id existente de Rancho A -> 409 sin metadatos previos
         var r1 = await attacker.PostAsJsonAsync("/api/alimentacion", new
         {
             idAlimentacion = _alimentacionA,
@@ -319,9 +319,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             frecuencia = "Diaria",
             inicio = "2026-05-05T10:00:00Z"
         });
-        using (await AssertProblemAsync(r1, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r1, HttpStatusCode.Conflict)) { }
 
-        // Recordatorio ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // Recordatorio ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r2 = await attacker.PostAsJsonAsync("/api/recordatorios", new
         {
             idRecordatorio = _recordatorioA,
@@ -331,9 +331,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             fechaProgramada = "2026-06-05T10:00:00Z",
             estado = "Pendiente"
         });
-        using (await AssertProblemAsync(r2, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r2, HttpStatusCode.Conflict)) { }
 
-        // Movimiento ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // Movimiento ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r3 = await attacker.PostAsJsonAsync("/api/movimientos-animales", new
         {
             idMovimiento = _movimientoA,
@@ -341,9 +341,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             tipo = "Alta",
             fecha = "2026-05-05T10:00:00Z"
         });
-        using (await AssertProblemAsync(r3, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r3, HttpStatusCode.Conflict)) { }
 
-        // UsuarioRancho ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // UsuarioRancho ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r4 = await attacker.PostAsJsonAsync("/api/usuario-ranchos", new
         {
             idUsuarioRancho = _usuarioRanchoA,
@@ -352,7 +352,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             rol = "Admin",
             estado = "Activo"
         });
-        using (await AssertProblemAsync(r4, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r4, HttpStatusCode.Conflict)) { }
     }
 
     [Fact]

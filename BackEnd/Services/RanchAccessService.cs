@@ -305,4 +305,29 @@ public sealed class RanchAccessService(FarmDbContext db)
             .Where(m => m.IdArchivo == id)
             .Select(m => (Guid?)m.IdRancho)
             .FirstOrDefaultAsync(ct);
+
+    internal Task<Guid?> ResolveResourceRanchAsync(RanchResource resource, Guid id, CancellationToken ct) => resource switch
+    {
+        RanchResource.Rancho => RanchOfRanchAsync(id, ct),
+        RanchResource.Lote => RanchOfLoteAsync(id, ct),
+        RanchResource.Animal => RanchOfAnimalAsync(id, ct),
+        RanchResource.EventoSanitario => RanchOfEventoSanitarioAsync(id, ct),
+        RanchResource.EventoReproductivo => RanchOfEventoReproductivoAsync(id, ct),
+        RanchResource.Tratamiento => RanchOfTratamientoAsync(id, ct),
+        RanchResource.Recordatorio => RanchOfRecordatorioAsync(id, ct),
+        RanchResource.Alimentacion => RanchOfAlimentacionAsync(id, ct),
+        RanchResource.MovimientoAnimal => RanchOfMovimientoAsync(id, ct),
+        RanchResource.UsuarioRancho => RanchOfUsuarioRanchoAsync(id, ct),
+        RanchResource.Pesaje => RanchOfPesajeAsync(id, ct),
+        RanchResource.ArchivoMultimedia => RanchOfArchivoMultimediaAsync(id, ct),
+        RanchResource.GenealogiaAnimal => (from g in db.GenealogiasAnimales.AsNoTracking()
+            join a in db.Animales.AsNoTracking() on g.IdAnimal equals a.IdAnimal
+            where g.IdGenealogia == id
+            select (Guid?)a.IdRancho).FirstOrDefaultAsync(ct),
+        _ => Task.FromResult<Guid?>(null)
+    };
+
+    internal async Task<bool> CanWriteResourceAsync(Guid? userId, RanchResource resource, Guid id, CancellationToken ct) =>
+        userId.HasValue && await ResolveResourceRanchAsync(resource, id, ct) is { } ranchId &&
+        await CanWriteAsync(userId.Value, ranchId, ct);
 }

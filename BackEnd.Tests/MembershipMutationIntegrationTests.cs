@@ -63,7 +63,7 @@ public sealed partial class MembershipMutationIntegrationTests
 
             Assert.Equal(HttpStatusCode.NoContent, (await eastClient.DeleteAsync(eastMembershipUrl)).StatusCode);
             Assert.Equal(HttpStatusCode.NoContent, (await eastClient.DeleteAsync(eastMembershipUrl)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/lotes/{lotInEast.IdRegistro}")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await workerClient.GetAsync($"/api/lotes/{lotInEast.IdRegistro}")).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync(eastPull)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync(westPull)).StatusCode);
             using var receiptAfterRevocation = await workerClient.GetAsync($"/api/sync/operaciones/{lotInEast.IdOperacion}");

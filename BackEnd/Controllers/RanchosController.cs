@@ -62,6 +62,9 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
         var existing = await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(r => r.IdRancho == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Rancho, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesRancho(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un rancho con el identificador proporcionado y contenido diferente o eliminado.");
@@ -98,14 +101,14 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
             var collision = await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(r => r.IdRancho == id, ct);
             if (collision is not null)
             {
-                if (await access.CanAccessAsync(creatorId, collision.IdRancho, ct))
+                if (await access.CanWriteAsync(creatorId, collision.IdRancho, ct))
                 {
                     return collision.EliminadoEn is null && MatchesRancho(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un rancho con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo crear el rancho.");

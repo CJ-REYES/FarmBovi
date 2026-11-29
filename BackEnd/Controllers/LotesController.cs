@@ -62,6 +62,9 @@ public sealed class LotesController(FarmDbContext db, FarmDomainValidationServic
         var existing = await db.Lotes.AsNoTracking().FirstOrDefaultAsync(l => l.IdLote == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Lote, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesLote(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un lote con el identificador proporcionado y contenido diferente o eliminado.");
@@ -96,14 +99,14 @@ public sealed class LotesController(FarmDbContext db, FarmDomainValidationServic
             if (collision is not null)
             {
                 var userId = RanchAccessService.GetUserId(User);
-                if (userId is { } uid && await access.CanAccessAsync(uid, collision.IdRancho, ct))
+                if (userId is { } uid && await access.CanWriteAsync(uid, collision.IdRancho, ct))
                 {
                     return collision.EliminadoEn is null && MatchesLote(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un lote con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("Ya existe el nombre de lote en ese rancho o el rancho no existe.");

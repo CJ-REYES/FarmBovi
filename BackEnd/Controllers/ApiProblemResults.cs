@@ -74,6 +74,12 @@ internal static class ApiProblemResults
         string? errorCode = null) =>
         CreateProblem(controller, StatusCodes.Status409Conflict, "Conflicto de recurso.", detail, errorCode);
 
+    public static ObjectResult ResourceUnavailable(this ControllerBase controller) =>
+        controller.NotFoundProblem("El recurso solicitado no está disponible.", "RESOURCE_NOT_FOUND");
+
+    public static ObjectResult IdentifierUnavailable(this ControllerBase controller) =>
+        controller.ConflictProblem("No se pudo usar el identificador solicitado.", "IDENTIFIER_UNAVAILABLE");
+
     public static ObjectResult UnprocessableProblem(
         this ControllerBase controller,
         string detail,

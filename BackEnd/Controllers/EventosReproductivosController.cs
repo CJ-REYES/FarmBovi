@@ -124,6 +124,9 @@ public sealed class EventosReproductivosController(
             .FirstOrDefaultAsync(e => e.IdEventoReproductivo == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.EventoReproductivo, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesEventoReproductivo(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un evento reproductivo con el identificador proporcionado y contenido diferente o eliminado.");
@@ -165,14 +168,14 @@ public sealed class EventosReproductivosController(
                 var userId = RanchAccessService.GetUserId(User);
                 var collisionRanch = await access.RanchOfAnimalAsync(collision.IdAnimal, ct);
                 if (userId is { } uid && collisionRanch is { } ranchId &&
-                    await access.CanAccessAsync(uid, ranchId, ct))
+                    await access.CanWriteAsync(uid, ranchId, ct))
                 {
                     return collision.EliminadoEn is null && MatchesEventoReproductivo(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un evento reproductivo con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo registrar el evento reproductivo; verifica las referencias.");

@@ -206,8 +206,9 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (expectedVersion is null || expectedVersion <= 0)
             return new(GenealogiaOperationStatus.BadRequest, Error: "La versión del registro (versionRegistro o cabecera If-Match) es obligatoria y debe ser mayor que cero.");
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null && activeRanches.Contains(a.IdRancho), ct);
 
         if (animal is null)
             return new(GenealogiaOperationStatus.NotFound, Error: "El animal especificado no existe.");
@@ -312,18 +313,16 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (idGenealogia == Guid.Empty)
             return new(GenealogiaOperationStatus.BadRequest, Error: "El identificador de genealogía (idGenealogia) es obligatorio.");
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var item = await (
             from g in db.GenealogiasAnimales.AsNoTracking()
             join a in db.Animales.AsNoTracking() on g.IdAnimal equals a.IdAnimal
-            where g.IdGenealogia == idGenealogia && g.EliminadoEn == null && a.EliminadoEn == null
+            where g.IdGenealogia == idGenealogia && g.EliminadoEn == null && a.EliminadoEn == null && activeRanches.Contains(a.IdRancho)
             select new { Rel = g, a.IdRancho }
         ).FirstOrDefaultAsync(ct);
 
         if (item is null)
             return new(GenealogiaOperationStatus.NotFound, Error: "El registro de genealogía especificado no existe.");
-
-        if (!await access.CanAccessAsync(userId, item.IdRancho, ct))
-            return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
 
         return new(GenealogiaOperationStatus.Success, MapRegistro(item.Rel));
     }
@@ -337,14 +336,12 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (profundidad < 1 || profundidad > MaxProfundidad)
             return new(GenealogiaOperationStatus.BadRequest, Error: $"La profundidad debe estar entre 1 y {MaxProfundidad}.");
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null && activeRanches.Contains(a.IdRancho), ct);
 
         if (animal is null)
             return new(GenealogiaOperationStatus.NotFound, Error: "El animal especificado no existe.");
-
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
-            return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
 
         // Aislamiento estricto: la consulta permanece únicamente dentro del rancho del animal consultado,
         // aunque el usuario tenga membresía en múltiples ranchos.
@@ -454,14 +451,12 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (profundidad < 1 || profundidad > MaxProfundidad)
             return new(GenealogiaOperationStatus.BadRequest, Error: $"La profundidad debe estar entre 1 y {MaxProfundidad}.");
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null && activeRanches.Contains(a.IdRancho), ct);
 
         if (animal is null)
             return new(GenealogiaOperationStatus.NotFound, Error: "El animal especificado no existe.");
-
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
-            return new(GenealogiaOperationStatus.Forbidden, Error: "No tienes permisos sobre el rancho de este registro.");
 
         var ranchoId = animal.IdRancho;
 
@@ -567,8 +562,9 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (idPadre is not null && idPadre == idMadre)
             return new(GenealogiaOperationStatus.BadRequest, Error: "El padre y la madre no pueden ser el mismo animal.");
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == idAnimal && a.EliminadoEn == null && activeRanches.Contains(a.IdRancho), ct);
 
         if (animal is null)
             return new(GenealogiaOperationStatus.BadRequest, Error: "El animal descendiente especificado no existe o está eliminado.");
@@ -579,15 +575,9 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (idPadre is { } padreId)
         {
             var padre = await db.Animales.AsNoTracking()
-                .FirstOrDefaultAsync(a => a.IdAnimal == padreId && a.EliminadoEn == null, ct);
+                .FirstOrDefaultAsync(a => a.IdAnimal == padreId && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
             if (padre is null)
-                return new(GenealogiaOperationStatus.BadRequest, Error: "El padre especificado no existe o está eliminado.");
-
-            if (!await access.CanWriteAsync(userId, padre.IdRancho, ct))
-                return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
-
-            if (padre.IdRancho != animal.IdRancho)
-                return new(GenealogiaOperationStatus.BadRequest, Error: "La relación genealógica debe mantenerse dentro del mismo rancho del animal.");
+                return new(GenealogiaOperationStatus.BadRequest, Error: "El progenitor indicado no está disponible en el rancho del animal.");
 
             if (!IsValidFatherSex(padre.Sexo))
                 return new(GenealogiaOperationStatus.BadRequest, Error: "El padre especificado debe ser de sexo macho.");
@@ -606,15 +596,9 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         if (idMadre is { } madreId)
         {
             var madre = await db.Animales.AsNoTracking()
-                .FirstOrDefaultAsync(a => a.IdAnimal == madreId && a.EliminadoEn == null, ct);
+                .FirstOrDefaultAsync(a => a.IdAnimal == madreId && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
             if (madre is null)
-                return new(GenealogiaOperationStatus.BadRequest, Error: "La madre especificada no existe o está eliminada.");
-
-            if (!await access.CanWriteAsync(userId, madre.IdRancho, ct))
-                return new(GenealogiaOperationStatus.Forbidden, Error: "Tu rol en el rancho no tiene permisos de escritura sobre este registro.");
-
-            if (madre.IdRancho != animal.IdRancho)
-                return new(GenealogiaOperationStatus.BadRequest, Error: "La relación genealógica debe mantenerse dentro del mismo rancho del animal.");
+                return new(GenealogiaOperationStatus.BadRequest, Error: "El progenitor indicado no está disponible en el rancho del animal.");
 
             if (!IsValidMotherSex(madre.Sexo))
                 return new(GenealogiaOperationStatus.BadRequest, Error: "La madre especificada debe ser de sexo hembra.");

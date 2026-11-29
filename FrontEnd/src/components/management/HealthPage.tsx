@@ -26,7 +26,7 @@ import type {
   Treatment,
   TreatmentEstado
 } from '../../types/health';
-import { isTreatmentPending } from '../../services/health.validation';
+import { isSafeExternalHealthUri, isTreatmentPending } from '../../services/health.validation';
 import {
   HealthService,
   type HealthEventMutationResult,
@@ -941,7 +941,7 @@ export default function HealthPage() {
                         Evidencia diagnóstica
                       </dt>
                       <dd className="mt-0.5 break-all">
-                        {/^https?:\/\//i.test(selectedEvent.evidenciaDiagnosticoUri) ? (
+                        {isSafeExternalHealthUri(selectedEvent.evidenciaDiagnosticoUri) ? (
                           <a
                             href={selectedEvent.evidenciaDiagnosticoUri}
                             target="_blank"
@@ -1022,7 +1022,7 @@ export default function HealthPage() {
                           {t.prescripcionUri && (
                             <p className="text-[11px] text-brand-slate/70 break-all">
                               Prescripción:{' '}
-                              {/^https?:\/\//i.test(t.prescripcionUri) ? (
+                              {isSafeExternalHealthUri(t.prescripcionUri) ? (
                                 <a
                                   href={t.prescripcionUri}
                                   target="_blank"
