@@ -167,6 +167,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
       ranchId?: string;
       createdAt: string;
       versionRegistro: number;
+      deletedAt?: string | null;
     }>,
     options?: {
       scopedRanchId?: string;
@@ -224,7 +225,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
           updatedAt: now,
           syncStatus: 'synced',
           serverVersion: remote.versionRegistro,
-          deletedAt: null
+          deletedAt: remote.deletedAt ?? null
         });
       }
 

@@ -60,12 +60,14 @@ export interface PullOptions {
  * (`GET /api/sync/cambios`). Evita solicitudes 400 contra entidades aún no modeladas en Backend.
  */
 export const PULL_ENTITY_ORDER: readonly SyncEntityName[] = [
+  'ranches',
   'lots',
   'cattle',
   'genealogy',
   'reproductionRecords',
   'weighings',
   'healthRecords',
+  'treatments',
   'feedingRecords',
   'movements',
   'alerts'
@@ -130,11 +132,20 @@ export const SyncPullEngine = {
     ];
 
     // Se incluyen tablas padre para resolver referencias remoteId -> UUID local en modo lectura
+    if (params.entidad !== 'ranches') {
+      tables.push(db.ranches as unknown as Table<unknown, string>);
+    }
     if (params.entidad !== 'cattle') {
       tables.push(db.cattle as unknown as Table<unknown, string>);
     }
     if (params.entidad !== 'lots') {
       tables.push(db.lots as unknown as Table<unknown, string>);
+    }
+    if (params.entidad !== 'healthRecords') {
+      tables.push(db.healthRecords as unknown as Table<unknown, string>);
+    }
+    if (params.entidad !== 'treatments') {
+      tables.push(db.treatments as unknown as Table<unknown, string>);
     }
 
     return await db.transaction('rw', tables, async () => {

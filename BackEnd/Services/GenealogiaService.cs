@@ -770,5 +770,5 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         new(animal.IdAnimal, animal.IdRancho, animal.Arete, animal.Raza, animal.Sexo, animal.FechaNacimiento, animal.Estado);
 
     private static GenealogiaRegistroDto MapRegistro(GenealogiaAnimal g) =>
-        new(g.IdGenealogia, g.IdAnimal, g.IdPadre, g.IdMadre, g.Observaciones, g.IdAutor, g.CreadoEn, g.VersionRegistro);
+        new(g.IdGenealogia, g.IdAnimal, g.IdPadre, g.IdMadre, g.Observaciones, g.IdAutor, g.CreadoEn, g.VersionRegistro, g.EliminadoEn);
 }

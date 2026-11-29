@@ -13,6 +13,7 @@ import type {
   LocalLot,
   LocalMedia,
   LocalMovement,
+  LocalRanch,
   LocalReproductionRecord,
   LocalWeighing,
   SyncEntityName
@@ -177,6 +178,30 @@ export async function mapRemoteChangeToLocalEntity(
   };
 
   switch (entidad) {
+    case 'ranches': {
+      const existingRanch = existing as LocalRanch | undefined;
+      const nombre = readString(data, ['nombre', 'name'], existingRanch?.nombre);
+      if (!nombre) {
+        throw new Error(`Registro remoto de rancho inválido (remoteId=${String(change.remoteId)}).`);
+      }
+      const ubicacionGeneral =
+        readNullableString(
+          data,
+          ['ubicacionGeneral', 'ubicacion'],
+          existingRanch?.ubicacionGeneral
+        ) ?? '';
+      const estado = readString(data, ['estado'], existingRanch?.estado ?? 'Activo') ?? 'Activo';
+
+      const ranchRecord: LocalRanch = {
+        ...baseFields,
+        ranchId: baseFields.ranchId ?? stableId,
+        nombre,
+        ubicacionGeneral,
+        estado
+      };
+      return ranchRecord;
+    }
+
     case 'cattle': {
       const existingCattle = existing as LocalCattle | undefined;
       const arete =
@@ -185,8 +210,8 @@ export async function mapRemoteChangeToLocalEntity(
       const raza = readString(data, ['raza', 'breed'], existingCattle?.raza ?? 'Cruzado') ?? 'Cruzado';
       const sexo =
         readString(data, ['sexo', 'gender', 'sex'], existingCattle?.sexo ?? 'Hembra') ?? 'Hembra';
-      const nombre = readString(data, ['nombre', 'name'], existingCattle?.nombre);
-      const fechaNacimiento = readString(
+      const nombre = readNullableString(data, ['nombre', 'name'], existingCattle?.nombre);
+      const fechaNacimiento = readNullableString(
         data,
         ['fechaNacimiento', 'birthDate'],
         existingCattle?.fechaNacimiento
@@ -200,16 +225,23 @@ export async function mapRemoteChangeToLocalEntity(
       const procedencia =
         readString(data, ['procedencia'], existingCattle?.procedencia ?? 'PROPIO') ?? 'PROPIO';
       const procedenciaDetalle =
-        data.procedenciaDetalle && typeof data.procedenciaDetalle === 'object'
-          ? (data.procedenciaDetalle as LocalCattle['procedenciaDetalle'])
-          : existingCattle?.procedenciaDetalle ?? null;
+        'procedenciaDetalle' in data
+          ? data.procedenciaDetalle && typeof data.procedenciaDetalle === 'object'
+            ? (data.procedenciaDetalle as LocalCattle['procedenciaDetalle'])
+            : null
+          : (existingCattle?.procedenciaDetalle ?? null);
       const estado =
         readString(data, ['estado'], existingCattle?.estado ?? 'Activo') ?? 'Activo';
       const fechaSalida =
-        readString(data, ['fechaSalida'], existingCattle?.fechaSalida ?? undefined) ?? null;
+        readNullableString(data, ['fechaSalida'], existingCattle?.fechaSalida ?? undefined) ?? null;
       const observaciones =
-        readString(data, ['observaciones'], existingCattle?.observaciones ?? undefined) ?? null;
-      const rawLoteId = readString(data, ['idLote', 'loteId', 'lotId']);
+        readNullableString(data, ['observaciones'], existingCattle?.observaciones ?? undefined) ??
+        null;
+      const rawLoteId = readNullableString(
+        data,
+        ['idLote', 'loteId', 'lotId'],
+        existingCattle?.loteId
+      );
       const loteId = rawLoteId
         ? await resolveLocalForeignUuid(
             db.lots as unknown as Table<BaseLocalEntity, string>,
@@ -288,10 +320,17 @@ export async function mapRemoteChangeToLocalEntity(
         ),
         origenPesaje,
         sourceAnalysisJobId:
-          readString(data, ['sourceAnalysisJobId'], existingWeighing?.sourceAnalysisJobId ?? undefined) ??
-          null,
+          readNullableString(
+            data,
+            ['sourceAnalysisJobId', 'idSolicitud'],
+            existingWeighing?.sourceAnalysisJobId ?? undefined
+          ) ?? null,
         sourceMediaId:
-          readString(data, ['sourceMediaId'], existingWeighing?.sourceMediaId ?? undefined) ?? null
+          readNullableString(
+            data,
+            ['sourceMediaId', 'idArchivoMultimedia'],
+            existingWeighing?.sourceMediaId ?? undefined
+          ) ?? null
       };
       return weighingRecord;
     }
@@ -300,11 +339,13 @@ export async function mapRemoteChangeToLocalEntity(
       const existingHealth = existing as LocalHealthRecord | undefined;
       const rawCattleId = readString(data, ['idAnimal', 'cattleId', 'animalId', 'bovinoId']);
       const tipo = readString(data, ['tipo', 'type'], existingHealth?.tipo);
-      const sintomas = readString(data, ['sintomas'], existingHealth?.sintomas ?? undefined) ?? null;
+      const sintomas =
+        readNullableString(data, ['sintomas'], existingHealth?.sintomas ?? undefined) ?? null;
       const diagnostico =
-        readString(data, ['diagnostico'], existingHealth?.diagnostico ?? undefined) ?? null;
+        readNullableString(data, ['diagnostico'], existingHealth?.diagnostico ?? undefined) ?? null;
       const observaciones =
-        readString(data, ['observaciones'], existingHealth?.observaciones ?? undefined) ?? null;
+        readNullableString(data, ['observaciones'], existingHealth?.observaciones ?? undefined) ??
+        null;
       const descripcion =
         readString(
           data,
@@ -324,28 +365,43 @@ export async function mapRemoteChangeToLocalEntity(
         rawCattleId
       );
 
+      let resolvedRanchId = baseFields.ranchId;
+      if (!resolvedRanchId) {
+        const parentAnimal = await db.cattle.get(cattleId);
+        resolvedRanchId = parentAnimal?.ranchId;
+      }
+
       const healthRecord: LocalHealthRecord = {
         ...baseFields,
+        ranchId: resolvedRanchId,
         cattleId,
         tipo,
         descripcion: descripcion || tipo,
         fecha,
-        proximaAplicacion: readString(data, ['proximaAplicacion', 'nextApplicationDate']),
+        proximaAplicacion: readNullableString(
+          data,
+          ['proximaAplicacion', 'nextApplicationDate'],
+          existingHealth?.proximaAplicacion
+        ),
         sintomas,
         diagnostico,
         profesionalDiagnostico:
-          readString(
+          readNullableString(
             data,
             ['profesionalDiagnostico'],
             existingHealth?.profesionalDiagnostico ?? undefined
           ) ?? null,
         evidenciaDiagnosticoUri:
-          readString(
+          readNullableString(
             data,
             ['evidenciaDiagnosticoUri'],
             existingHealth?.evidenciaDiagnosticoUri ?? undefined
           ) ?? null,
-        responsable: readString(data, ['responsable'], existingHealth?.responsable ?? 'No especificado'),
+        responsable: readString(
+          data,
+          ['responsable'],
+          existingHealth?.responsable ?? 'No especificado'
+        ),
         observaciones
       };
       return healthRecord;
@@ -390,24 +446,44 @@ export async function mapRemoteChangeToLocalEntity(
         ['idAnimal', 'cattleId'],
         parentEvent?.cattleId ?? existingTreatment?.cattleId ?? ''
       );
+      const cattleId = rawCattleId
+        ? await resolveLocalForeignUuid(
+            db.cattle as unknown as Table<BaseLocalEntity, string>,
+            rawCattleId
+          )
+        : '';
+
+      let resolvedRanchId = baseFields.ranchId ?? parentEvent?.ranchId;
+      if (!resolvedRanchId && cattleId) {
+        const parentAnimal = await db.cattle.get(cattleId);
+        resolvedRanchId = parentAnimal?.ranchId;
+      }
 
       const treatmentRecord: LocalTreatment = {
         ...baseFields,
+        ranchId: resolvedRanchId,
         eventoSanitarioId,
-        cattleId: rawCattleId || '',
+        cattleId,
         producto,
         dosis,
         unidadDosis: unidadDosis || 'mL',
         viaAdministracion:
-          readString(data, ['viaAdministracion'], existingTreatment?.viaAdministracion ?? undefined) ??
-          null,
+          readNullableString(
+            data,
+            ['viaAdministracion'],
+            existingTreatment?.viaAdministracion ?? undefined
+          ) ?? null,
         frecuencia: frecuencia || 'Diaria',
         fechaInicio,
-        fechaFin: readString(data, ['fechaFin'], existingTreatment?.fechaFin ?? undefined) ?? null,
+        fechaFin:
+          readNullableString(data, ['fechaFin'], existingTreatment?.fechaFin ?? undefined) ?? null,
         responsable: responsable || 'No especificado',
         prescripcionUri:
-          readString(data, ['prescripcionUri'], existingTreatment?.prescripcionUri ?? undefined) ??
-          null,
+          readNullableString(
+            data,
+            ['prescripcionUri'],
+            existingTreatment?.prescripcionUri ?? undefined
+          ) ?? null,
         estado: estado || 'Pendiente'
       };
       return treatmentRecord;
@@ -427,8 +503,12 @@ export async function mapRemoteChangeToLocalEntity(
         ['inicio', 'fecha', 'date'],
         existingFeeding?.fecha ?? change.actualizadoEnServidor
       );
-      const rawLotId = readString(data, ['idLote', 'lotId', 'loteId']);
-      const rawCattleId = readString(data, ['idAnimal', 'cattleId', 'animalId']);
+      const rawLotId = readNullableString(data, ['idLote', 'lotId', 'loteId'], existingFeeding?.lotId);
+      const rawCattleId = readNullableString(
+        data,
+        ['idAnimal', 'cattleId', 'animalId'],
+        existingFeeding?.cattleId
+      );
 
       if (!tipoAlimento || cantidadKg === undefined || cantidadKg <= 0 || !fecha) {
         throw new Error(
@@ -459,9 +539,10 @@ export async function mapRemoteChangeToLocalEntity(
         racion: readString(data, ['racion'], existingFeeding?.racion ?? tipoAlimento),
         unidad: readString(data, ['unidad'], existingFeeding?.unidad ?? 'kg'),
         frecuencia: readString(data, ['frecuencia'], existingFeeding?.frecuencia ?? 'Diaria'),
-        fin: readString(data, ['fin'], existingFeeding?.fin ?? undefined) ?? null,
+        fin: readNullableString(data, ['fin'], existingFeeding?.fin ?? undefined) ?? null,
         cambioDieta:
-          readString(data, ['cambioDieta'], existingFeeding?.cambioDieta ?? undefined) ?? null
+          readNullableString(data, ['cambioDieta'], existingFeeding?.cambioDieta ?? undefined) ??
+          null
       };
       return feedingRecord;
     }
@@ -510,7 +591,7 @@ export async function mapRemoteChangeToLocalEntity(
         ...baseFields,
         nombre,
         capacidad,
-        ubicacion: readString(data, ['ubicacion', 'location']),
+        ubicacion: readNullableString(data, ['ubicacion', 'location'], existingLot?.ubicacion),
         estado
       };
       return lotRecord;
@@ -520,12 +601,29 @@ export async function mapRemoteChangeToLocalEntity(
       const existingMovement = existing as LocalMovement | undefined;
       const rawCattleId = readString(data, ['idAnimal', 'cattleId', 'animalId', 'bovinoId']);
       const fecha = readString(data, ['fecha', 'date'], change.actualizadoEnServidor);
-      const motivo = readString(data, ['motivo', 'reason'], existingMovement?.motivo ?? '') ?? '';
-      const rawOrigen = readString(data, ['idLoteOrigen', 'origenLotId', 'originLotId']);
-      const rawDestino = readString(data, ['idLoteDestino', 'destinoLotId', 'destinationLotId']);
+      const motivo =
+        readNullableString(data, ['motivo', 'reason'], existingMovement?.motivo ?? undefined) ?? '';
+      const rawOrigen = readNullableString(
+        data,
+        ['idLoteOrigen', 'origenLotId', 'originLotId'],
+        existingMovement?.origenLotId
+      );
+      const rawDestino = readNullableString(
+        data,
+        ['idLoteDestino', 'destinoLotId', 'destinationLotId'],
+        existingMovement?.destinoLotId
+      );
       const tipo = readString(data, ['tipo'], existingMovement?.tipo ?? 'CambioInterno');
-      const origenExterno = readString(data, ['origenExterno'], existingMovement?.origenExterno);
-      const destinoExterno = readString(data, ['destinoExterno'], existingMovement?.destinoExterno);
+      const origenExterno = readNullableString(
+        data,
+        ['origenExterno'],
+        existingMovement?.origenExterno
+      );
+      const destinoExterno = readNullableString(
+        data,
+        ['destinoExterno'],
+        existingMovement?.destinoExterno
+      );
 
       if (!rawCattleId || !fecha) {
         throw new Error(
@@ -628,28 +726,71 @@ export async function mapRemoteChangeToLocalEntity(
         throw new Error(`Registro remoto de alerta inválido (remoteId=${String(change.remoteId)}).`);
       }
 
-      const leida = readBoolean(data, ['leida', 'read'], existingAlert?.leida ?? false);
       const rawEstado = readString(data, ['estado']);
-      const estado = rawEstado ?? (leida ? 'Completado' : existingAlert?.estado ?? 'Pendiente');
+      const leidaFromPayload = readBoolean(data, ['leida', 'read'], existingAlert?.leida ?? false);
+      const estado =
+        rawEstado ?? (leidaFromPayload ? 'Completado' : (existingAlert?.estado ?? 'Pendiente'));
+      const isCompleted = estado.toLowerCase() === 'completado';
+
+      const rawCattleId = readNullableString(
+        data,
+        ['idAnimal', 'cattleId'],
+        existingAlert?.cattleId ?? undefined
+      );
+      const rawLotId = readNullableString(
+        data,
+        ['idLote', 'lotId'],
+        existingAlert?.lotId ?? undefined
+      );
+      const rawTreatmentId = readNullableString(
+        data,
+        ['idTratamiento', 'treatmentId'],
+        existingAlert?.treatmentId ?? undefined
+      );
+
+      const cattleId = rawCattleId
+        ? await resolveLocalForeignUuid(
+            db.cattle as unknown as Table<BaseLocalEntity, string>,
+            rawCattleId
+          )
+        : null;
+      const lotId = rawLotId
+        ? await resolveLocalForeignUuid(
+            db.lots as unknown as Table<BaseLocalEntity, string>,
+            rawLotId
+          )
+        : null;
+      const treatmentId = rawTreatmentId
+        ? await resolveLocalForeignUuid(
+            db.treatments as unknown as Table<BaseLocalEntity, string>,
+            rawTreatmentId
+          )
+        : null;
 
       const alertRecord: LocalAlert = {
         ...baseFields,
         tipo,
         prioridad,
         mensaje,
-        leida: estado.toLowerCase() === 'completado' || leida,
+        leida: rawEstado ? isCompleted : leidaFromPayload,
         fecha,
-        cattleId: readString(data, ['idAnimal', 'cattleId']) ?? existingAlert?.cattleId ?? null,
-        lotId: readString(data, ['idLote', 'lotId']) ?? existingAlert?.lotId ?? null,
-        treatmentId:
-          readString(data, ['idTratamiento', 'treatmentId']) ?? existingAlert?.treatmentId ?? null,
+        cattleId,
+        lotId,
+        treatmentId,
         responsableId:
-          readString(data, ['idResponsable', 'responsableId']) ??
-          existingAlert?.responsableId ??
-          null,
+          readNullableString(
+            data,
+            ['idResponsable', 'responsableId'],
+            existingAlert?.responsableId ?? undefined
+          ) ?? null,
         estado,
-        fechaCompletado:
-          readString(data, ['fechaCompletado']) ?? existingAlert?.fechaCompletado ?? null
+        fechaCompletado: isCompleted
+          ? (readNullableString(
+              data,
+              ['fechaCompletado'],
+              existingAlert?.fechaCompletado ?? undefined
+            ) ?? null)
+          : null
       };
       return alertRecord;
     }

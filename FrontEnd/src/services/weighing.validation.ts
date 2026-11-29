@@ -19,7 +19,7 @@ export type WeighingValidationField =
 export type WeighingValidationErrors = Partial<Record<WeighingValidationField, string>>;
 
 export const WEIGHING_FIELD_LIMITS = {
-  fuenteBasculaMax: 180,
+  fuenteBasculaMax: 150,
   responsableMax: 180,
   observacionesMax: 500,
   /** Rango realista para pesaje bovino en kg (compatible con SQL decimal(9,3)) */

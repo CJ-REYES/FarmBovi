@@ -121,6 +121,25 @@ function resolveBackendRecordId(dto: SyncOperationRequestDto): string {
   return dto.idEntidad;
 }
 
+function normalizeTimestampForBackend(rawFecha: string): string {
+  const trimmed = rawFecha.trim();
+  if (!trimmed) return trimmed;
+  // Fecha calendario pura ("yyyy-MM-dd") se conserva intacta
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  // Si ya incluye zona horaria explícita ("Z" o "±HH:MM"), conservarla
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) {
+    return trimmed;
+  }
+  // Cadena local proveniente de datetime-local o registros previos en cola (ej. "2026-11-05T08:12:00")
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return trimmed;
+}
+
 function normalizeCattlePayloadForBackend(
   rawPayload: unknown,
   idRegistro: string,
@@ -177,6 +196,12 @@ function normalizeCattlePayloadForBackend(
   }
   if (typeof rawPayload.procedencia === 'string') {
     backendPayload.procedencia = rawPayload.procedencia.trim();
+  }
+  if ('procedenciaDetalle' in rawPayload && rawPayload.procedenciaDetalle !== undefined) {
+    backendPayload.procedenciaDetalle =
+      rawPayload.procedenciaDetalle && typeof rawPayload.procedenciaDetalle === 'object'
+        ? rawPayload.procedenciaDetalle
+        : null;
   }
   if (typeof rawPayload.estado === 'string') {
     backendPayload.estado = rawPayload.estado.trim();
@@ -298,7 +323,7 @@ function normalizeMovementPayloadForBackend(
 
   const fecha = readTextOrNull(['fecha']);
   if (typeof fecha === 'string') {
-    backendPayload.fecha = fecha;
+    backendPayload.fecha = normalizeTimestampForBackend(fecha);
   }
 
   const origenExterno = readTextOrNull(['origenExterno']);
@@ -397,10 +422,12 @@ function normalizeFeedingPayloadForBackend(
   }
 
   const inicio = readTextOrNull(['inicio', 'fecha']);
-  if (typeof inicio === 'string') backendPayload.inicio = inicio;
+  if (typeof inicio === 'string') backendPayload.inicio = normalizeTimestampForBackend(inicio);
 
   const fin = readTextOrNull(['fin']);
-  if (fin !== undefined) backendPayload.fin = fin;
+  if (fin !== undefined) {
+    backendPayload.fin = typeof fin === 'string' ? normalizeTimestampForBackend(fin) : fin;
+  }
 
   const cambioDieta = readTextOrNull(['cambioDieta']);
   if (cambioDieta !== undefined) backendPayload.cambioDieta = cambioDieta;
@@ -452,7 +479,7 @@ function normalizeWeighingPayloadForBackend(
   }
 
   const fecha = readTextOrNull(['fecha']);
-  if (typeof fecha === 'string') backendPayload.fecha = fecha;
+  if (typeof fecha === 'string') backendPayload.fecha = normalizeTimestampForBackend(fecha);
 
   const fuenteBascula = readTextOrNull(['fuenteBascula']);
   if (typeof fuenteBascula === 'string') {
@@ -518,7 +545,7 @@ function normalizeHealthEventPayloadForBackend(
   if (typeof tipo === 'string') backendPayload.tipo = tipo;
 
   const fecha = readTextOrNull(['fecha']);
-  if (typeof fecha === 'string') backendPayload.fecha = fecha;
+  if (typeof fecha === 'string') backendPayload.fecha = normalizeTimestampForBackend(fecha);
 
   const sintomas = readTextOrNull(['sintomas']);
   if (sintomas !== undefined) backendPayload.sintomas = sintomas;
@@ -601,10 +628,15 @@ function normalizeTreatmentPayloadForBackend(
   if (typeof frecuencia === 'string') backendPayload.frecuencia = frecuencia;
 
   const fechaInicio = readTextOrNull(['fechaInicio']);
-  if (typeof fechaInicio === 'string') backendPayload.fechaInicio = fechaInicio;
+  if (typeof fechaInicio === 'string') {
+    backendPayload.fechaInicio = normalizeTimestampForBackend(fechaInicio);
+  }
 
   const fechaFin = readTextOrNull(['fechaFin']);
-  if (fechaFin !== undefined) backendPayload.fechaFin = fechaFin;
+  if (fechaFin !== undefined) {
+    backendPayload.fechaFin =
+      typeof fechaFin === 'string' ? normalizeTimestampForBackend(fechaFin) : fechaFin;
+  }
 
   const responsable = readTextOrNull(['responsable']);
   if (typeof responsable === 'string') backendPayload.responsable = responsable;
@@ -825,7 +857,9 @@ function normalizeAlertPayloadForBackend(
   if (typeof descripcion === 'string') backendPayload.descripcion = descripcion;
 
   const fechaProgramada = readTextOrNull(['fechaProgramada', 'fecha']);
-  if (typeof fechaProgramada === 'string') backendPayload.fechaProgramada = fechaProgramada;
+  if (typeof fechaProgramada === 'string') {
+    backendPayload.fechaProgramada = normalizeTimestampForBackend(fechaProgramada);
+  }
 
   const estado = readTextOrNull(['estado']);
   if (typeof estado === 'string') {
@@ -835,7 +869,12 @@ function normalizeAlertPayloadForBackend(
   }
 
   const fechaCompletado = readTextOrNull(['fechaCompletado']);
-  if (fechaCompletado !== undefined) backendPayload.fechaCompletado = fechaCompletado;
+  if (fechaCompletado !== undefined) {
+    backendPayload.fechaCompletado =
+      typeof fechaCompletado === 'string'
+        ? normalizeTimestampForBackend(fechaCompletado)
+        : fechaCompletado;
+  }
 
   return backendPayload;
 }

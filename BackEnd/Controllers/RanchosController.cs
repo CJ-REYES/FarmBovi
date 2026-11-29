@@ -166,18 +166,37 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
         var item = await db.Ranchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El rancho solicitado no existe.");
 
+        var currentUserId = RanchAccessService.GetUserId(User);
         var hasDependencies =
             await db.Lotes.AsNoTracking().AnyAsync(l => l.IdRancho == id && l.EliminadoEn == null, ct) ||
             await db.Animales.AsNoTracking().AnyAsync(a => a.IdRancho == id && a.EliminadoEn == null, ct) ||
-            await db.UsuarioRanchos.AsNoTracking().AnyAsync(ur => ur.IdRancho == id && ur.FechaBaja == null, ct);
+            await db.UsuarioRanchos.AsNoTracking().AnyAsync(
+                ur => ur.IdRancho == id && ur.FechaBaja == null && (!currentUserId.HasValue || ur.IdUsuario != currentUserId.Value),
+                ct);
 
         if (hasDependencies)
-            return this.ConflictProblem("No se puede eliminar un rancho que tiene lotes, animales o usuarios asociados.");
+            return this.ConflictProblem("No se puede eliminar un rancho que tiene lotes, animales u otros usuarios activos asociados.");
 
         if (item.EliminadoEn is null)
         {
-            item.EliminadoEn = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            item.EliminadoEn = now;
+            item.Estado = "Inactivo";
             item.VersionRegistro++;
+
+            if (currentUserId.HasValue)
+            {
+                var ownMemberships = await db.UsuarioRanchos
+                    .Where(ur => ur.IdRancho == id && ur.IdUsuario == currentUserId.Value && ur.FechaBaja == null)
+                    .ToListAsync(ct);
+                foreach (var membership in ownMemberships)
+                {
+                    membership.FechaBaja = now;
+                    membership.Estado = "Inactivo";
+                    membership.VersionRegistro++;
+                }
+            }
+
             await db.SaveChangesAsync(ct);
         }
 

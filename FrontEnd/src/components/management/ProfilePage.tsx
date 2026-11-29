@@ -37,7 +37,7 @@ import {
 
 export default function ProfilePage() {
   const navigate = useNavigate();
-  const { session, isAuthenticated, logout } = useAuth();
+  const { session, activeRanch, isAuthenticated, logout } = useAuth();
   const { totalBadgeCount, isOnline } = useSyncStatus();
   const { ranches } = useSharedCattle();
 
@@ -155,8 +155,8 @@ export default function ProfilePage() {
     setErrorMsg(null);
     setFeedback(null);
 
-    if (confirmNewPassword && newPassword !== confirmNewPassword) {
-      setErrorMsg('La confirmación de la nueva contraseña no coincide.');
+    if (!confirmNewPassword.trim() || newPassword !== confirmNewPassword) {
+      setErrorMsg('La confirmación de la nueva contraseña es obligatoria y debe coincidir.');
       return;
     }
 
@@ -224,6 +224,20 @@ export default function ProfilePage() {
           </button>
         )}
       </header>
+
+      {isAuthenticated && session && !isOnline && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-amber-500/30 text-amber-900 text-[12px] flex items-start gap-2"
+        >
+          <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+          <span>
+            Estás sin conexión: puedes consultar tu perfil y administrar tu acceso offline local,
+            pero actualizar datos de cuenta, contraseña, foto o preferencias en el servidor requiere
+            conexión a Internet.
+          </span>
+        </div>
+      )}
 
       {isAuthenticated && session && totalBadgeCount > 0 && (
         <div
@@ -330,7 +344,7 @@ export default function ProfilePage() {
                 <div className="flex flex-wrap items-center gap-3 mt-2 text-[12px] text-brand-slate/65">
                   <span className="inline-flex items-center gap-1">
                     <Shield size={13} className="text-brand-primary" />
-                    Rol: {session.ranchos[0]?.rol || 'Productor'}
+                    Rol: {activeRanch?.rol || session.ranchos[0]?.rol || 'Productor'}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <Clock size={13} className="text-brand-primary" />
@@ -350,7 +364,7 @@ export default function ProfilePage() {
                 />
                 <button
                   type="button"
-                  disabled={uploadingPhoto}
+                  disabled={uploadingPhoto || !isOnline}
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-3.5 h-[38px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                 >
@@ -367,7 +381,7 @@ export default function ProfilePage() {
                 {session.fotoPerfilUrl && (
                   <button
                     type="button"
-                    disabled={uploadingPhoto}
+                    disabled={uploadingPhoto || !isOnline}
                     onClick={() => void handleDeletePhoto()}
                     className="inline-flex items-center gap-1.5 px-3 h-[38px] rounded-lg border border-status-danger/30 text-status-danger hover:bg-status-danger/10 text-[13px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                   >
@@ -437,7 +451,7 @@ export default function ProfilePage() {
 
                 <button
                   type="submit"
-                  disabled={savingProfile}
+                  disabled={savingProfile || !isOnline}
                   className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {savingProfile ? (
@@ -529,7 +543,7 @@ export default function ProfilePage() {
 
                 <button
                   type="submit"
-                  disabled={savingPassword}
+                  disabled={savingPassword || !isOnline}
                   className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-forest hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {savingPassword ? (
@@ -674,7 +688,7 @@ export default function ProfilePage() {
 
               <button
                 type="submit"
-                disabled={savingConfig}
+                disabled={savingConfig || !isOnline}
                 className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {savingConfig ? (

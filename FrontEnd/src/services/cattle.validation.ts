@@ -39,7 +39,7 @@ export const ANIMAL_FIELD_LIMITS = {
   sexoMax: 15,
   procedenciaMax: 250,
   estadoMax: 25,
-  observacionesMax: 2000
+  observacionesMax: 1000
 } as const;
 
 export function isValidGuid(value: string | null | undefined): boolean {

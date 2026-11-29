@@ -12,6 +12,8 @@ export interface OfflineEntityCounts {
   reproductionRecords: number;
   genealogy: number;
   alerts: number;
+  media: number;
+  weighingAnalysisJobs: number;
 }
 
 export interface OfflineInventorySnapshot {
@@ -41,6 +43,8 @@ export const OfflineInventoryService = {
       reproductionRecords,
       genealogy,
       alerts,
+      media,
+      weighingAnalysisJobs,
       pendingOperationsCount,
       isStoragePersisted,
       estimate
@@ -56,6 +60,8 @@ export const OfflineInventoryService = {
       db.reproductionRecords.filter((r) => !r.deletedAt).count(),
       db.genealogy.filter((r) => !r.deletedAt).count(),
       db.alerts.filter((r) => !r.deletedAt).count(),
+      db.media.filter((r) => !r.deletedAt).count(),
+      db.weighingAnalysisJobs.count(),
       db.outbox
         .filter(
           (op) =>
@@ -80,7 +86,9 @@ export const OfflineInventoryService = {
       treatments,
       reproductionRecords,
       genealogy,
-      alerts
+      alerts,
+      media,
+      weighingAnalysisJobs
     };
 
     const totalLocalRecords =
@@ -94,7 +102,9 @@ export const OfflineInventoryService = {
       treatments +
       reproductionRecords +
       genealogy +
-      alerts;
+      alerts +
+      media +
+      weighingAnalysisJobs;
 
     const percentage = estimate.percentage;
 

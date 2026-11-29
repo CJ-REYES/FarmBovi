@@ -98,6 +98,7 @@ function mapBackendAnimalToLocalSynced(
     fechaNacimiento: remote.fechaNacimiento ?? existing?.fechaNacimiento,
     fechaIngreso: remote.fechaIngreso || existing?.fechaIngreso || now.slice(0, 10),
     procedencia: remote.procedencia?.trim() || existing?.procedencia || 'Propio',
+    procedenciaDetalle: remote.procedenciaDetalle ?? null,
     estado: remote.estado?.trim() || existing?.estado || 'Activo',
     fechaSalida: remote.fechaSalida ?? null,
     observaciones: remote.observaciones ?? null,

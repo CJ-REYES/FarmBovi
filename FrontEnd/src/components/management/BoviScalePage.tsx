@@ -1091,7 +1091,7 @@ export default function BoviScalePage() {
                   <button
                     type="button"
                     onClick={handleDiscardCapture}
-                    disabled={isSaving}
+                    disabled={isSaving || isEstimating}
                     className="min-h-[42px] px-4 flex items-center justify-center gap-1.5 bg-surface-white border border-border-light hover:bg-surface-secondary text-brand-slate rounded-md font-semibold text-[13px] transition-colors disabled:opacity-50"
                   >
                     <X size={15} /> Descartar
@@ -1099,7 +1099,7 @@ export default function BoviScalePage() {
                   <button
                     type="button"
                     onClick={handleRetakeCapture}
-                    disabled={isSaving}
+                    disabled={isSaving || isEstimating}
                     className="min-h-[42px] px-4 flex items-center justify-center gap-1.5 bg-surface-secondary hover:bg-border-light text-brand-slate rounded-md font-semibold text-[13px] transition-colors disabled:opacity-50"
                   >
                     <RotateCcw size={15} /> Repetir

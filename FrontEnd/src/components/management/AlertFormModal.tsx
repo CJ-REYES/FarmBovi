@@ -341,10 +341,11 @@ export default function AlertFormModal({
               <select
                 id="alert-rancho"
                 required
+                disabled={isEditMode}
                 value={formData.idRancho}
                 onChange={(e) => handleRanchChange(e.target.value)}
                 aria-invalid={Boolean(fieldErrors.idRancho)}
-                className={`w-full h-[42px] px-3 bg-surface-white border rounded-md text-[14px] text-brand-slate outline-none ${
+                className={`w-full h-[42px] px-3 bg-surface-white border rounded-md text-[14px] text-brand-slate outline-none disabled:bg-surface-secondary/60 disabled:cursor-not-allowed ${
                   fieldErrors.idRancho
                     ? 'border-status-danger focus:ring-2 focus:ring-status-danger/20'
                     : 'border-border-light focus:border-brand-primary'
@@ -357,6 +358,11 @@ export default function AlertFormModal({
                   </option>
                 ))}
               </select>
+              {isEditMode && (
+                <p className="mt-1 text-[11px] text-brand-slate/60">
+                  El rancho del recordatorio no puede modificarse tras su creación.
+                </p>
+              )}
               {fieldErrors.idRancho && (
                 <p className="mt-1 text-[12px] text-status-danger font-medium">
                   {fieldErrors.idRancho}

@@ -164,8 +164,10 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
           const fechaSalida = input.fecha.slice(0, 10);
           cattleUpdates.estado = nextEstado;
           cattleUpdates.fechaSalida = fechaSalida;
+          cattleUpdates.loteId = undefined;
           cattleOutboxPayload.estado = nextEstado;
           cattleOutboxPayload.fechaSalida = fechaSalida;
+          cattleOutboxPayload.idLote = null;
         }
 
         if (Object.keys(cattleUpdates).length > 0) {

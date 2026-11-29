@@ -1,10 +1,11 @@
 import { Link, NavLink } from 'react-router-dom';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import {
-  LayoutDashboard, Building2, Map, Activity,
+  LayoutDashboard, Building2, Map, MapPin, Activity,
   Beef, Wheat, Scale, Syringe, HeartPulse, Dna, Camera,
   Bell, FileText, Settings, UserCircle, Download, X, type LucideIcon
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useUnreadAlerts } from '../../hooks/useUnreadAlerts';
 import { useInstallPrompt } from '../../hooks/useInstallPrompt';
 
@@ -58,16 +59,18 @@ const MENU_GROUPS: MenuGroup[] = [
 ];
 
 export default function Sidebar({ onCloseMobile }: { onCloseMobile: () => void }) {
+  const { session, activeRanch, setActiveRanchId } = useAuth();
   const { hasUnread, unreadCount } = useUnreadAlerts();
   const { isInstalled, canInstall, promptInstall } = useInstallPrompt();
+  const authorizedRanches = session?.ranchos ?? [];
 
   return (
     <aside className="flex flex-col w-[260px] h-full bg-surface-white border-r border-border-light shadow-[1px_0_4px_rgba(0,0,0,0.02)]">
       <div className="h-[64px] min-h-[64px] flex items-center justify-between px-6 border-b border-border-light">
         <Link
-          to="/"
+          to="/dashboard"
           onClick={onCloseMobile}
-          title="Ver página principal de GanaBivi"
+          title="Ir al Panel Principal de GanaBivi"
           className="hover:opacity-90 transition-opacity"
         >
           <GanaBiviLogo variant="horizontal" tone="color" size={34} />
@@ -76,6 +79,44 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile: () => void }
           <X size={20} />
         </button>
       </div>
+
+      {/* Selector de rancho activo en dispositivos móviles donde el Topbar lo oculta */}
+      {authorizedRanches.length > 0 && (
+        <div className="sm:hidden px-4 py-3 border-b border-border-light bg-surface-secondary/40">
+          <label
+            htmlFor="sidebar-active-ranch-select"
+            className="flex items-center gap-1.5 text-[10px] font-bold text-brand-slate/60 uppercase tracking-wider mb-1"
+          >
+            <MapPin size={12} className="text-brand-primary" /> Rancho Activo
+          </label>
+          {authorizedRanches.length > 1 ? (
+            <select
+              id="sidebar-active-ranch-select"
+              value={activeRanch?.idRancho ?? authorizedRanches[0]?.idRancho ?? ''}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setActiveRanchId(e.target.value);
+                }
+              }}
+              className="w-full h-[36px] px-2.5 bg-surface-white border border-border-light rounded-md text-[13px] font-semibold text-brand-slate outline-none focus:border-brand-primary"
+            >
+              {authorizedRanches.map((r) => (
+                <option key={r.idRancho} value={r.idRancho}>
+                  {r.nombre}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <Link
+              to="/ranches"
+              onClick={onCloseMobile}
+              className="block text-[13px] font-semibold text-brand-forest truncate hover:underline"
+            >
+              {activeRanch?.nombre ?? authorizedRanches[0]?.nombre}
+            </Link>
+          )}
+        </div>
+      )}
 
       <nav className="flex-1 overflow-y-auto py-4 scrollbar-thin">
         {MENU_GROUPS.map((group, idx) => (

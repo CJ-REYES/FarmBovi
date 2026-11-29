@@ -11,21 +11,40 @@ export interface RanchMutationResult {
   syncMessage: string;
 }
 
+export interface RanchListResult {
+  ranches: LocalRanch[];
+  apiWarning: string | null;
+}
+
 export function validateRanchInput(input: RanchInput): string | null {
-  if (!input.nombre.trim()) {
+  const nombre = input.nombre.trim();
+  const ubicacion = input.ubicacionGeneral.trim();
+  const estado = input.estado.trim();
+
+  if (!nombre) {
     return 'El nombre del rancho es obligatorio.';
   }
-  if (!input.ubicacionGeneral.trim()) {
+  if (nombre.length > 120) {
+    return 'El nombre del rancho no puede superar los 120 caracteres.';
+  }
+  if (!ubicacion) {
     return 'La ubicación general del rancho es obligatoria.';
   }
-  if (!input.estado.trim()) {
+  if (ubicacion.length > 250) {
+    return 'La ubicación general no puede superar los 250 caracteres.';
+  }
+  if (!estado) {
     return 'El estado del rancho es obligatorio.';
+  }
+  if (estado.length > 20) {
+    return 'El estado del rancho no puede superar los 20 caracteres.';
   }
   return null;
 }
 
 export const RanchService = {
-  async list(preferRemote = true): Promise<LocalRanch[]> {
+  async listWithStatus(preferRemote = true): Promise<RanchListResult> {
+    let apiWarning: string | null = null;
     if (preferRemote && hasActiveAuthSession() && (typeof navigator === 'undefined' || navigator.onLine)) {
       try {
         const remoteList = await ranchesApi.list(false);
@@ -45,12 +64,21 @@ export const RanchService = {
             deletedAt: r.eliminadoEn ?? null
           }))
         );
-      } catch {
-        // Fallback al caché local IndexedDB
+      } catch (err) {
+        apiWarning =
+          err instanceof Error && err.message.trim().length > 0
+            ? `No se pudo actualizar la lista desde el servidor (${err.message}). Mostrando copia local.`
+            : 'No se pudo actualizar la lista desde el servidor. Mostrando copia local.';
       }
     }
 
-    return await RanchRepository.getActive();
+    const ranches = await RanchRepository.getActive();
+    return { ranches, apiWarning };
+  },
+
+  async list(preferRemote = true): Promise<LocalRanch[]> {
+    const result = await this.listWithStatus(preferRemote);
+    return result.ranches;
   },
 
   /**
@@ -174,6 +202,14 @@ export const RanchService = {
       }
     );
 
+    if (AuthService.getSnapshot()) {
+      AuthService.appendRanchToSession({
+        idRancho: localRanch.id,
+        nombre: localRanch.nombre,
+        rol: 'Admin'
+      });
+    }
+
     return {
       ranch: localRanch,
       synced: false,
@@ -222,10 +258,12 @@ export const RanchService = {
               : (existing.serverVersion ?? 1)
         };
         await RanchRepository.upsertFromServer([updated]);
+        const currentRole =
+          AuthService.getSnapshot()?.ranchos.find((r) => r.idRancho === idRancho)?.rol || 'Admin';
         AuthService.appendRanchToSession({
           idRancho,
           nombre,
-          rol: 'Admin'
+          rol: currentRole
         });
 
         return {
@@ -254,6 +292,16 @@ export const RanchService = {
         estado
       }
     );
+
+    if (AuthService.getSnapshot()) {
+      const currentRole =
+        AuthService.getSnapshot()?.ranchos.find((r) => r.idRancho === idRancho)?.rol || 'Admin';
+      AuthService.appendRanchToSession({
+        idRancho,
+        nombre,
+        rol: currentRole
+      });
+    }
 
     return {
       ranch: updatedLocal,

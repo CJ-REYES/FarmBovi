@@ -155,7 +155,7 @@ export default function LotsPage() {
       }
     })();
 
-    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['lots', 'ranches'], () => {
+    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['lots', 'ranches', 'cattle'], () => {
       void loadLots(includeDeleted);
     });
 
@@ -453,6 +453,15 @@ export default function LotsPage() {
       </div>
 
       {/* Lista + Panel de detalle del potrero seleccionado */}
+      {error && lots.length > 0 && (
+        <div
+          role="alert"
+          className="bg-status-error/10 border border-status-error/25 rounded-xl p-3.5 text-status-error text-[13px] flex items-center gap-2"
+        >
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className={selectedLot ? 'lg:col-span-8' : 'lg:col-span-12'}>
           {error && lots.length === 0 ? (
@@ -729,8 +738,9 @@ export default function LotsPage() {
                 }
                 className="w-full min-h-[42px] px-3 border border-border-light rounded-lg text-[13px] bg-surface-app text-brand-slate"
               >
-                <option value="soft_delete">
+                <option value="soft_delete" disabled={deactivateTarget.activeAnimalsCount > 0}>
                   Desactivar potrero (borrado lógico)
+                  {deactivateTarget.activeAnimalsCount > 0 ? ' — requiere trasladar animales' : ''}
                 </option>
                 <option value="Inactivo">Marcar como Inactivo</option>
                 {deactivateTarget.estado === 'Inactivo' && (

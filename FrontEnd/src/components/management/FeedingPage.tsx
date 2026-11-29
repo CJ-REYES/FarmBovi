@@ -478,7 +478,13 @@ export default function FeedingPage() {
             <select
               aria-label="Filtrar por potrero"
               value={lotFilter}
-              onChange={(e) => setLotFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLotFilter(next);
+                if (next !== 'todos') {
+                  setAnimalFilter('todos');
+                }
+              }}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
               <option value="todos">Potrero: Todos</option>
@@ -494,7 +500,13 @@ export default function FeedingPage() {
             <select
               aria-label="Filtrar por animal"
               value={animalFilter}
-              onChange={(e) => setAnimalFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAnimalFilter(next);
+                if (next !== 'todos') {
+                  setLotFilter('todos');
+                }
+              }}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
               <option value="todos">Animal: Todos</option>
@@ -537,6 +549,15 @@ export default function FeedingPage() {
       </div>
 
       {/* Historial + Panel de detalle */}
+      {error && records.length > 0 && (
+        <div
+          role="alert"
+          className="bg-status-error/10 border border-status-error/25 rounded-xl p-3.5 text-status-error text-[13px] flex items-center gap-2"
+        >
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className={selectedRecord ? 'lg:col-span-8' : 'lg:col-span-12'}>
           {error && records.length === 0 ? (
@@ -591,6 +612,11 @@ export default function FeedingPage() {
                     >
                       {rec.alimento}
                     </button>
+                    {rec.deletedAt && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                        Desactivado
+                      </span>
+                    )}
                     {renderSyncBadge(rec.syncStatus)}
                   </div>
                   <p className="text-[12px] text-brand-slate/65">{rec.racion}</p>

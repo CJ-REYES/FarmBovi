@@ -269,7 +269,8 @@ export const GenealogyService = {
             observaciones: dto.observaciones ?? null,
             ranchId: ranchByAnimal.get(dto.idAnimal),
             createdAt: dto.creadoEn,
-            versionRegistro: dto.versionRegistro
+            versionRegistro: dto.versionRegistro,
+            deletedAt: dto.eliminadoEn ?? null
           })),
           {
             scopedRanchId: options?.idRancho,

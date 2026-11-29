@@ -142,7 +142,7 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
     fechaNacimiento,
     fechaIngreso,
     procedencia: remote.procedencia?.trim() || 'PROPIO',
-    procedenciaDetalle: remote.procedenciaDetalle ?? existing?.procedenciaDetalle ?? null,
+    procedenciaDetalle: remote.procedenciaDetalle ?? null,
     estado: remote.estado?.trim() || 'Activo',
     fechaSalida,
     observaciones: remote.observaciones ?? null,

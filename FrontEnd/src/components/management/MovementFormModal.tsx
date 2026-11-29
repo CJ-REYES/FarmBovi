@@ -157,17 +157,30 @@ export default function MovementFormModal({
   };
 
   const handleTipoChange = (nextTipo: MovementType) => {
-    setFormData((prev) => ({
-      ...prev,
-      tipo: nextTipo,
-      idLoteOrigen:
-        nextTipo === 'Alta' ? null : (prev.idLoteOrigen ?? selectedAnimal?.idLote ?? null),
-      idLoteDestino:
-        nextTipo === 'Venta' || nextTipo === 'Baja' ? null : prev.idLoteDestino,
-      origenExterno: nextTipo === 'Alta' || nextTipo === 'Traslado' ? prev.origenExterno : null,
-      destinoExterno:
-        nextTipo === 'Traslado' || nextTipo === 'Venta' ? prev.destinoExterno : null
-    }));
+    setFormData((prev) => {
+      let nextDestino =
+        nextTipo === 'Venta' || nextTipo === 'Baja' ? null : prev.idLoteDestino;
+      if (
+        nextDestino &&
+        (nextTipo === 'CambioInterno' || nextTipo === 'Alta') &&
+        selectedAnimal?.idRancho
+      ) {
+        const destLot = lots.find((l) => l.id === nextDestino);
+        if (destLot && destLot.idRancho !== selectedAnimal.idRancho) {
+          nextDestino = null;
+        }
+      }
+      return {
+        ...prev,
+        tipo: nextTipo,
+        idLoteOrigen:
+          nextTipo === 'Alta' ? null : (prev.idLoteOrigen ?? selectedAnimal?.idLote ?? null),
+        idLoteDestino: nextDestino,
+        origenExterno: nextTipo === 'Alta' || nextTipo === 'Traslado' ? prev.origenExterno : null,
+        destinoExterno:
+          nextTipo === 'Traslado' || nextTipo === 'Venta' ? prev.destinoExterno : null
+      };
+    });
     setFieldErrors({});
     setFormError(null);
   };

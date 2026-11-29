@@ -692,6 +692,16 @@ export default function WeighingPage() {
               <h2 className="font-bold text-[15px] text-brand-slate">Historial Biométrico Real</h2>
             </div>
 
+            {error && weighings.length > 0 && (
+              <div
+                role="alert"
+                className="mx-5 mt-4 p-3 rounded-lg bg-status-error/10 border border-status-error/25 text-status-error text-[13px] flex items-center gap-2"
+              >
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
             {error && weighings.length === 0 ? (
               <div role="alert" className="p-6 text-center text-status-error space-y-2">
                 <AlertCircle className="mx-auto" size={24} />
@@ -737,6 +747,11 @@ export default function WeighingPage() {
                         {animal ? animal.arete : `Animal ${w.idAnimal.slice(0, 8)}…`} —{' '}
                         {w.pesoRealKg.toFixed(1)} kg
                       </span>
+                      {w.deletedAt && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                          Desactivado
+                        </span>
+                      )}
                       {renderSyncBadge(w.syncStatus)}
                     </div>
                   );

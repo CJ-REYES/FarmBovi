@@ -577,11 +577,22 @@ export default function TraceabilityPage() {
             <span>Mostrar movimientos desactivados</span>
           </label>
           <span>
-            Mostrando <strong className="text-brand-slate">{filteredMovements.length}</strong> de{' '}
-            <strong className="text-brand-slate">{movements.length}</strong> movimientos
+            Mostrando <strong className="text-brand-slate">{visibleMovements.length}</strong> de{' '}
+            <strong className="text-brand-slate">{filteredMovements.length}</strong> movimientos
+            {filteredMovements.length !== movements.length ? ` (${movements.length} totales)` : ''}
           </span>
         </div>
       </div>
+
+      {error && movements.length > 0 && (
+        <div
+          role="alert"
+          className="bg-status-error/10 border border-status-error/25 rounded-xl p-3.5 text-status-error text-[13px] flex items-center gap-2"
+        >
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Línea de tiempo cronológica + Panel de detalle */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

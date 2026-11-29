@@ -101,10 +101,42 @@ export default function CattleForm() {
         setCustomBreed(isPredefinedBreed ? '' : record.raza);
 
         const normalizedProc = normalizeProcedenciaCode(record.procedencia) ?? 'OTRO';
-        const fallbackDetail =
+        const rawDetail =
           !normalizeProcedenciaCode(record.procedencia) && record.procedencia
             ? { ...(record.procedenciaDetalle ?? {}), descripcionOtro: record.procedencia }
             : (record.procedenciaDetalle ?? null);
+        const fallbackDetail = rawDetail
+          ? {
+              ...rawDetail,
+              ...(rawDetail.fechaCompra
+                ? { fechaCompra: toDateInputValue(rawDetail.fechaCompra) || rawDetail.fechaCompra }
+                : {}),
+              ...(rawDetail.fechaRecepcion
+                ? {
+                    fechaRecepcion:
+                      toDateInputValue(rawDetail.fechaRecepcion) || rawDetail.fechaRecepcion
+                  }
+                : {}),
+              ...(rawDetail.fechaTransferencia
+                ? {
+                    fechaTransferencia:
+                      toDateInputValue(rawDetail.fechaTransferencia) || rawDetail.fechaTransferencia
+                  }
+                : {}),
+              ...(rawDetail.fechaIntercambio
+                ? {
+                    fechaIntercambio:
+                      toDateInputValue(rawDetail.fechaIntercambio) || rawDetail.fechaIntercambio
+                  }
+                : {}),
+              ...(rawDetail.fechaHerencia
+                ? {
+                    fechaHerencia:
+                      toDateInputValue(rawDetail.fechaHerencia) || rawDetail.fechaHerencia
+                  }
+                : {})
+            }
+          : null;
 
         setFormData({
           idRancho: record.idRancho,

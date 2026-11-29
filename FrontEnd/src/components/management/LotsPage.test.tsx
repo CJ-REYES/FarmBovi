@@ -182,16 +182,16 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
     // Se actualiza tanto la fila de la tabla como el panel de detalle abierto
     expect(updatedMatches.length).toBeGreaterThanOrEqual(2);
 
-    // 5. Intentar desactivar lógicamente con animal asignado -> debe bloquear con mensaje claro
+    // 5. Verificar que desactivar lógicamente está bloqueado cuando hay animal asignado
     await user.click(screen.getByRole('button', { name: /Desactivar Potrero La Ceiba Sur/i }));
     const deactDialog = await screen.findByRole('dialog');
     const actionSelect = within(deactDialog).getByLabelText(/Acción/i);
-    // Por defecto sugiere Inactivo cuando hay animales; forzamos soft_delete para verificar la regla
-    await user.selectOptions(actionSelect, 'soft_delete');
-    await user.click(within(deactDialog).getByRole('button', { name: /Confirmar desactivación/i }));
-
+    const softDeleteOption = within(actionSelect).getByRole('option', {
+      name: /Desactivar potrero/i
+    });
+    expect(softDeleteOption).toBeDisabled();
     expect(
-      await within(deactDialog).findByText(/No se puede desactivar el potrero/i)
+      within(deactDialog).getByText(/No puede eliminarse lógicamente hasta trasladarlos/i)
     ).toBeInTheDocument();
 
     // Cambiar a Inactivo sí funciona

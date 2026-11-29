@@ -13,11 +13,13 @@ public sealed partial class SincronizacionController
     private static readonly IReadOnlyDictionary<string, string[]> PullServerEntitiesByClientEntity =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
+            ["ranches"] = [nameof(Rancho)],
             ["cattle"] = [nameof(Animal)],
             ["lots"] = [nameof(Lote)],
             ["genealogy"] = [nameof(GenealogiaAnimal)],
             ["weighings"] = [nameof(Pesaje)],
-            ["healthRecords"] = [nameof(EventoSanitario), nameof(Tratamiento)],
+            ["healthRecords"] = [nameof(EventoSanitario)],
+            ["treatments"] = [nameof(Tratamiento)],
             ["feedingRecords"] = [nameof(Alimentacion)],
             ["reproductionRecords"] = [nameof(EventoReproductivo)],
             ["movements"] = [nameof(MovimientoAnimal)],
@@ -244,7 +246,7 @@ public sealed partial class SincronizacionController
             try
             {
                 (JsonElement? mapped, (string Codigo, string Mensaje)? error) =
-                    string.Equals(clientEntity, "healthRecords", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(clientEntity, "treatments", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(change.Entidad, nameof(Tratamiento), StringComparison.OrdinalIgnoreCase)
                         ? await MapTreatmentDataAsync(change.Datos, ranchId, ct)
                         : string.Equals(clientEntity, "weighings", StringComparison.OrdinalIgnoreCase) ||
@@ -256,7 +258,7 @@ public sealed partial class SincronizacionController
                                 : string.Equals(clientEntity, "reproductionRecords", StringComparison.OrdinalIgnoreCase) ||
                                   string.Equals(change.Entidad, nameof(EventoReproductivo), StringComparison.OrdinalIgnoreCase)
                                     ? await MapReproductionDataAsync(change.Datos, ranchId, ct)
-                                    : MapPullData(clientEntity, change.Datos);
+                                    : MapPullData(clientEntity, change.Datos, ranchId);
                 if (error is not null)
                     return (null, error);
                 data = mapped;
@@ -302,23 +304,43 @@ public sealed partial class SincronizacionController
             return (null, ("REFERENCIA_INEXISTENTE",
                 $"El evento sanitario {eventId} del tratamiento no existe en el rancho solicitado."));
 
-        var producto = PullTryGetString(source, "Producto") ?? "Tratamiento";
-        var dosis = PullTryGetProperty(source, "Dosis", out var dosisValue)
-            ? dosisValue.ToString()
-            : string.Empty;
-        var unidad = PullTryGetString(source, "UnidadDosis") ?? string.Empty;
-        var fecha = PullTryGetString(source, "FechaInicio");
-        if (string.IsNullOrWhiteSpace(fecha))
+        var producto = PullTryGetStringAny(source, "Producto", "producto") ?? "Tratamiento";
+        var dosis = PullTryGetDecimalAny(source, out var dosisDecimal, "Dosis", "dosis") ? dosisDecimal : 0m;
+        var unidad = PullTryGetStringAny(source, "UnidadDosis", "unidadDosis") ?? string.Empty;
+        var fechaInicio = PullTryGetStringAny(source, "FechaInicio", "fechaInicio");
+        if (string.IsNullOrWhiteSpace(fechaInicio))
             return (null, ("DATOS_INCOMPLETOS", "El tratamiento no tiene fechaInicio."));
 
-        return (JsonSerializer.SerializeToElement(new
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            cattleId = animalId.Value,
-            ranchId,
-            tipo = "Tratamiento",
-            descripcion = string.Join(" ", new[] { producto, dosis, unidad }.Where(part => !string.IsNullOrWhiteSpace(part))),
-            fecha
-        }), null);
+            ["idEventoSanitario"] = eventId,
+            ["eventoSanitarioId"] = eventId,
+            ["idAnimal"] = animalId.Value,
+            ["cattleId"] = animalId.Value,
+            ["ranchId"] = ranchId,
+            ["producto"] = producto,
+            ["dosis"] = dosis,
+            ["unidadDosis"] = unidad,
+            ["frecuencia"] = PullTryGetStringAny(source, "Frecuencia", "frecuencia") ?? "Según indicación",
+            ["fechaInicio"] = fechaInicio,
+            ["responsable"] = PullTryGetStringAny(source, "Responsable", "responsable") ?? "No especificado",
+            ["estado"] = PullTryGetStringAny(source, "Estado", "estado") ?? "Pendiente"
+        };
+
+        if (PullTryGetPropertyAny(source, out var viaProp, "ViaAdministracion", "viaAdministracion"))
+            payload["viaAdministracion"] = viaProp.ValueKind == JsonValueKind.Null ? null : viaProp.GetString();
+
+        if (PullTryGetPropertyAny(source, out var finProp, "FechaFin", "fechaFin"))
+            payload["fechaFin"] = finProp.ValueKind == JsonValueKind.Null ? null : finProp.GetString();
+
+        if (PullTryGetPropertyAny(source, out var prescProp, "PrescripcionUri", "prescripcionUri"))
+            payload["prescripcionUri"] = prescProp.ValueKind == JsonValueKind.Null ? null : prescProp.GetString();
+
+        var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
+        if (!string.IsNullOrWhiteSpace(createdAt))
+            payload["createdAt"] = createdAt;
+
+        return (JsonSerializer.SerializeToElement(payload), null);
     }
 
     private async Task<(JsonElement? Data, (string Codigo, string Mensaje)? Error)> MapWeighingDataAsync(
@@ -379,6 +401,27 @@ public sealed partial class SincronizacionController
                     ? obsProp.GetString()
                     : obsProp.ToString();
         }
+
+        var idSolicitud = PullTryGetStringAny(source, "IdSolicitud", "idSolicitud", "sourceAnalysisJobId");
+        if (!string.IsNullOrWhiteSpace(idSolicitud))
+        {
+            payload["idSolicitud"] = idSolicitud;
+            payload["sourceAnalysisJobId"] = idSolicitud;
+        }
+
+        var idArchivo = PullTryGetStringAny(source, "IdArchivoMultimedia", "idArchivoMultimedia", "sourceMediaId");
+        if (!string.IsNullOrWhiteSpace(idArchivo))
+        {
+            payload["idArchivoMultimedia"] = idArchivo;
+            payload["sourceMediaId"] = idArchivo;
+        }
+
+        if (PullTryGetDecimalAny(source, out var confianzaModelo, "ConfianzaModelo", "confianzaModelo"))
+            payload["confianzaModelo"] = confianzaModelo;
+
+        var versionModelo = PullTryGetStringAny(source, "VersionModelo", "versionModelo");
+        if (!string.IsNullOrWhiteSpace(versionModelo))
+            payload["versionModelo"] = versionModelo;
 
         var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
         if (!string.IsNullOrWhiteSpace(createdAt))
@@ -556,7 +599,7 @@ public sealed partial class SincronizacionController
     }
 
     private static (JsonElement? Data, (string Codigo, string Mensaje)? Error) MapPullData(
-        string clientEntity, string? rawJson)
+        string clientEntity, string? rawJson, Guid ranchId)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
             return (null, ("DATOS_INCOMPLETOS", "El cambio UPSERT no tiene instantánea de datos."));
@@ -593,10 +636,19 @@ public sealed partial class SincronizacionController
         }
 
         Copy("ranchId", "IdRancho", "ranchId", "ranchoId");
+        if (!data.ContainsKey("ranchId") || data["ranchId"].ValueKind == JsonValueKind.Null)
+        {
+            data["ranchId"] = JsonSerializer.SerializeToElement(ranchId);
+        }
         Copy("createdAt", "CreadoEn", "createdAt", "fechaCreacion");
 
         switch (clientEntity.ToLowerInvariant())
         {
+            case "ranches":
+                Copy("nombre", "Nombre", "nombre", "name");
+                Copy("ubicacionGeneral", "UbicacionGeneral", "ubicacionGeneral");
+                Copy("estado", "Estado", "estado");
+                break;
             case "cattle":
                 Copy("areteSiniiga", "Arete", "areteSiniiga", "tagNumber");
                 Copy("nombre", "Nombre", "nombre", "name");
@@ -610,17 +662,20 @@ public sealed partial class SincronizacionController
                 Copy("observaciones", "Observaciones", "observaciones");
                 Copy("loteId", "IdLote", "loteId", "lotId");
                 Copy("procedenciaDetalle", "ProcedenciaDetalle", "procedenciaDetalle");
-                if (!data.ContainsKey("procedenciaDetalle") &&
-                    PullTryGetProperty(source, "ProcedenciaDetalleJson", out var rawDetalleJson) &&
-                    rawDetalleJson.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(rawDetalleJson.GetString()))
+                if (!data.ContainsKey("procedenciaDetalle") || data["procedenciaDetalle"].ValueKind == JsonValueKind.Null)
                 {
-                    var parsedDetalle = ProcedenciaAnimalCatalog.DeserializeDetail(rawDetalleJson.GetString());
-                    if (parsedDetalle is not null)
+                    if (PullTryGetProperty(source, "ProcedenciaDetalleJson", out var rawDetalleJson) &&
+                        rawDetalleJson.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(rawDetalleJson.GetString()))
                     {
-                        data["procedenciaDetalle"] = JsonSerializer.SerializeToElement(
-                            parsedDetalle,
-                            ProcedenciaAnimalCatalog.JsonOptions);
+                        var parsedDetalle = ProcedenciaAnimalCatalog.DeserializeDetail(rawDetalleJson.GetString());
+                        data["procedenciaDetalle"] = parsedDetalle is not null
+                            ? JsonSerializer.SerializeToElement(parsedDetalle, ProcedenciaAnimalCatalog.JsonOptions)
+                            : JsonSerializer.SerializeToElement<object?>(null);
+                    }
+                    else
+                    {
+                        data["procedenciaDetalle"] = JsonSerializer.SerializeToElement<object?>(null);
                     }
                 }
                 break;
@@ -628,10 +683,18 @@ public sealed partial class SincronizacionController
                 Copy("nombre", "Nombre", "nombre", "name");
                 Copy("capacidad", "Capacidad", "capacidad", "capacity");
                 Copy("ubicacion", "Ubicacion", "ubicacion", "location");
+                Copy("estado", "Estado", "estado");
                 break;
             case "healthrecords":
+                Copy("idAnimal", "IdAnimal", "cattleId", "animalId");
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
                 Copy("tipo", "Tipo", "tipo", "type");
+                Copy("sintomas", "Sintomas", "sintomas");
+                Copy("diagnostico", "Diagnostico", "diagnostico");
+                Copy("profesionalDiagnostico", "ProfesionalDiagnostico", "profesionalDiagnostico");
+                Copy("evidenciaDiagnosticoUri", "EvidenciaDiagnosticoUri", "evidenciaDiagnosticoUri");
+                Copy("responsable", "Responsable", "responsable");
+                Copy("observaciones", "Observaciones", "observaciones");
                 CopyFirstNonEmpty("descripcion", "Diagnostico", "Sintomas", "Observaciones", "Descripcion");
                 if (!data.ContainsKey("descripcion"))
                     Copy("descripcion", "Tipo", "tipo");
@@ -639,23 +702,46 @@ public sealed partial class SincronizacionController
                 break;
             case "feedingrecords":
                 Copy("tipoAlimento", "Alimento", "tipoAlimento", "feedType");
+                Copy("alimento", "Alimento", "tipoAlimento", "feedType");
+                Copy("racion", "Racion", "racion");
                 Copy("cantidadKg", "Cantidad", "cantidad", "cantidadKg", "quantityKg");
-                Copy("fecha", "Inicio", "fecha", "date");
+                Copy("cantidad", "Cantidad", "cantidad", "cantidadKg", "quantityKg");
+                Copy("unidad", "Unidad", "unidad");
+                Copy("frecuencia", "Frecuencia", "frecuencia");
+                Copy("fecha", "Inicio", "inicio", "fecha", "date");
+                Copy("inicio", "Inicio", "inicio", "fecha", "date");
+                Copy("fin", "Fin", "fin");
+                Copy("cambioDieta", "CambioDieta", "cambioDieta");
                 Copy("lotId", "IdLote", "lotId", "loteId");
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
                 break;
             case "movements":
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
+                Copy("tipo", "Tipo", "tipo");
                 Copy("fecha", "Fecha", "fecha", "date");
                 Copy("motivo", "Motivo", "motivo", "reason");
                 Copy("origenLotId", "IdLoteOrigen", "origenLotId", "originLotId");
                 Copy("destinoLotId", "IdLoteDestino", "destinoLotId", "destinationLotId");
+                Copy("origenExterno", "OrigenExterno", "origenExterno");
+                Copy("destinoExterno", "DestinoExterno", "destinoExterno");
                 break;
             case "alerts":
                 Copy("tipo", "Tipo", "tipo", "type");
-                Copy("mensaje", "Descripcion", "mensaje", "message");
-                Copy("fecha", "FechaProgramada", "fecha", "date");
+                Copy("mensaje", "Descripcion", "descripcion", "mensaje", "message");
+                Copy("descripcion", "Descripcion", "descripcion", "mensaje", "message");
+                Copy("fecha", "FechaProgramada", "fechaProgramada", "fecha", "date");
+                Copy("fechaProgramada", "FechaProgramada", "fechaProgramada", "fecha", "date");
                 Copy("ranchId", "IdRancho", "ranchId", "ranchoId");
+                Copy("idAnimal", "IdAnimal", "cattleId", "animalId");
+                Copy("cattleId", "IdAnimal", "cattleId", "animalId");
+                Copy("idLote", "IdLote", "lotId", "loteId");
+                Copy("lotId", "IdLote", "lotId", "loteId");
+                Copy("idTratamiento", "IdTratamiento", "treatmentId");
+                Copy("treatmentId", "IdTratamiento", "treatmentId");
+                Copy("idResponsable", "IdResponsable", "responsableId");
+                Copy("responsableId", "IdResponsable", "responsableId");
+                Copy("estado", "Estado", "estado");
+                Copy("fechaCompletado", "FechaCompletado", "fechaCompletado");
                 data["prioridad"] = JsonSerializer.SerializeToElement("Media");
                 data["leida"] = JsonSerializer.SerializeToElement(
                     PullTryGetString(source, "Estado")?.Equals("Completado", StringComparison.OrdinalIgnoreCase) == true);

@@ -37,6 +37,7 @@ export interface GenealogiaRegistroDto {
   idAutor: string;
   creadoEn: string;
   versionRegistro: number;
+  eliminadoEn?: string | null;
 }
 
 export interface AncestroGenealogicoDto {

@@ -374,7 +374,7 @@ export const PushSyncEngine = {
    */
   async reconcileUnknownResultOperations(
     summary: PushCycleSummary,
-    authorizedRanchIds: ReadonlySet<string> | null,
+    authorizedRanchIds: Set<string> | null,
     ignoreBackoff = false,
     isContextStillValid?: () => boolean,
     currentUserId: string | null = null
@@ -476,6 +476,7 @@ export const PushSyncEngine = {
         }
 
         if (probe.status === 'APPLIED') {
+          const confirmedRemoteId = probe.idRegistro ?? latestEntity?.remoteId ?? op.idEntidad;
           await this.applyConfirmedOutcome(
             op,
             {
@@ -483,13 +484,19 @@ export const PushSyncEngine = {
               entidad: probe.entidad ?? op.entidad,
               idEntidad: op.idEntidad,
               resultado: 'ALREADY_PROCESSED',
-              remoteId: probe.idRegistro ?? latestEntity?.remoteId ?? op.idEntidad,
+              remoteId: confirmedRemoteId,
               versionServidor: probe.versionServidor ?? null,
               estadoServidor: probe.estadoServidor ?? null,
               procesadoEnServidor: probe.aplicadoEn ?? undefined
             },
             probe.eliminado === true
           );
+          if (op.entidad === 'ranches' && op.tipoOperacion === 'CREATE' && authorizedRanchIds) {
+            if (typeof confirmedRemoteId === 'string' && confirmedRemoteId.trim().length > 0) {
+              authorizedRanchIds.add(confirmedRemoteId.trim());
+            }
+            authorizedRanchIds.add(op.idEntidad);
+          }
           await SyncMetadataRepository.recordSuccess(op.entidad, 'push', resolvedRanchId);
           summary.confirmedCount++;
           summary.alreadyProcessedCount++;
@@ -797,7 +804,7 @@ export const PushSyncEngine = {
 
   async processSingleOperation(
     op: LocalOutboxQueue,
-    authorizedRanchIds: ReadonlySet<string> | null = null,
+    authorizedRanchIds: Set<string> | null = null,
     currentUserId: string | null = null
   ): Promise<
     | 'ACCEPTED'
@@ -1044,6 +1051,12 @@ export const PushSyncEngine = {
         case 'ACCEPTED':
         case 'ALREADY_PROCESSED': {
           await this.applyConfirmedOutcome(effectiveOp, result);
+          if (op.entidad === 'ranches' && op.tipoOperacion === 'CREATE' && authorizedRanchIds) {
+            if (typeof result.remoteId === 'string' && result.remoteId.trim().length > 0) {
+              authorizedRanchIds.add(result.remoteId.trim());
+            }
+            authorizedRanchIds.add(op.idEntidad);
+          }
           await SyncMetadataRepository.recordSuccess(op.entidad, 'push', resolvedRanchId);
           return result.resultado;
         }

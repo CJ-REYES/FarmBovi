@@ -46,6 +46,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
   const { session, isAuthenticated, activeRanch, activeRanchId, setActiveRanchId } = useAuth();
   const { hasUnread: hasUnreadAlerts, unreadCount: unreadAlertsCount } = useUnreadAlerts();
   const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
+  const [globalSearch, setGlobalSearch] = useState('');
   const resolvedAvatarUrl = resolveMediaUrl(session?.fotoPerfilUrl);
   const showAvatarImage = Boolean(resolvedAvatarUrl && failedPhotoUrl !== resolvedAvatarUrl);
 
@@ -145,18 +146,27 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
       </div>
 
       {/* Búsqueda Universal */}
-      <div className="hidden xl:flex flex-1 max-w-sm mx-4 relative">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const trimmed = globalSearch.trim();
+          navigate(trimmed ? `/cattle?q=${encodeURIComponent(trimmed)}` : '/cattle');
+        }}
+        className="hidden xl:flex flex-1 max-w-sm mx-4 relative"
+      >
         <Search
           size={18}
-          className="absolute left-3 top-1/2 -translate-y-1/2 text-brand-slate/40"
+          className="absolute left-3 top-1/2 -translate-y-1/2 text-brand-slate/40 pointer-events-none"
         />
         <input
-          type="text"
-          placeholder="Buscar por arete, RFID..."
+          type="search"
+          value={globalSearch}
+          onChange={(e) => setGlobalSearch(e.target.value)}
+          placeholder="Buscar por arete, raza..."
           aria-label="Buscar bovinos"
           className="w-full h-[38px] pl-10 pr-4 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate placeholder:text-brand-slate/40 focus:outline-none focus:border-brand-primary"
         />
-      </div>
+      </form>
 
       <div className="flex items-center gap-2 md:gap-3 shrink-0">
         {/* Indicador real de conectividad y sincronización (fuente única: useSyncStatus) */}

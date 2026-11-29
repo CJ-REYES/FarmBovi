@@ -34,7 +34,8 @@ public sealed record GenealogiaRegistroDto(
     string? Observaciones,
     Guid IdAutor,
     DateTime CreadoEn,
-    long VersionRegistro);
+    long VersionRegistro,
+    DateTime? EliminadoEn = null);
 
 public sealed record PadresAnimalResponse(
     AnimalResumenGenealogiaDto Animal,

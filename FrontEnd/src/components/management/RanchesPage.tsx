@@ -13,14 +13,17 @@ import {
   WifiOff,
   X
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { useSharedCattle } from '../../hooks/useCattle';
 import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import EmptyState from '../ui/EmptyState';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 
 export default function RanchesPage() {
+  const { session } = useAuth();
   const { isOnline } = useConnectivity();
   const { refresh: refreshCattleContext } = useSharedCattle();
 
@@ -40,15 +43,33 @@ export default function RanchesPage() {
   const [statusFilter, setStatusFilter] = useState<'Todos' | 'Activo' | 'Inactivo'>('Todos');
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [apiWarning, setApiWarning] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const canEditRanch = useCallback(
+    (ranchId: string): boolean => {
+      if (!session?.ranchos?.length) return true;
+      const membership = session.ranchos.find((r) => r.idRancho === ranchId);
+      if (!membership) return true;
+      return /admin|propietario|owner/i.test(membership.rol || '');
+    },
+    [session]
+  );
+
+  useEffect(() => {
+    return SyncScheduler.subscribeToDataUpdates(['ranches'], () => {
+      setRefreshTick((prev) => prev + 1);
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const list = await RanchService.list(true);
+        const result = await RanchService.listWithStatus(true);
         if (active) {
-          setRanches(list);
+          setRanches(result.ranches);
+          setApiWarning(result.apiWarning);
           setErrorMsg(null);
         }
       } catch (err) {
@@ -184,6 +205,16 @@ export default function RanchesPage() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {apiWarning && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-status-warning/35 text-amber-950 text-[13px] flex items-center gap-2.5"
+        >
+          <AlertCircle size={16} className="text-status-warning shrink-0" />
+          <span>{apiWarning}</span>
         </div>
       )}
 
@@ -433,13 +464,15 @@ export default function RanchesPage() {
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => startEdit(ranch)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface-white border border-border-light hover:border-brand-primary hover:text-brand-primary text-brand-slate text-[12px] font-semibold transition-colors shrink-0 cursor-pointer"
-                    >
-                      <Edit3 size={14} /> Editar
-                    </button>
+                    {canEditRanch(ranch.id) && (
+                      <button
+                        type="button"
+                        onClick={() => startEdit(ranch)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface-white border border-border-light hover:border-brand-primary hover:text-brand-primary text-brand-slate text-[12px] font-semibold transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Edit3 size={14} /> Editar
+                      </button>
+                    )}
                   </article>
                 ))}
               </div>

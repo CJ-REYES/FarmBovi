@@ -45,6 +45,7 @@ export interface AlertMutationResult {
 export interface AlertsLoadResult {
   alerts: AlertRecord[];
   pendingTreatments: Treatment[];
+  treatments: Treatment[];
   ranches: RanchOption[];
   animals: Cattle[];
   lots: Lot[];
@@ -206,13 +207,13 @@ export const AlertService = {
       this.loadContextData()
     ]);
 
-    const pendingTreatments = context.treatments.filter(
-      (t) => !t.deletedAt && isTreatmentPending(t.estado)
-    );
+    const activeTreatments = context.treatments.filter((t) => !t.deletedAt);
+    const pendingTreatments = activeTreatments.filter((t) => isTreatmentPending(t.estado));
 
     return {
       alerts: localAlerts.map((item) => this.toAlertRecord(item)),
       pendingTreatments,
+      treatments: activeTreatments,
       ranches: context.ranches,
       animals: context.animals,
       lots: context.lots,

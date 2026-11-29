@@ -169,10 +169,9 @@ export function validateReproductionInput(
     errors.fecha = 'La fecha ingresada no tiene un formato válido.';
   } else {
     const now = context.now ?? new Date();
-    const endOfToday = new Date(now);
-    endOfToday.setHours(23, 59, 59, 999);
+    const maxAllowedMs = now.getTime() + 10 * 60 * 1000;
 
-    if (parsedFecha.getTime() > endOfToday.getTime()) {
+    if (parsedFecha.getTime() > maxAllowedMs) {
       errors.fecha = 'La fecha del evento reproductivo no puede estar en el futuro.';
     } else if (selectedAnimal?.fechaNacimiento) {
       const birthDate = new Date(`${selectedAnimal.fechaNacimiento.slice(0, 10)}T00:00:00`);

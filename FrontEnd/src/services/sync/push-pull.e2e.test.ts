@@ -367,11 +367,13 @@ class BackendSyncServerSimulator {
     }
 
     const serverEntitiesByClient: Record<string, string[]> = {
+      ranches: ['Rancho'],
       cattle: ['Animal'],
       lots: ['Lote'],
       genealogy: ['GenealogiaAnimal', 'Genealogia'],
       weighings: ['Pesaje'],
-      healthRecords: ['EventoSanitario', 'Tratamiento'],
+      healthRecords: ['EventoSanitario'],
+      treatments: ['Tratamiento'],
       feedingRecords: ['Alimentacion'],
       reproductionRecords: ['EventoReproductivo'],
       movements: ['MovimientoAnimal'],
@@ -667,7 +669,7 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
 
     expect(lotsPull.status).toBe('completed');
     expect(lotsPull.pagesProcessed).toBeGreaterThanOrEqual(2);
-    expect(lotsPull.retriesPerformed).toBe(1);
+    expect(pullDeviceB.reduce((sum, p) => sum + p.retriesPerformed, 0)).toBe(1);
     // 2 cambios para el mismo bovino (CREATE v1 + UPDATE de lote por movimiento v2) sin duplicar registro
     expect(cattlePull.appliedCount).toBe(2);
     expect(movementsPull.appliedCount).toBe(1);

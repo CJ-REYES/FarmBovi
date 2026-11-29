@@ -753,7 +753,7 @@ export default function ReproductionPage() {
       </div>
 
       {/* Contenido principal */}
-      {loading ? (
+      {loading && events.length === 0 ? (
         <div className="bg-surface-white border border-border-light rounded-xl p-10 text-center text-brand-slate/60 text-[13px]">
           Cargando historial reproductivo...
         </div>
@@ -787,6 +787,11 @@ export default function ReproductionPage() {
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-brand-forest text-[15px]">{ev.tipo}</span>
+                      {ev.deletedAt && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                          Desactivado
+                        </span>
+                      )}
                       {renderStageBadge(stage)}
                       {renderSyncBadge(ev.syncStatus)}
                     </div>

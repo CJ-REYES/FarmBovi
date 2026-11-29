@@ -152,7 +152,7 @@ public sealed class SyncPullTests
     }
 
     [Fact]
-    public async Task GetCambios_MapeaTratamientoComoRegistroSanitarioLocal()
+    public async Task GetCambios_MapeaTratamientoEnFlujoDedicadoSinContaminarHealthRecords()
     {
         await using var db = CreateDb(Guid.NewGuid().ToString("N"));
         var (userA, _, ranchA, _) = await SeedAsync(db);
@@ -183,16 +183,25 @@ public sealed class SyncPullTests
         await db.SaveChangesAsync();
 
         db.CambiosServidor.Add(Change(ranchA, nameof(Tratamiento), treatmentId, "Crear",
-            DateTime.UtcNow, "{\"IdEventoSanitario\":\"" + eventId + "\",\"Producto\":\"Antibiótico\",\"Dosis\":2,\"UnidadDosis\":\"ml\",\"FechaInicio\":\"2026-11-17T00:00:00Z\"}"));
+            DateTime.UtcNow, "{\"IdEventoSanitario\":\"" + eventId + "\",\"Producto\":\"Antibiótico\",\"Dosis\":2,\"UnidadDosis\":\"ml\",\"ViaAdministracion\":\"IM\",\"Frecuencia\":\"Cada 12h\",\"FechaInicio\":\"2026-11-17T00:00:00Z\",\"Responsable\":\"MVZ\",\"Estado\":\"En curso\"}"));
         await db.SaveChangesAsync();
 
-        var response = OkValue(await Controller(db, userA)
+        var healthResponse = OkValue(await Controller(db, userA)
             .GetCambios("healthRecords", ranchA, null, 100));
+        Assert.Empty(healthResponse.Cambios);
+
+        var response = OkValue(await Controller(db, userA)
+            .GetCambios("treatments", ranchA, null, 100));
         var treatment = Assert.Single(response.Cambios);
         Assert.Equal(treatmentId, treatment.RemoteId);
-        Assert.Equal("Tratamiento", treatment.Datos!.Value.GetProperty("tipo").GetString());
+        Assert.Equal(eventId, treatment.Datos!.Value.GetProperty("eventoSanitarioId").GetGuid());
         Assert.Equal(animalId, treatment.Datos.Value.GetProperty("cattleId").GetGuid());
-        Assert.Equal("Antibiótico 2 ml", treatment.Datos.Value.GetProperty("descripcion").GetString());
+        Assert.Equal("Antibiótico", treatment.Datos.Value.GetProperty("producto").GetString());
+        Assert.Equal(2m, treatment.Datos.Value.GetProperty("dosis").GetDecimal());
+        Assert.Equal("ml", treatment.Datos.Value.GetProperty("unidadDosis").GetString());
+        Assert.Equal("IM", treatment.Datos.Value.GetProperty("viaAdministracion").GetString());
+        Assert.Equal("Cada 12h", treatment.Datos.Value.GetProperty("frecuencia").GetString());
+        Assert.Equal("En curso", treatment.Datos.Value.GetProperty("estado").GetString());
     }
 
     private static string TreatmentJson(Guid eventId) =>
@@ -329,7 +338,7 @@ public sealed class SyncPullTests
         db.CambiosServidor.Add(Change(ranchA, nameof(Tratamiento), orphan, "Crear", t, TreatmentJson(Guid.NewGuid())));
         await db.SaveChangesAsync();
 
-        var result = await Controller(db, userA).GetCambios("healthRecords", ranchA, null, 10);
+        var result = await Controller(db, userA).GetCambios("treatments", ranchA, null, 10);
         var error = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
         var payload = Assert.IsType<PullErrorResponse>(error.Value);
         Assert.Equal("REFERENCIA_INEXISTENTE", payload.Codigo);
@@ -355,13 +364,13 @@ public sealed class SyncPullTests
         await db.SaveChangesAsync();
 
         // 1. Se entrega solo lo previo al error; el cursor apunta al último cambio entregado.
-        var first = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, 10));
+        var first = OkValue(await Controller(db, userA).GetCambios("treatments", ranchA, null, 10));
         Assert.Equal(ok1, Assert.Single(first.Cambios).RemoteId);
         Assert.True(first.HayMasPaginas);
         Assert.All(first.Cambios, c => Assert.NotNull(c.Datos));
 
         // 2. Reintentar desde ese cursor devuelve 422 con el mismo cursor (no avanza).
-        var blocked = await Controller(db, userA).GetCambios("healthRecords", ranchA, first.SiguienteCursorOpaco, 10);
+        var blocked = await Controller(db, userA).GetCambios("treatments", ranchA, first.SiguienteCursorOpaco, 10);
         var error = Assert.IsType<PullErrorResponse>(Assert.IsType<UnprocessableEntityObjectResult>(blocked.Result).Value);
         Assert.Equal(broken, error.RemoteId);
         Assert.Equal(first.SiguienteCursorOpaco, error.CursorVigente);
@@ -370,7 +379,7 @@ public sealed class SyncPullTests
         var animalId = db.EventosSanitarios.Single(e => e.IdEventoSanitario == eventId).IdAnimal;
         db.EventosSanitarios.Add(new EventoSanitario { IdEventoSanitario = missingEvent, IdAnimal = animalId, Tipo = "Vacuna", Responsable = "MVZ", IdAutor = userA });
         await db.SaveChangesAsync();
-        var recovered = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, first.SiguienteCursorOpaco, 10));
+        var recovered = OkValue(await Controller(db, userA).GetCambios("treatments", ranchA, first.SiguienteCursorOpaco, 10));
         Assert.Equal(new[] { broken, ok2 }, recovered.Cambios.Where(c => c.RemoteId == broken || c.RemoteId == ok2).Select(c => c.RemoteId));
         Assert.All(recovered.Cambios, c => Assert.NotNull(c.Datos));
     }

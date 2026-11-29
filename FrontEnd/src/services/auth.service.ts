@@ -37,6 +37,7 @@ import {
   type UsuarioResponseDto
 } from '../types/auth';
 import { SyncCrossTabLock } from './sync/sync-lock';
+import { getOrCreateDeviceId } from './sync/sync-http.client';
 import { SyncScheduler } from './sync/sync-scheduler';
 
 const SESSION_STORAGE_KEY = 'farmbovi_session_user';
@@ -1331,10 +1332,12 @@ export const AuthService = {
    */
   async login(correo: string, contrasena: string): Promise<LoginFlowResult> {
     const cleanEmail = correo.trim().toLowerCase();
+    const idDispositivo = getOrCreateDeviceId();
 
     const res = await authApi.login({
       correo: cleanEmail,
-      contrasena
+      contrasena,
+      idDispositivo
     });
     if (res.refreshToken) {
       AuthTokenStore.setRefreshToken(res.refreshToken);
@@ -1455,10 +1458,7 @@ export const AuthService = {
       return false;
     }
     try {
-      const deviceId =
-        typeof window !== 'undefined' && window.localStorage
-          ? window.localStorage.getItem('farmbovi_device_id')
-          : null;
+      const deviceId = getOrCreateDeviceId();
       const res = await authApi.refresh(refreshToken, deviceId);
       if (!res?.token) {
         AuthTokenStore.clearRefreshToken();
@@ -1563,6 +1563,7 @@ export const AuthService = {
     const prevUserId =
       currentSession?.idUsuario ?? OfflineUnlockService.getSnapshot().activeAccount?.userId;
     const wasOnlineSession = currentSession?.authMode !== 'offline-local';
+    const refreshToken = AuthTokenStore.getRefreshToken();
     const shouldNotifyServer =
       !options?.skipServerCall &&
       wasOnlineSession &&
@@ -1580,7 +1581,7 @@ export const AuthService = {
     }
 
     if (shouldNotifyServer) {
-      await authApi.logout().catch(() => undefined);
+      await authApi.logout(refreshToken).catch(() => undefined);
     }
     SyncScheduler.handleAuthSessionChanged({
       userId: null,

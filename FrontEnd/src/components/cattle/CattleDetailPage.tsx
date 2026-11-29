@@ -615,11 +615,29 @@ export default function CattleDetailPage() {
                         {animal.procedenciaDetalle.descripcionIntercambio && (
                           <div>Intercambio: {animal.procedenciaDetalle.descripcionIntercambio}</div>
                         )}
+                        {animal.procedenciaDetalle.fechaIntercambio && (
+                          <div>
+                            Fecha de intercambio:{' '}
+                            {formatDateDisplay(animal.procedenciaDetalle.fechaIntercambio)}
+                          </div>
+                        )}
                         {animal.procedenciaDetalle.titularOrigen && (
                           <div>Titular de origen: {animal.procedenciaDetalle.titularOrigen}</div>
                         )}
+                        {animal.procedenciaDetalle.fechaHerencia && (
+                          <div>
+                            Fecha de herencia:{' '}
+                            {formatDateDisplay(animal.procedenciaDetalle.fechaHerencia)}
+                          </div>
+                        )}
                         {animal.procedenciaDetalle.tipoNacimiento && (
                           <div>Tipo de nacimiento: {animal.procedenciaDetalle.tipoNacimiento}</div>
+                        )}
+                        {animal.procedenciaDetalle.referenciaMadre && (
+                          <div>Ref. madre: {animal.procedenciaDetalle.referenciaMadre}</div>
+                        )}
+                        {animal.procedenciaDetalle.referenciaPadre && (
+                          <div>Ref. padre: {animal.procedenciaDetalle.referenciaPadre}</div>
                         )}
                         {animal.procedenciaDetalle.notasGenealogia && (
                           <div>Genealogía: {animal.procedenciaDetalle.notasGenealogia}</div>

@@ -905,7 +905,34 @@ public sealed partial class SincronizacionController(
         }
         else
         {
+            var deleteConflict = await ValidateEntityCanBeDeletedAsync(
+                existente,
+                request.IdRancho,
+                idUsuarioJwt,
+                request.IdOperacion,
+                entidadNormalizada,
+                idRegistro,
+                ct);
+            if (deleteConflict is not null)
+            {
+                if (tx is not null) await tx.RollbackAsync(ct);
+                db.ChangeTracker.Clear();
+                return deleteConflict;
+            }
+
             SetEntityDeletedAt(existente, ahora);
+            if (existente is Rancho ranchoEliminado)
+            {
+                ranchoEliminado.Estado = "Inactivo";
+                var ownMemberships = await db.UsuarioRanchos
+                    .Where(ur => ur.IdRancho == ranchoEliminado.IdRancho && ur.IdUsuario == idUsuarioJwt && ur.FechaBaja == null)
+                    .ToListAsync(ct);
+                foreach (var membership in ownMemberships)
+                {
+                    membership.Estado = "Inactivo";
+                    membership.FechaBaja = ahora;
+                }
+            }
         }
 
         db.Entry(existente).Property("VersionRegistro").OriginalValue = request.VersionBase.Value;
@@ -1438,11 +1465,24 @@ public sealed partial class SincronizacionController(
                         return ForbidRanchMismatch();
                 }
 
+                rec.FechaProgramada = ApiProblemResults.EnsureUtc(rec.FechaProgramada);
+                if (string.Equals(rec.Estado, "Completado", StringComparison.OrdinalIgnoreCase))
+                {
+                    rec.FechaCompletado = rec.FechaCompletado.HasValue
+                        ? ApiProblemResults.EnsureUtc(rec.FechaCompletado.Value)
+                        : DateTime.UtcNow;
+                }
+                else if (rec.FechaCompletado.HasValue)
+                {
+                    rec.FechaCompletado = ApiProblemResults.EnsureUtc(rec.FechaCompletado.Value);
+                }
+
                 return null;
             }
 
             case EventoSanitario ev:
             {
+                ev.Fecha = ApiProblemResults.EnsureUtc(ev.Fecha);
                 var animalRancho = await db.Animales.AsNoTracking()
                     .Where(a => a.IdAnimal == ev.IdAnimal)
                     .Select(a => a.IdRancho)
@@ -1456,6 +1496,13 @@ public sealed partial class SincronizacionController(
 
             case MovimientoAnimal mov:
             {
+                mov.Fecha = ApiProblemResults.EnsureUtc(mov.Fecha);
+                if (mov.IdLoteOrigen.HasValue && mov.IdLoteDestino.HasValue &&
+                    mov.IdLoteOrigen.Value != Guid.Empty && mov.IdLoteOrigen == mov.IdLoteDestino)
+                {
+                    return this.ValidationError("El lote de origen y el lote de destino no pueden ser iguales.", "idLoteDestino");
+                }
+
                 var animalRancho = await db.Animales.AsNoTracking()
                     .Where(a => a.IdAnimal == mov.IdAnimal)
                     .Select(a => a.IdRancho)
@@ -1494,6 +1541,7 @@ public sealed partial class SincronizacionController(
 
             case Pesaje pesaje:
             {
+                pesaje.Fecha = ApiProblemResults.EnsureUtc(pesaje.Fecha);
                 var pesoError = FarmDomainValidationService.ValidatePesaje(pesaje.PesoRealKg);
                 if (pesoError is not null)
                     return this.ValidationError(pesoError, "pesoRealKg");
@@ -1550,6 +1598,15 @@ public sealed partial class SincronizacionController(
 
             case Alimentacion al:
             {
+                al.Inicio = ApiProblemResults.EnsureUtc(al.Inicio);
+                if (al.Fin.HasValue)
+                    al.Fin = ApiProblemResults.EnsureUtc(al.Fin.Value);
+
+                if (al.Cantidad <= 0)
+                    return this.ValidationError("La cantidad de alimento debe ser mayor a cero.", "cantidad");
+                if (al.Fin.HasValue && al.Fin.Value < al.Inicio)
+                    return this.ValidationError("La fecha de fin no puede ser anterior a la fecha de inicio.", "fin");
+
                 var hasAnimal = al.IdAnimal.HasValue && al.IdAnimal.Value != Guid.Empty;
                 var hasLote = al.IdLote.HasValue && al.IdLote.Value != Guid.Empty;
                 if (hasAnimal == hasLote)
@@ -1583,6 +1640,15 @@ public sealed partial class SincronizacionController(
 
             case Tratamiento tr:
             {
+                tr.FechaInicio = ApiProblemResults.EnsureUtc(tr.FechaInicio);
+                if (tr.FechaFin.HasValue)
+                    tr.FechaFin = ApiProblemResults.EnsureUtc(tr.FechaFin.Value);
+
+                if (tr.Dosis <= 0)
+                    return this.ValidationError("La dosis del tratamiento debe ser mayor a cero.", "dosis");
+                if (tr.FechaFin.HasValue && tr.FechaFin.Value < tr.FechaInicio)
+                    return this.ValidationError("La fecha de fin del tratamiento no puede ser anterior a la fecha de inicio.", "fechaFin");
+
                 var evAnimalId = await db.EventosSanitarios.AsNoTracking()
                     .Where(e => e.IdEventoSanitario == tr.IdEventoSanitario)
                     .Select(e => e.IdAnimal)
@@ -1595,6 +1661,93 @@ public sealed partial class SincronizacionController(
                     .FirstOrDefaultAsync(ct);
                 if (animalRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
+                return null;
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private async Task<IActionResult?> ValidateEntityCanBeDeletedAsync(
+        object entity,
+        Guid expectedRanchoId,
+        Guid currentUserId,
+        Guid idOperacion,
+        string entidadNormalizada,
+        Guid idRegistro,
+        CancellationToken ct)
+    {
+        switch (entity)
+        {
+            case Lote lote:
+            {
+                var hasActiveAnimals = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdLote == lote.IdLote && a.EliminadoEn == null && a.Estado == "Activo", ct);
+                if (hasActiveAnimals)
+                {
+                    return SyncIntegrityConflictProblem(
+                        tipoConflicto: "CONSTRAINT_VIOLATION",
+                        detail: "No se puede desactivar un lote que aún tiene animales activos asignados.",
+                        idOperacion: idOperacion,
+                        entidad: entidadNormalizada,
+                        idRegistro: idRegistro);
+                }
+                return null;
+            }
+
+            case Rancho rancho:
+            {
+                var hasActiveLots = await db.Lotes.AsNoTracking()
+                    .AnyAsync(l => l.IdRancho == rancho.IdRancho && l.EliminadoEn == null, ct);
+                var hasActiveAnimals = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdRancho == rancho.IdRancho && a.EliminadoEn == null, ct);
+                var hasOtherActiveUsers = await db.UsuarioRanchos.AsNoTracking()
+                    .AnyAsync(ur => ur.IdRancho == rancho.IdRancho
+                                 && ur.IdUsuario != currentUserId
+                                 && ur.FechaBaja == null
+                                 && ur.Estado.ToLower() == "activo", ct);
+                if (hasActiveLots || hasActiveAnimals || hasOtherActiveUsers)
+                {
+                    return SyncIntegrityConflictProblem(
+                        tipoConflicto: "CONSTRAINT_VIOLATION",
+                        detail: "No se puede desactivar el rancho mientras tenga lotes, animales u otros usuarios activos asociados.",
+                        idOperacion: idOperacion,
+                        entidad: entidadNormalizada,
+                        idRegistro: idRegistro);
+                }
+                return null;
+            }
+
+            case EventoSanitario ev:
+            {
+                var hasActiveTreatments = await db.Tratamientos.AsNoTracking()
+                    .AnyAsync(t => t.IdEventoSanitario == ev.IdEventoSanitario && t.EliminadoEn == null, ct);
+                if (hasActiveTreatments)
+                {
+                    return SyncIntegrityConflictProblem(
+                        tipoConflicto: "CONSTRAINT_VIOLATION",
+                        detail: "No se puede desactivar un evento sanitario que tiene tratamientos activos asociados.",
+                        idOperacion: idOperacion,
+                        entidad: entidadNormalizada,
+                        idRegistro: idRegistro);
+                }
+                return null;
+            }
+
+            case Tratamiento tr:
+            {
+                var hasActiveAlerts = await db.Recordatorios.AsNoTracking()
+                    .AnyAsync(r => r.IdTratamiento == tr.IdTratamiento && r.IdRancho == expectedRanchoId && r.EliminadoEn == null, ct);
+                if (hasActiveAlerts)
+                {
+                    return SyncIntegrityConflictProblem(
+                        tipoConflicto: "CONSTRAINT_VIOLATION",
+                        detail: "No se puede desactivar un tratamiento que tiene recordatorios activos asociados.",
+                        idOperacion: idOperacion,
+                        entidad: entidadNormalizada,
+                        idRegistro: idRegistro);
+                }
                 return null;
             }
 
@@ -1946,7 +2099,7 @@ public sealed partial class SincronizacionController(
             case EventoSanitario e:
                 e.IdEventoSanitario = targetId;
                 e.IdAutor = idUsuarioJwt;
-                if (e.Fecha == default) e.Fecha = ahora;
+                e.Fecha = e.Fecha == default ? ahora : ApiProblemResults.EnsureUtc(e.Fecha);
                 e.CreadoEn = ahora;
                 e.VersionRegistro = 1;
                 e.EliminadoEn = null;
@@ -1955,7 +2108,8 @@ public sealed partial class SincronizacionController(
             case Tratamiento t:
                 t.IdTratamiento = targetId;
                 t.IdAutor = idUsuarioJwt;
-                if (t.FechaInicio == default) t.FechaInicio = ahora;
+                t.FechaInicio = t.FechaInicio == default ? ahora : ApiProblemResults.EnsureUtc(t.FechaInicio);
+                if (t.FechaFin.HasValue) t.FechaFin = ApiProblemResults.EnsureUtc(t.FechaFin.Value);
                 t.CreadoEn = ahora;
                 t.VersionRegistro = 1;
                 t.EliminadoEn = null;
@@ -1965,7 +2119,8 @@ public sealed partial class SincronizacionController(
                 rec.IdRecordatorio = targetId;
                 rec.IdRancho = request.IdRancho;
                 rec.IdAutor = idUsuarioJwt;
-                if (rec.FechaProgramada == default) rec.FechaProgramada = ahora;
+                rec.FechaProgramada = rec.FechaProgramada == default ? ahora : ApiProblemResults.EnsureUtc(rec.FechaProgramada);
+                if (rec.FechaCompletado.HasValue) rec.FechaCompletado = ApiProblemResults.EnsureUtc(rec.FechaCompletado.Value);
                 rec.CreadoEn = ahora;
                 rec.VersionRegistro = 1;
                 rec.EliminadoEn = null;
@@ -1974,7 +2129,8 @@ public sealed partial class SincronizacionController(
             case Alimentacion al:
                 al.IdAlimentacion = targetId;
                 al.IdAutor = idUsuarioJwt;
-                if (al.Inicio == default) al.Inicio = ahora;
+                al.Inicio = al.Inicio == default ? ahora : ApiProblemResults.EnsureUtc(al.Inicio);
+                if (al.Fin.HasValue) al.Fin = ApiProblemResults.EnsureUtc(al.Fin.Value);
                 al.CreadoEn = ahora;
                 al.VersionRegistro = 1;
                 al.EliminadoEn = null;
@@ -1983,7 +2139,7 @@ public sealed partial class SincronizacionController(
             case MovimientoAnimal mov:
                 mov.IdMovimiento = targetId;
                 mov.IdAutor = idUsuarioJwt;
-                if (mov.Fecha == default) mov.Fecha = ahora;
+                mov.Fecha = mov.Fecha == default ? ahora : ApiProblemResults.EnsureUtc(mov.Fecha);
                 mov.CreadoEn = ahora;
                 mov.VersionRegistro = 1;
                 mov.EliminadoEn = null;
@@ -1992,7 +2148,7 @@ public sealed partial class SincronizacionController(
             case Pesaje pesaje:
                 pesaje.IdPesaje = targetId;
                 pesaje.IdAutor = idUsuarioJwt;
-                if (pesaje.Fecha == default) pesaje.Fecha = ahora;
+                pesaje.Fecha = pesaje.Fecha == default ? ahora : ApiProblemResults.EnsureUtc(pesaje.Fecha);
                 if (string.IsNullOrWhiteSpace(pesaje.FuenteBascula)) pesaje.FuenteBascula = "Báscula registrada en campo";
                 if (string.IsNullOrWhiteSpace(pesaje.Responsable)) pesaje.Responsable = "Operador de campo";
                 if (string.IsNullOrWhiteSpace(pesaje.OrigenPesaje)) pesaje.OrigenPesaje = "manual";
@@ -2118,9 +2274,9 @@ public sealed partial class SincronizacionController(
         {
             "animal" or "animales" or "cattle" => nameof(Animal),
             "lote" or "lotes" or "lots" => nameof(Lote),
-            "rancho" or "ranchos" => nameof(Rancho),
+            "rancho" or "ranchos" or "ranches" => nameof(Rancho),
             "eventosanitario" or "eventos-sanitarios" or "healthrecords" => nameof(EventoSanitario),
-            "tratamiento" or "tratamientos" => nameof(Tratamiento),
+            "tratamiento" or "tratamientos" or "treatments" => nameof(Tratamiento),
             "recordatorio" or "recordatorios" or "alerts" => nameof(Recordatorio),
             "alimentacion" or "alimentaciones" or "feedingrecords" => nameof(Alimentacion),
             "movimientoanimal" or "movimientos-animales" or "movements" => nameof(MovimientoAnimal),

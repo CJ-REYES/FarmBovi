@@ -10,6 +10,8 @@ import { FeedingRepository } from '../../lib/database/repositories/feeding.repos
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
 import { AlertRepository } from '../../lib/database/repositories/alert.repository';
 import { TreatmentRepository } from '../../lib/database/repositories/treatment.repository';
+import { ReproductionRepository } from '../../lib/database/repositories/reproduction.repository';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import { AlertService } from '../../services/alert.service';
 import {
   classifyAlertTiming,
@@ -20,7 +22,7 @@ import { HealthService } from '../../services/health.service';
 import { isTreatmentPending } from '../../services/health.validation';
 import { WeighingService } from '../../services/weighing.service';
 import { computeWeightAnalytics } from '../../services/weighing.validation';
-import type { LocalFeedingRecord } from '../../lib/database/schema';
+import type { LocalFeedingRecord, LocalReproductionRecord } from '../../lib/database/schema';
 import type { AlertRecord } from '../../types/alert';
 import type { Treatment } from '../../types/health';
 import type { Weighing } from '../../types/weighing';
@@ -30,7 +32,7 @@ import PwaInstallCard from '../pwa/PwaInstallCard';
 import WeightEvolutionChart from '../management/WeightEvolutionChart';
 import {
   Beef, Scale, Activity, AlertTriangle, TrendingUp, ChevronRight,
-  Map, PieChart, Wheat, ClipboardList, Stethoscope, Plus,
+  Map as MapIcon, PieChart, Wheat, ClipboardList, Stethoscope, Plus,
   Wifi, WifiOff, RefreshCw, CloudCheck, AlertOctagon
 } from 'lucide-react';
 
@@ -133,74 +135,267 @@ const DashboardSyncBanner = memo(function DashboardSyncBanner({
 
 export function DashboardPage() {
   const navigate = useNavigate();
-  const { activeRanch, session } = useAuth();
-  const { cattle, ranches, loading } = useSharedCattle();
+  const { activeRanch, activeRanchId, session } = useAuth();
+  const { cattle, ranches, lots, loading, error: cattleError } = useSharedCattle();
   const activeRanchLabel =
     activeRanch?.nombre ||
+    ranches.find((r) => r.id === activeRanchId)?.nombre ||
     ranches[0]?.nombre ||
     session?.ranchos[0]?.nombre ||
     'Sin rancho asignado';
+  const alertWindowDays = session?.configuracion?.diasAvisoAlertas ?? 7;
+
   const [recentFeeding, setRecentFeeding] = useState<LocalFeedingRecord[]>([]);
   const [weighings, setWeighings] = useState<Weighing[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [pendingTreatments, setPendingTreatments] = useState<Treatment[]>([]);
+  const [reproductionEvents, setReproductionEvents] = useState<LocalReproductionRecord[]>([]);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    return SyncScheduler.subscribeToDataUpdates(
+      [
+        'cattle',
+        'lots',
+        'weighings',
+        'alerts',
+        'treatments',
+        'feedingRecords',
+        'reproductionRecords',
+        'ranches'
+      ],
+      () => {
+        setReloadTick((prev) => prev + 1);
+      }
+    );
+  }, []);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        // Lectura acotada por índice `fecha` para alimentación (solo 4 recientes)
-        const [feedingItems, weighingItems, alertItems, treatmentItems] = await Promise.all([
-          FeedingRepository.getRecent(4),
-          WeighingRepository.getAllWithOptions({ includeDeleted: false, order: 'asc' }),
-          AlertRepository.getAllWithOptions({ includeDeleted: false, order: 'asc' }),
-          TreatmentRepository.getAllWithOptions({ includeDeleted: false })
-        ]);
+        const [feedingItems, weighingItems, alertItems, treatmentItems, reproItems] =
+          await Promise.all([
+            FeedingRepository.getAllWithOptions({ includeDeleted: false }),
+            WeighingRepository.getAllWithOptions({ includeDeleted: false, order: 'asc' }),
+            AlertRepository.getAllWithOptions({ includeDeleted: false, order: 'asc' }),
+            TreatmentRepository.getAllWithOptions({ includeDeleted: false }),
+            ReproductionRepository.getAllWithOptions({
+              includeDeleted: false,
+              ranchId: activeRanchId ?? undefined,
+              order: 'desc'
+            })
+          ]);
         if (active) {
-          setRecentFeeding(feedingItems);
+          setDashboardError(null);
+          const scopedFeeding = activeRanchId
+            ? feedingItems.filter((f) => !f.ranchId || f.ranchId === activeRanchId)
+            : feedingItems;
+          setRecentFeeding(
+            [...scopedFeeding]
+              .sort((a, b) => b.fecha.localeCompare(a.fecha))
+              .slice(0, 4)
+          );
           setWeighings(weighingItems.map((w) => WeighingService.toWeighing(w)));
-          setAlerts(alertItems.map((a) => AlertService.toAlertRecord(a)));
+          const mappedAlerts = alertItems.map((a) => AlertService.toAlertRecord(a));
+          setAlerts(
+            activeRanchId
+              ? mappedAlerts.filter((a) => !a.idRancho || a.idRancho === activeRanchId)
+              : mappedAlerts
+          );
           setPendingTreatments(
             treatmentItems
               .map((t) => HealthService.toTreatment(t))
               .filter((t) => isTreatmentPending(t.estado))
           );
+          setReproductionEvents(reproItems);
         }
-      } catch {
-        // Mantener vacío si IndexedDB no está disponible
+      } catch (err) {
+        if (active) {
+          setDashboardError(
+            err instanceof Error
+              ? `No se pudieron cargar algunos indicadores locales: ${err.message}`
+              : 'No se pudieron cargar algunos indicadores locales del tablero.'
+          );
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeRanchId, reloadTick]);
+
+  const scopedCattle = useMemo(() => {
+    const list = (cattle || []).filter((c) => !c.deletedAt);
+    if (!activeRanchId) return list;
+    return list.filter((c) => c.idRancho === activeRanchId);
+  }, [cattle, activeRanchId]);
+
+  const activeCattle = useMemo(
+    () =>
+      scopedCattle.filter((c) => {
+        const st = (c.estado || 'Activo').trim().toLowerCase();
+        return st !== 'vendido' && st !== 'venta' && st !== 'baja';
+      }),
+    [scopedCattle]
+  );
+
+  const scopedCattleIds = useMemo(() => new Set(scopedCattle.map((c) => c.id)), [scopedCattle]);
+
+  const scopedLots = useMemo(() => {
+    const list = lots || [];
+    if (!activeRanchId) return list;
+    return list.filter((l) => l.idRancho === activeRanchId);
+  }, [lots, activeRanchId]);
+
+  const scopedWeighings = useMemo(() => {
+    if (!activeRanchId) return weighings;
+    return weighings.filter(
+      (w) =>
+        (w.idRancho && w.idRancho === activeRanchId) || scopedCattleIds.has(w.idAnimal)
+    );
+  }, [weighings, activeRanchId, scopedCattleIds]);
+
+  const scopedPendingTreatments = useMemo(() => {
+    if (!activeRanchId) return pendingTreatments;
+    return pendingTreatments.filter(
+      (t) =>
+        (t.idRancho && t.idRancho === activeRanchId) || scopedCattleIds.has(t.idAnimal)
+    );
+  }, [pendingTreatments, activeRanchId, scopedCattleIds]);
 
   const weightAnalytics = useMemo(
-    () => computeWeightAnalytics(weighings, cattle || []),
-    [weighings, cattle]
+    () => computeWeightAnalytics(scopedWeighings, scopedCattle),
+    [scopedWeighings, scopedCattle]
   );
+
+  const pregnancyStats = useMemo(() => {
+    const eventsByFemale = new Map<string, LocalReproductionRecord[]>();
+    for (const ev of reproductionEvents) {
+      if (ev.deletedAt) continue;
+      if (activeRanchId && ev.ranchId && ev.ranchId !== activeRanchId) continue;
+      const list = eventsByFemale.get(ev.cattleId) ?? [];
+      list.push(ev);
+      eventsByFemale.set(ev.cattleId, list);
+    }
+
+    let diagnosedCount = 0;
+    let pregnantCount = 0;
+
+    for (const [, events] of eventsByFemale) {
+      const sortedDesc = [...events].sort((a, b) => {
+        const diff = Date.parse(b.fecha) - Date.parse(a.fecha);
+        return !Number.isNaN(diff) && diff !== 0 ? diff : b.fecha.localeCompare(a.fecha);
+      });
+
+      const latestRelevant = sortedDesc.find((ev) => {
+        const tipo = (ev.evento || '').toLowerCase();
+        const res = (ev.resultado || '').toLowerCase();
+        return (
+          tipo.includes('gestaci') ||
+          tipo.includes('diagn') ||
+          tipo.includes('palpaci') ||
+          tipo.includes('ecograf') ||
+          tipo.includes('preñ') ||
+          tipo.includes('parto') ||
+          tipo.includes('pérdida') ||
+          tipo.includes('perdida') ||
+          res.includes('positiv') ||
+          res.includes('gestant') ||
+          res.includes('preñ') ||
+          res.includes('negativ') ||
+          res.includes('vacía') ||
+          res.includes('vacia')
+        );
+      });
+
+      if (!latestRelevant) continue;
+      const tipo = (latestRelevant.evento || '').toLowerCase();
+      const res = (latestRelevant.resultado || '').toLowerCase();
+
+      if (tipo.includes('parto') || tipo.includes('pérdida') || tipo.includes('perdida')) {
+        continue;
+      }
+
+      if (res.includes('positiv') || res.includes('gestant') || res.includes('preñ') || tipo.includes('confirmación de gestación')) {
+        diagnosedCount++;
+        pregnantCount++;
+      } else if (res.includes('negativ') || res.includes('vacía') || res.includes('vacia')) {
+        diagnosedCount++;
+      }
+    }
+
+    return {
+      totalEvents: reproductionEvents.length,
+      diagnosedCount,
+      pregnantCount,
+      rate: diagnosedCount > 0 ? Math.round((pregnantCount / diagnosedCount) * 100) : null
+    };
+  }, [reproductionEvents, activeRanchId]);
+
+  const lotDistribution = useMemo(() => {
+    const countsByLotId = new Map<string, number>();
+    let unassignedCount = 0;
+
+    for (const animal of activeCattle) {
+      if (animal.idLote) {
+        countsByLotId.set(animal.idLote, (countsByLotId.get(animal.idLote) ?? 0) + 1);
+      } else {
+        unassignedCount++;
+      }
+    }
+
+    const total = activeCattle.length;
+    const rows = scopedLots
+      .map((lot) => {
+        const count = countsByLotId.get(lot.id) ?? 0;
+        return {
+          id: lot.id,
+          nombre: lot.nombre,
+          count,
+          pct: total > 0 ? Math.round((count / total) * 100) : 0
+        };
+      })
+      .sort((a, b) => b.count - a.count || a.nombre.localeCompare(b.nombre));
+
+    if (unassignedCount > 0) {
+      rows.push({
+        id: '__unassigned__',
+        nombre: 'Sin lote asignado',
+        count: unassignedCount,
+        pct: total > 0 ? Math.round((unassignedCount / total) * 100) : 0
+      });
+    }
+
+    return rows;
+  }, [scopedLots, activeCattle]);
 
   const alertSummary = useMemo(() => {
     const activePending = alerts.filter((a) => !a.deletedAt && isAlertPendingEstado(a.estado));
-    const overdue = activePending.filter((a) => classifyAlertTiming(a) === 'vencida');
-    const upcoming = activePending.filter((a) => classifyAlertTiming(a) === 'proxima');
+    const now = new Date();
+    const overdue = activePending.filter(
+      (a) => classifyAlertTiming(a, now, alertWindowDays) === 'vencida'
+    );
+    const upcoming = activePending.filter(
+      (a) => classifyAlertTiming(a, now, alertWindowDays) === 'proxima'
+    );
     return {
       activePending,
       overdue,
       upcoming,
-      totalActiveCount: activePending.length + pendingTreatments.length
+      totalActiveCount: activePending.length + scopedPendingTreatments.length
     };
-  }, [alerts, pendingTreatments]);
+  }, [alerts, scopedPendingTreatments, alertWindowDays]);
 
   const { totalBovinos, machos, hembras, pctMachos, pctHembras } = useMemo(() => {
-    const list = cattle || [];
     let males = 0;
     let females = 0;
-    for (const c of list) {
+    for (const c of activeCattle) {
       if (c.sexo === 'Macho') males++;
       else if (c.sexo === 'Hembra') females++;
     }
-    const total = list.length;
+    const total = activeCattle.length;
     return {
       totalBovinos: total,
       machos: males,
@@ -208,7 +403,19 @@ export function DashboardPage() {
       pctMachos: total > 0 ? Math.round((males / total) * 100) : 0,
       pctHembras: total > 0 ? Math.round((females / total) * 100) : 0
     };
-  }, [cattle]);
+  }, [activeCattle]);
+
+  const recentCattle = useMemo(() => {
+    return [...scopedCattle]
+      .sort((a, b) => {
+        const dateA = a.fechaIngreso || a.createdAt || '';
+        const dateB = b.fechaIngreso || b.createdAt || '';
+        const diff = dateB.localeCompare(dateA);
+        if (diff !== 0) return diff;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      })
+      .slice(0, 4);
+  }, [scopedCattle]);
 
   const handleOpenSyncCenter = useCallback(
     () => navigate('/settings?tab=sincronizacion'),
@@ -255,6 +462,16 @@ export function DashboardPage() {
       {/* Resumen unificado de sincronización (fuente única: useSyncStatus, aislado para evitar re-renders) */}
       <DashboardSyncBanner onOpenSyncCenter={handleOpenSyncCenter} />
 
+      {(dashboardError || cattleError) && (
+        <div
+          role="alert"
+          className="bg-status-error/10 border border-status-error/30 text-status-error rounded-xl px-4 py-3 text-[13px] font-medium flex items-center gap-2"
+        >
+          <AlertTriangle size={16} className="shrink-0" />
+          <span>{dashboardError || cattleError}</span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           title="Población Activa"
@@ -283,9 +500,15 @@ export function DashboardPage() {
         <KpiCard
           title="Tasa de Preñez"
           icon={Activity}
-          value="--%"
-          sub="Módulo de reproducción pendiente"
-          color="bg-brand-slate/30"
+          value={pregnancyStats.rate !== null ? `${pregnancyStats.rate}%` : '--%'}
+          sub={
+            pregnancyStats.diagnosedCount > 0
+              ? `${pregnancyStats.pregnantCount} de ${pregnancyStats.diagnosedCount} hembra(s) diagnosticada(s)`
+              : pregnancyStats.totalEvents > 0
+                ? `${pregnancyStats.totalEvents} evento(s) registrados · Sin diagnósticos`
+                : 'Sin diagnósticos de gestación registrados'
+          }
+          color={pregnancyStats.rate !== null ? 'bg-brand-primary' : 'bg-brand-slate/30'}
         />
         <KpiCard
           title="Alertas Activas"
@@ -294,9 +517,9 @@ export function DashboardPage() {
           unit="Pendientes"
           sub={
             alertSummary.overdue.length > 0
-              ? `${alertSummary.overdue.length} vencida(s) · ${pendingTreatments.length} trat. activos`
+              ? `${alertSummary.overdue.length} vencida(s) · ${scopedPendingTreatments.length} trat. activos`
               : alertSummary.totalActiveCount > 0
-                ? `${alertSummary.upcoming.length} próxima(s) · ${pendingTreatments.length} trat. activos`
+                ? `${alertSummary.upcoming.length} próxima(s) · ${scopedPendingTreatments.length} trat. activos`
                 : 'Sanidad y recordatorios al día'
           }
           color={alertSummary.overdue.length > 0 ? 'bg-status-danger' : 'bg-status-warning'}
@@ -343,7 +566,7 @@ export function DashboardPage() {
             </button>
           </div>
           <div className="flex-1 p-4 overflow-y-auto">
-            {alertSummary.overdue.length === 0 && pendingTreatments.length === 0 ? (
+            {alertSummary.overdue.length === 0 && scopedPendingTreatments.length === 0 ? (
               <EmptyState
                 title="Hato Saludable"
                 message="No hay alertas vencidas ni tratamientos pendientes registrados actualmente."
@@ -362,7 +585,7 @@ export function DashboardPage() {
                     <p className="text-[12px] text-brand-slate/80 line-clamp-2">{a.descripcion}</p>
                   </li>
                 ))}
-                {pendingTreatments.slice(0, 3).map((t) => (
+                {scopedPendingTreatments.slice(0, 3).map((t) => (
                   <li key={t.id} className="py-2.5 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-brand-forest">{t.producto}</span>
@@ -381,17 +604,49 @@ export function DashboardPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-surface-white border border-border-light rounded-xl shadow-sm flex flex-col h-[300px]">
-          <div className="px-5 py-4 border-b border-border-light">
+          <div className="px-5 py-4 border-b border-border-light flex items-center justify-between gap-2">
             <h2 className="font-bold text-[15px] text-brand-slate flex items-center gap-2">
-               Distribución por Lotes
+              <MapIcon size={18} className="text-brand-primary" /> Distribución por Lotes
             </h2>
+            <button
+              type="button"
+              onClick={() => navigate('/lots')}
+              className="text-[12px] font-semibold text-brand-primary hover:underline cursor-pointer"
+            >
+              Ver lotes
+            </button>
           </div>
-          <div className="flex-1 p-5">
-            <EmptyState
-              title="Sin asignaciones"
-              message="No se han configurado potreros o lotes en el sistema."
-              icon={Map}
-            />
+          <div className="flex-1 p-5 overflow-y-auto">
+            {lotDistribution.length === 0 ? (
+              <EmptyState
+                title="Sin asignaciones"
+                message="No se han configurado potreros o lotes en este rancho."
+                icon={MapIcon}
+                actionLabel="Ir a Lotes"
+                onAction={() => navigate('/lots')}
+              />
+            ) : (
+              <ul className="space-y-3.5">
+                {lotDistribution.slice(0, 5).map((lotRow) => (
+                  <li key={lotRow.id}>
+                    <div className="flex justify-between text-[13px] font-semibold text-brand-slate mb-1 gap-2">
+                      <span className="truncate">{lotRow.nombre}</span>
+                      <span className="shrink-0 text-[12px]">
+                        {lotRow.count} ({lotRow.pct}%)
+                      </span>
+                    </div>
+                    <div className="w-full bg-surface-secondary rounded-full h-2">
+                      <div
+                        className={`h-2 rounded-full ${
+                          lotRow.id === '__unassigned__' ? 'bg-brand-slate/40' : 'bg-brand-primary'
+                        }`}
+                        style={{ width: `${lotRow.pct}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
 
@@ -494,11 +749,11 @@ export function DashboardPage() {
           <div className="flex-1 p-2">
             {loading ? (
                <div className="p-8 text-center text-[13px] text-brand-slate/50">Cargando registros...</div>
-            ) : totalBovinos === 0 ? (
+            ) : recentCattle.length === 0 ? (
                <div className="p-8"><EmptyState title="Bitácora Vacía" message="No hay actividad reciente en el rancho." icon={ClipboardList} /></div>
             ) : (
                <ul className="divide-y divide-border-light/50">
-                 {cattle?.slice(0, 4).map((bovino) => (
+                 {recentCattle.map((bovino) => (
                    <li
                      key={bovino.id}
                      onClick={() => navigate(`/cattle/${bovino.id}`)}

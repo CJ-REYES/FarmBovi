@@ -109,7 +109,8 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     expect(loginCall).toBeDefined();
     expect(JSON.parse(String(loginCall?.[1]?.body))).toEqual({
       correo: 'carlos@rancho.com',
-      contrasena: 'Secreto123!'
+      contrasena: 'Secreto123!',
+      idDispositivo: expect.stringMatching(/^pwa-web-/)
     });
   });
 

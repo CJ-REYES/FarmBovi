@@ -246,6 +246,7 @@ export const ReproductionService = {
         .filter(
           (op) =>
             op.estado === 'failed' ||
+            op.estado === 'retryable' ||
             op.estado === 'conflict' ||
             op.estado === 'unknown_result'
         )
