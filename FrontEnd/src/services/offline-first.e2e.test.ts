@@ -127,9 +127,9 @@ describe('FE-03 — Flujo Offline-First completo (IndexedDB, Outbox, Recarga y R
             entidad: body.entidad,
             idRegistro: body.idRegistro,
             operacion: 'Crear',
-            versionResultante: 1,
+            version: 1,
             idCambio: crypto.randomUUID(),
-            aplicadoEn: new Date().toISOString(),
+            ocurrioEn: new Date().toISOString(),
             duplicadoIgnorado: false
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }

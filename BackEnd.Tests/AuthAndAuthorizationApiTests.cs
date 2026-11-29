@@ -272,7 +272,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             idAnimal = _animalA, tipo = "Vacuna", fecha = DateTime.UtcNow, responsable = "X"
         })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,
-            (await other.GetAsync($"/api/sync/cambios?entidad=cattle&ranchId={_ranchA}")).StatusCode);
+            (await other.GetAsync($"/api/sync/cambios?entidad=cattle&idRancho={_ranchA}")).StatusCode);
 
         var animals = await other.GetFromJsonAsync<JsonElement>("/api/animales");
         Assert.Equal(0, animals.GetArrayLength());

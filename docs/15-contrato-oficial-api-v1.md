@@ -1,0 +1,205 @@
+# Contrato Oficial Unificado de API v1 — FarmBovi
+
+**Versión del contrato:** `1.0` (`X-Api-Contract-Version: 1.0`, OpenAPI `v1` en `/swagger/v1/swagger.json`)  
+**Alcance:** Contrato único oficial compartido 1:1 entre Backend ASP.NET Core (.NET 10) y Frontend React/TypeScript PWA.  
+**Política de contratos:** Cada funcionalidad expone exactamente una ruta oficial, un esquema DTO canónico y una semántica HTTP estandarizada. No se mantienen rutas duplicadas ni propiedades alias obsoletas sin una política explícita de deprecación.
+
+---
+
+## 1. Convenciones Globales
+
+| Aspecto | Estándar Oficial v1 |
+|---|---|
+| Formato de serialización | JSON `camelCase` (`PropertyNamingPolicy = JsonNamingPolicy.CamelCase`, `DictionaryKeyPolicy = JsonNamingPolicy.CamelCase`). |
+| Identificadores | UUID v4 en formato canónico (`Guid`, RFC 4122). Se rechaza `00000000-0000-0000-0000-000000000000` (`[NotEmptyGuid]`) con HTTP 400. |
+| Fechas y horas | ISO 8601 en UTC con sufijo `Z` (`UtcDateTimeJsonConverter` / `NullableUtcDateTimeJsonConverter`). |
+| Encabezado de versión | `X-Api-Contract-Version: 1.0` emitido en todas las respuestas y expuesto en CORS (`WithExposedHeaders`). |
+| Autenticación | Bearer JWT (`Authorization: Bearer <token>`) o cookie HttpOnly `farmbovi_auth` + protección CSRF por origen. Política global `FallbackPolicy` exige autenticación en todas las rutas salvo excepciones `[AllowAnonymous]` explícitas (`/api/auth/login`, `/api/auth/register`, `/api/auth/refresh`, `/api/auth/logout`, `/health`, avatares públicos en `/api/media/{**ruta}`). |
+| Autorización por rancho | Aislamiento estricto multi-rancho verificado en base de datos (`RanchScopeFilter`, `RanchAccessService` y validación de membresía activa en `SincronizacionController`). Nunca se confía en el `idUsuario` enviado en el payload; se extrae exclusivamente del JWT. |
+| Respuestas de error | RFC 7807 `ProblemDetails` (`401`, `403`, `404`, `409`, `422`, `500`) y `ValidationProblemDetails` (`400`) con `Content-Type: application/problem+json`. Campo opcional de extensión `errorCode` (ej. `AUTH_INVALID_CREDENTIALS`, `AUTH_SESSION_REVOKED`, `AUTH_DEVICE_REVOKED`). Sin campos ad-hoc `{ mensaje }` en respuestas de error. |
+
+---
+
+## 2. Semántica de Códigos HTTP
+
+- `200 OK`: Consulta, actualización con payload o operación idempotente ya procesada (`duplicadoIgnorado: true`).
+- `201 Created`: Recurso nuevo creado (`Location` hacia el recurso cuando aplica).
+- `204 No Content`: Actualización o eliminación exitosa sin cuerpo de retorno.
+- `400 Bad Request`: Error de validación de entrada o de dominio (`ValidationProblemDetails` con `errors`, `application/problem+json`).
+- `401 Unauthorized`: Token ausente, inválido, expirado, sesión/dispositivo revocado o credenciales incorrectas (`ProblemDetails` + `errorCode`).
+- `403 Forbidden`: Usuario autenticado sin membresía o rol suficiente sobre el rancho/recurso objetivo (`ProblemDetails`).
+- `404 Not Found`: Recurso no existente (`ProblemDetails`). Excepción estructurada documentada: `GET /api/sync/operaciones/{idOperacion}` devuelve `EstadoOperacionSyncResponse` con `estado: "not_found"` y `aplicada: false` para reconciliación inequívoca del cliente.
+- `409 Conflict`: Violación de unicidad (correo, arete, nombre de lote, genealogía duplicada) o conflicto de sincronización (`ConflictoSyncResponse` en `VERSION_MISMATCH` / `DELETED_ON_SERVER`, o `ProblemDetails` con extensión `tipoConflicto` en integridad/idempotencia).
+- `422 Unprocessable Entity`: Cambio de Pull corrupto o con referencia rota (`PullErrorResponse` preservando `cursorVigente` sin avanzar el checkpoint).
+
+---
+
+## 3. Catálogo Oficial de Rutas por Módulo
+
+### 3.1 Autenticación, Sesiones y Dispositivos (`/api/auth` — `AuthController`)
+
+| Método | Ruta oficial | Auth | Respuesta exitosa | Notas de contrato |
+|---|---|---|---|---|
+| `POST` | `/api/auth/login` | Pública | `200 LoginResponse` | Emite JWT + refresh token + cookie HttpOnly. |
+| `POST` | `/api/auth/register` | Pública | `201 LoginResponse` | Alta de cuenta y sesión inicial. |
+| `GET` | `/api/auth/session` | JWT | `200 SessionInfoResponse` | Valida sesión activa y recalcula ranchos autorizados. |
+| `POST` | `/api/auth/refresh` | Pública | `200 LoginResponse` | Rotación segura de refresh token y emisión de nuevo JWT. |
+| `POST` | `/api/auth/revalidate` | JWT | `200 RevalidateSessionResponse` | Revalidación post-offline y detección de ranchos revocados. |
+| `GET` | `/api/auth/sessions` | JWT | `200 DeviceSessionSummaryResponse[]` | Lista sesiones por dispositivo del usuario autenticado. |
+| `POST` | `/api/auth/sessions/{idSesion:guid}/revoke` | JWT | `200 RevokeSessionResponse` | **Ruta única oficial** (se eliminó la duplicada `DELETE /api/auth/sessions/{idSesion}`). |
+| `POST` | `/api/auth/sessions/revoke-all` | JWT | `200 RevokeAllSessionsResponse` | Revoca todas las sesiones (o todas menos la actual). |
+| `POST` | `/api/auth/devices/register` | JWT | `200 DeviceSummaryResponse` | Registra o actualiza metadatos de dispositivo. |
+| `POST` | `/api/auth/devices/{idDispositivoUsuario:guid}/revoke` | JWT | `200 RevokeDeviceResponse` | Revoca dispositivo y todas sus sesiones. |
+| `GET` | `/api/auth/security-events` | JWT | `200 SecurityEventResponse[]` | Eventos de seguridad de la cuenta (`limite` 1..100). |
+| `POST` | `/api/auth/logout` | Pública | `200 OperationMessageResponse` | Cierra sesión y elimina cookie de autenticación. |
+
+### 3.2 Usuarios (`/api/usuarios` — `UsuarioController`)
+
+- `GET /api/usuarios/me` → `200 UsuarioResponse`
+- `PUT /api/usuarios/me` → `200 UsuarioResponse`
+- `PUT /api/usuarios/me/contrasena` → `200 OperationMessageResponse` (revoca otras sesiones activas)
+- `PUT /api/usuarios/me/configuracion` → `200 UsuarioResponse`
+- `POST /api/usuarios/me/foto` → `200 UsuarioResponse` (multipart `archivo`)
+- `DELETE /api/usuarios/me/foto` → `200 UsuarioResponse`
+- `GET /api/usuarios`, `GET /api/usuarios/{id:guid}`, `POST /api/usuarios`, `PUT /api/usuarios/{id:guid}`, `DELETE /api/usuarios/{id:guid}` (administración por alcance de rancho).
+
+### 3.3 Gestión Ganadera Multi-Rancho (CRUD REST)
+
+- **Ranchos:** `/api/ranchos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Membresías Usuario-Rancho:** `/api/usuario-ranchos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Animales:** `/api/animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`) — catálogo estricto de `procedencia` + `procedenciaDetalle`.
+- **Lotes / Potreros:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Movimientos:** `/api/movimientos-animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`, traslados entre ranchos)
+- **Alimentación:** `/api/alimentacion` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Sanidad:** `/api/eventos-sanitarios` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Tratamientos:** `/api/tratamientos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Recordatorios / Alertas:** `/api/recordatorios` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Reproducción:** `/api/eventos-reproductivos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Genealogía:** `/api/genealogia` (`GET`, `POST`, `GET /{idGenealogia:guid}`, `PUT /{idGenealogia:guid}`, `DELETE /{idGenealogia:guid}`, consultas de padres/descendientes/árbol)
+- **Multimedia:** `/api/media/archivos` (subida, listado, metadata, contenido protegido con autorización y borrado) + `/api/media/{**ruta}` (únicamente avatares públicos de perfil).
+- **BoviScale:** `POST /api/boviscale/estimaciones` y `GET /api/boviscale/estimaciones/{idSolicitud:guid}`.
+
+---
+
+## 4. Contrato Oficial Unificado de Sincronización (`/api/sync` — `SincronizacionController`)
+
+Todos los endpoints de sincronización viven en un único controlador unificado (`SincronizacionController` + partial `SincronizacionController.Pull.cs`), compartiendo el mismo codificador de cursor opaco (`SyncCursorCodec`), validación de identidad y aislamiento por rancho.
+
+### 4.1 Push Transaccional Idempotente — `POST /api/sync/operaciones`
+
+**Request canónico (`OperacionSyncRequest`):**
+```json
+{
+  "idOperacion": "uuid-v4",
+  "idRancho": "uuid-v4",
+  "idDispositivo": "string-3-120",
+  "entidad": "Animal",
+  "idRegistro": "uuid-v4",
+  "operacion": "Crear | Actualizar | Eliminar",
+  "versionBase": 1,
+  "fechaLocal": "2026-11-29T00:00:00Z",
+  "payload": { }
+}
+```
+> **Eliminados:** Los alias obsoletos `accion`, `datos` e `idUsuario` fueron retirados del contrato.
+
+**Response canónica (`OperacionSyncResponse` — `201 Created` o `200 OK`):**
+```json
+{
+  "idOperacion": "uuid-v4",
+  "entidad": "Animal",
+  "idRegistro": "uuid-v4",
+  "operacion": "Crear",
+  "version": 1,
+  "idCambio": "uuid-v4",
+  "ocurrioEn": "2026-11-29T00:00:00Z",
+  "duplicadoIgnorado": false,
+  "datos": { }
+}
+```
+> **Eliminados:** Los alias duplicados `versionResultante`, `aplicadoEn` y `estadoServidor` fueron retirados.
+
+**Conflicto de concurrencia (`ConflictoSyncResponse` — `409 Conflict`):**
+Campos canónicos: `tipoConflicto` (`VERSION_MISMATCH` | `DELETED_ON_SERVER`), `mensaje`, `idOperacion`, `entidad`, `idRegistro`, `versionEnviada`, `versionServidor`, `camposModificados`, `estadoServidor`.
+
+**Conflicto de integridad/idempotencia (`409 Conflict` — `ProblemDetails` RFC 7807):**
+Incluye extensiones estructuradas `errorCode`, `tipoConflicto` (`IDEMPOTENCY_HASH_MISMATCH` | `DUPLICATE_OR_INVALID_REFERENCE` | `CONSTRAINT_VIOLATION`), `idOperacion`, `entidad`, `idRegistro` y opcionalmente `campo`, `idExistente`, `versionServidor`.
+
+### 4.2 Reconciliación Individual — `GET /api/sync/operaciones/{idOperacion:guid}`
+
+- `200 OK` (`EstadoOperacionSyncResponse`): `estado: "applied"`, `aplicada: true`, `entidad`, `idRegistro`, `operacion`, `version`, `idCambio`, `idRancho`, `idDispositivo`, `aplicadoEn`, `eliminado`, `datos`, `consultadoEn`.
+- `404 Not Found` (`EstadoOperacionSyncResponse`): `estado: "not_found"`, `aplicada: false`, `consultadoEn`.
+- `403 Forbidden` (`ProblemDetails`): El usuario autenticado no tiene membresía sobre el rancho de la operación.
+
+### 4.3 Pull Incremental Paginado — `GET /api/sync/cambios`
+
+**Query parameters oficiales únicos:**
+- `entidad` (requerido): `cattle`, `lots`, `genealogy`, `weighings`, `healthRecords`, `feedingRecords`, `reproductionRecords`, `movements`, `alerts`.
+- `idRancho` (opcional solo si el usuario tiene exactamente un rancho activo; obligatorio cuando pertenece a múltiples ranchos).
+- `cursorOpaco` (opcional): cursor Base64URL opaco emitido por `SyncCursorCodec`.
+- `limite` (opcional, defecto `100`, rango `1..500`).
+
+> **Eliminados:** Los parámetros alias `ranchId` y `cursor` fueron retirados. El Frontend (`SyncHttpClient.fetchChanges`) envía exclusivamente `entidad`, `idRancho`, `cursorOpaco` y `limite`.
+
+**Response (`200 CambiosPullResponse`):**
+```json
+{
+  "entidad": "cattle",
+  "cambios": [
+    {
+      "remoteId": "uuid-v4",
+      "clientUuid": "uuid-v4",
+      "operacion": "UPSERT | DELETE",
+      "versionServidor": 1,
+      "datos": { },
+      "eliminado": false,
+      "actualizadoEnServidor": "2026-11-29T00:00:00Z",
+      "idOperacion": "uuid-v4"
+    }
+  ],
+  "siguienteCursorOpaco": "base64url",
+  "hayMasPaginas": false,
+  "fechaServidor": "2026-11-29T00:00:00Z"
+}
+```
+
+### 4.4 Auditoría Paginada — `GET /api/sync/auditoria`
+
+**Query parameters oficiales (misma convención de paginación por cursor opaco que Pull):**
+- `idRancho` (obligatorio, UUID válido con membresía activa).
+- `entidad` (opcional).
+- `cursorOpaco` (opcional, Base64URL `SyncCursorCodec`, orden descendente `OcurrioEn DESC, IdCambio DESC`).
+- `limite` (opcional, defecto `100`, rango `1..500`).
+
+**Response (`200 AuditoriaSyncResponse`, nunca expone entidades EF crudas):**
+```json
+{
+  "idRancho": "uuid-v4",
+  "entidad": "Animal",
+  "cambios": [
+    {
+      "idCambio": "uuid-v4",
+      "idRancho": "uuid-v4",
+      "entidad": "Animal",
+      "idRegistro": "uuid-v4",
+      "operacion": "Crear",
+      "version": 1,
+      "idOperacion": "uuid-v4",
+      "idUsuario": "uuid-v4",
+      "origen": "PUSH",
+      "ocurrioEn": "2026-11-29T00:00:00Z",
+      "datos": { }
+    }
+  ],
+  "siguienteCursorOpaco": "base64url",
+  "hayMasPaginas": false,
+  "fechaServidor": "2026-11-29T00:00:00Z"
+}
+```
+
+---
+
+## 5. Verificación Automatizada de Contrato
+
+- **Backend (`BackEnd.Tests/ApiContractUnificationTests.cs`):** Valida el documento OpenAPI `/swagger/v1/swagger.json` (rutas oficiales, ausencia de duplicados y alias obsoletos), encabezado `X-Api-Contract-Version: 1.0`, RFC 7807 `ProblemDetails` en Auth/Usuarios/Media/Sync/BoviScale, aislamiento por rancho y paginación unificada por `cursorOpaco` en Pull y Auditoría.
+- **Frontend (`FrontEnd/src/lib/api-contract.test.ts`):** Valida la tabla `BACKEND_ROUTES`, el envío exclusivo de `idRancho` + `cursorOpaco` en `SyncHttpClient.fetchChanges`, el uso exclusivo de `POST /api/auth/sessions/{idSesion}/revoke`, el parseo RFC 7807 en `apiRequest`/`ApiError`, y la validación estricta de campos canónicos en `sync-response.validator.ts`.

@@ -120,13 +120,13 @@ export function validateSyncOperationResult(
     return { valid: false, reason: 'La respuesta contiene una entidad desconocida o ausente.' };
   }
 
-  // Formato real del Backend (`OperacionSyncResponse` en SincronizacionDtos.cs)
+  // Formato canónico oficial del Backend (`OperacionSyncResponse` en SincronizacionDtos.cs)
   if (typeof raw.duplicadoIgnorado === 'boolean') {
-    const version = raw.versionResultante ?? raw.version;
+    const version = raw.version;
     if (!isValidVersion(version)) {
       return {
         valid: false,
-        reason: 'La respuesta OperacionSyncResponse del servidor omite version/versionResultante.'
+        reason: 'La respuesta OperacionSyncResponse del servidor omite el campo canónico version.'
       };
     }
 
@@ -139,11 +139,7 @@ export function validateSyncOperationResult(
       return { valid: false, reason: 'La respuesta OperacionSyncResponse omite idRegistro.' };
     }
 
-    const serverState = isRecord(raw.datos)
-      ? raw.datos
-      : isRecord(raw.estadoServidor)
-        ? raw.estadoServidor
-        : null;
+    const serverState = isRecord(raw.datos) ? raw.datos : null;
 
     return {
       valid: true,
@@ -156,11 +152,7 @@ export function validateSyncOperationResult(
         versionServidor: version,
         estadoServidor: serverState,
         procesadoEnServidor:
-          typeof raw.aplicadoEn === 'string'
-            ? raw.aplicadoEn
-            : typeof raw.ocurrioEn === 'string'
-              ? raw.ocurrioEn
-              : undefined
+          typeof raw.ocurrioEn === 'string' ? raw.ocurrioEn : undefined
       }
     };
   }
@@ -416,11 +408,10 @@ export function validateOperationStatusResponse(
     };
   }
 
-  // Caso explícito: servidor confirma que la operación FUE aplicada (contrato nuevo o RegistroSyncServidor legado)
+  // Caso explícito: servidor confirma que la operación FUE aplicada (contrato oficial EstadoOperacionSyncResponse)
   const isApplied =
     rawEstado === 'applied' ||
-    aplicadaFlag === true ||
-    (rawEstado === '' && isValidVersion(raw.versionResultante ?? raw.version));
+    aplicadaFlag === true;
 
   if (!isApplied) {
     return {
@@ -437,11 +428,11 @@ export function validateOperationStatusResponse(
     };
   }
 
-  const version = raw.version ?? raw.versionResultante;
+  const version = raw.version;
   if (!isValidVersion(version)) {
     return {
       valid: false,
-      reason: 'La respuesta de reconciliación aplicada omite version/versionResultante.'
+      reason: 'La respuesta de reconciliación aplicada omite el campo canónico version.'
     };
   }
 
@@ -457,19 +448,7 @@ export function validateOperationStatusResponse(
     };
   }
 
-  let parsedDatos: Record<string, unknown> | null = null;
-  if (isRecord(raw.datos)) {
-    parsedDatos = raw.datos;
-  } else if (isRecord(raw.estadoServidor)) {
-    parsedDatos = raw.estadoServidor;
-  } else if (typeof raw.resultado === 'string' && raw.resultado.trim().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw.resultado) as unknown;
-      if (isRecord(parsed)) parsedDatos = parsed;
-    } catch {
-      parsedDatos = null;
-    }
-  }
+  const parsedDatos: Record<string, unknown> | null = isRecord(raw.datos) ? raw.datos : null;
 
   return {
     valid: true,
@@ -484,12 +463,7 @@ export function validateOperationStatusResponse(
       idRancho: typeof raw.idRancho === 'string' ? raw.idRancho : null,
       eliminado: raw.eliminado === true,
       estadoServidor: parsedDatos,
-      aplicadoEn:
-        typeof raw.aplicadoEn === 'string'
-          ? raw.aplicadoEn
-          : typeof raw.ocurrioEn === 'string'
-            ? raw.ocurrioEn
-            : null,
+      aplicadoEn: typeof raw.aplicadoEn === 'string' ? raw.aplicadoEn : null,
       consultadoEn: typeof raw.consultadoEn === 'string' ? raw.consultadoEn : null
     }
   };

@@ -353,7 +353,7 @@ export function resolveMediaUrl(urlOrPath?: string | null): string | null {
 
 export function buildSafeHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
-    Accept: 'application/json',
+    Accept: 'application/json, application/problem+json',
     ...extraHeaders
   };
 
@@ -372,12 +372,7 @@ function extractErrorMessage(parsedBody: unknown, rawText: string, status: numbe
 
   if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
     const bodyRecord = parsedBody as Record<string, unknown>;
-    if (typeof bodyRecord.mensaje === 'string' && bodyRecord.mensaje.trim().length > 0) {
-      return bodyRecord.mensaje.trim();
-    }
-    if (typeof bodyRecord.message === 'string' && bodyRecord.message.trim().length > 0) {
-      return bodyRecord.message.trim();
-    }
+    // Prioridad 1: RFC 7807 ProblemDetails / ValidationProblemDetails (`detail` y `errors`).
     if (typeof bodyRecord.detail === 'string' && bodyRecord.detail.trim().length > 0) {
       return bodyRecord.detail.trim();
     }
@@ -388,6 +383,13 @@ function extractErrorMessage(parsedBody: unknown, rawText: string, status: numbe
       if (messages.length > 0) {
         return messages.join(' ');
       }
+    }
+    // Prioridad 2: Contratos estructurados de dominio (ej. ConflictoSyncResponse / PullErrorResponse).
+    if (typeof bodyRecord.mensaje === 'string' && bodyRecord.mensaje.trim().length > 0) {
+      return bodyRecord.mensaje.trim();
+    }
+    if (typeof bodyRecord.message === 'string' && bodyRecord.message.trim().length > 0) {
+      return bodyRecord.message.trim();
     }
     if (typeof bodyRecord.title === 'string' && bodyRecord.title.trim().length > 0) {
       return bodyRecord.title.trim();

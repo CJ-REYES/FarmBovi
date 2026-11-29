@@ -150,31 +150,41 @@ public sealed partial class SincronizacionController(
             }
         };
 
+    /// <summary>
+    /// Recibe y aplica una operación de sincronización Push de forma transaccional e idempotente.
+    /// </summary>
     [HttpPost("operaciones")]
+    [ProducesResponseType(typeof(OperacionSyncResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(OperacionSyncResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ConflictoSyncResponse), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> RecibirOperacion([FromBody] OperacionSyncRequest request, CancellationToken ct)
     {
         var (idUsuarioJwt, authError) = await ValidateAuthenticatedUserAsync(ct);
         if (authError is not null) return authError;
 
         if (request.IdOperacion == Guid.Empty)
-            return BadRequest("El identificador de operación (idOperacion) es obligatorio.");
+            return this.ValidationError("El identificador de operación (idOperacion) es obligatorio.", nameof(request.IdOperacion));
 
         var (idDispositivo, deviceError) = ValidateDeviceIdentity(request.IdDispositivo);
         if (deviceError is not null) return deviceError;
 
         var entidadNormalizada = NormalizeEntityName(request.Entidad);
         if (entidadNormalizada is null)
-            return BadRequest($"La entidad '{request.Entidad}' no está soportada para sincronización.");
+            return this.ValidationError($"La entidad '{request.Entidad}' no está soportada para sincronización.", nameof(request.Entidad));
 
-        var operacionEstandar = NormalizeOperation(request.ResolverOperacionBruta());
+        var operacionEstandar = NormalizeOperation(request.Operacion);
         if (operacionEstandar is null)
-            return BadRequest($"La operación '{request.ResolverOperacionBruta()}' no es válida. Usa Crear, Actualizar o Eliminar.");
+            return this.ValidationError($"La operación '{request.Operacion}' no es válida. Usa Crear, Actualizar o Eliminar.", nameof(request.Operacion));
 
         var isCreatingNewRanch = entidadNormalizada == nameof(Rancho) && operacionEstandar == "Crear";
         if (isCreatingNewRanch)
         {
             if (request.IdRancho == Guid.Empty)
-                return BadRequest("El identificador del rancho (idRancho) es obligatorio.");
+                return this.ValidationError("El identificador del rancho (idRancho) es obligatorio.", nameof(request.IdRancho));
 
             var existingRanch = await db.Ranchos.AsNoTracking()
                 .AnyAsync(r => r.IdRancho == request.IdRancho, ct);
@@ -195,14 +205,12 @@ public sealed partial class SincronizacionController(
             var access = new RanchAccessService(db);
             if (!await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
             {
-                return StatusCode(StatusCodes.Status403Forbidden, new
-                {
-                    mensaje = "Solo un administrador del rancho puede modificar o eliminar el rancho."
-                });
+                return this.ForbiddenProblem(
+                    "Solo un administrador del rancho puede modificar o eliminar el rancho.");
             }
         }
 
-        var payload = request.ResolverPayload();
+        var payload = request.Payload;
         var hashSolicitud = ComputeRequestHash(
             idUsuarioJwt,
             request.IdRancho,
@@ -246,14 +254,22 @@ public sealed partial class SincronizacionController(
             ct);
     }
 
+    /// <summary>
+    /// Consulta el resultado idempotente definitivo de una operación individual para reconciliación.
+    /// </summary>
     [HttpGet("operaciones/{idOperacion:guid}")]
+    [ProducesResponseType(typeof(EstadoOperacionSyncResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(EstadoOperacionSyncResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> ObtenerOperacion(Guid idOperacion, CancellationToken ct)
     {
         var (idUsuarioJwt, authError) = await ValidateAuthenticatedUserAsync(ct);
         if (authError is not null) return authError;
 
         if (idOperacion == Guid.Empty)
-            return BadRequest("El identificador de operación (idOperacion) es obligatorio.");
+            return this.ValidationError("El identificador de operación (idOperacion) es obligatorio.", nameof(idOperacion));
 
         var item = await db.RegistrosSyncServidor.AsNoTracking()
             .SingleOrDefaultAsync(r => r.IdOperacion == idOperacion, ct);
@@ -328,40 +344,111 @@ public sealed partial class SincronizacionController(
             ConsultadoEn: consultadoEn));
     }
 
+    /// <summary>
+    /// Consulta la bitácora de auditoría de cambios del rancho paginada por cursor opaco (<c>cursorOpaco</c>).
+    /// </summary>
     [HttpGet("auditoria")]
-    public async Task<IActionResult> ObtenerAuditoria(
+    [ProducesResponseType(typeof(AuditoriaSyncResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<AuditoriaSyncResponse>> ObtenerAuditoria(
         [FromQuery] Guid idRancho,
-        [FromQuery] string? entidad,
+        [FromQuery] string? entidad = null,
+        [FromQuery] string? cursorOpaco = null,
         [FromQuery] int limite = 100,
         CancellationToken ct = default)
     {
         var (idUsuarioJwt, authError) = await ValidateAuthenticatedUserAsync(ct);
-        if (authError is not null) return authError;
+        if (authError is not null) return new ActionResult<AuditoriaSyncResponse>(authError);
 
         if (idRancho == Guid.Empty)
-            return BadRequest("El parámetro idRancho es obligatorio.");
+            return this.ValidationError("El parámetro idRancho es obligatorio.", nameof(idRancho));
 
         if (limite is < 1 or > 500)
-            return BadRequest("El límite debe estar entre 1 y 500.");
+            return this.ValidationError("El límite debe estar entre 1 y 500.", nameof(limite));
+
+        DateTime? fechaCursor = null;
+        Guid idCursor = Guid.Empty;
+        if (!string.IsNullOrWhiteSpace(cursorOpaco))
+        {
+            if (!SyncCursorCodec.TryDecode(cursorOpaco, out var decodedFecha, out idCursor))
+                return this.ValidationError("El cursor opaco (cursorOpaco) no es válido.", nameof(cursorOpaco));
+            fechaCursor = decodedFecha;
+        }
 
         var ranchError = await ValidateRanchMembershipAsync(idUsuarioJwt, idRancho, ct);
-        if (ranchError is not null) return ranchError;
+        if (ranchError is not null) return new ActionResult<AuditoriaSyncResponse>(ranchError);
 
+        string? entidadNormalizada = null;
         var query = db.CambiosServidor.AsNoTracking()
             .Where(c => c.IdRancho == idRancho);
 
         if (!string.IsNullOrWhiteSpace(entidad))
         {
-            var norm = NormalizeEntityName(entidad) ?? entidad.Trim();
-            query = query.Where(c => c.Entidad == norm);
+            entidadNormalizada = NormalizeEntityName(entidad) ?? entidad.Trim();
+            query = query.Where(c => c.Entidad == entidadNormalizada);
         }
 
-        var items = await query
+        if (fechaCursor.HasValue)
+        {
+            var fecha = fechaCursor.Value;
+            query = query.Where(c => c.OcurrioEn < fecha ||
+                                     (c.OcurrioEn == fecha && c.IdCambio.CompareTo(idCursor) < 0));
+        }
+
+        var page = await query
             .OrderByDescending(c => c.OcurrioEn)
-            .Take(limite)
+            .ThenByDescending(c => c.IdCambio)
+            .Take(limite + 1)
             .ToListAsync(ct);
 
-        return Ok(items);
+        var hayMasPaginas = page.Count > limite;
+        if (hayMasPaginas)
+            page.RemoveAt(limite);
+
+        var items = page.Select(c =>
+        {
+            JsonElement? parsedData = null;
+            if (!string.IsNullOrWhiteSpace(c.Datos))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(c.Datos);
+                    parsedData = doc.RootElement.Clone();
+                }
+                catch (JsonException)
+                {
+                    parsedData = null;
+                }
+            }
+
+            return new AuditoriaSyncItemDto(
+                IdCambio: c.IdCambio,
+                IdRancho: c.IdRancho,
+                Entidad: c.Entidad,
+                IdRegistro: c.IdRegistro,
+                Operacion: c.Operacion,
+                Version: c.Version,
+                IdOperacion: c.IdOperacion,
+                IdUsuario: c.IdUsuario,
+                Origen: c.Origen,
+                OcurrioEn: DateTime.SpecifyKind(c.OcurrioEn, DateTimeKind.Utc),
+                Datos: parsedData);
+        }).ToList();
+
+        var lastDelivered = page.Count > 0 ? page[^1] : null;
+        var siguienteCursor = lastDelivered is not null
+            ? SyncCursorCodec.Encode(lastDelivered.OcurrioEn, lastDelivered.IdCambio)
+            : cursorOpaco;
+
+        return Ok(new AuditoriaSyncResponse(
+            IdRancho: idRancho,
+            Entidad: entidadNormalizada,
+            Cambios: items,
+            SiguienteCursorOpaco: siguienteCursor,
+            HayMasPaginas: hayMasPaginas,
+            FechaServidor: DateTime.UtcNow));
     }
 
     /// <summary>
@@ -373,33 +460,59 @@ public sealed partial class SincronizacionController(
     private (string DeviceId, IActionResult? ErrorResult) ValidateDeviceIdentity(string? rawDeviceId)
     {
         if (string.IsNullOrWhiteSpace(rawDeviceId))
-            return (string.Empty, BadRequest("El identificador del dispositivo (idDispositivo) es obligatorio."));
+            return (string.Empty, this.ValidationError("El identificador del dispositivo (idDispositivo) es obligatorio.", nameof(OperacionSyncRequest.IdDispositivo)));
 
         var normalized = rawDeviceId.Trim();
         if (!DeviceIdFormatRegex().IsMatch(normalized))
         {
-            return (string.Empty, BadRequest(
-                "El identificador del dispositivo (idDispositivo) debe tener entre 3 y 120 caracteres válidos (letras, números, . _ : @ -)."));
+            return (string.Empty, this.ValidationError(
+                "El identificador del dispositivo (idDispositivo) debe tener entre 3 y 120 caracteres válidos (letras, números, . _ : @ -).",
+                nameof(OperacionSyncRequest.IdDispositivo)));
         }
 
         var jwtDeviceClaim = User?.FindFirstValue("device_id") ?? User?.FindFirstValue("idDispositivo");
         if (!string.IsNullOrWhiteSpace(jwtDeviceClaim) &&
             !string.Equals(jwtDeviceClaim.Trim(), normalized, StringComparison.Ordinal))
         {
-            return (string.Empty, StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                mensaje = "El dispositivo enviado no coincide con el dispositivo autorizado en el token JWT."
-            }));
+            return (string.Empty, this.ForbiddenProblem(
+                "El dispositivo enviado no coincide con el dispositivo autorizado en el token JWT.",
+                "SYNC_DEVICE_MISMATCH"));
         }
 
         var headerDevice = HttpContext?.Request.Headers["X-Device-Id"].FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(headerDevice) &&
             !string.Equals(headerDevice.Trim(), normalized, StringComparison.Ordinal))
         {
-            return (string.Empty, BadRequest("La cabecera X-Device-Id no coincide con idDispositivo del cuerpo."));
+            return (string.Empty, this.ValidationError(
+                "La cabecera X-Device-Id no coincide con idDispositivo del cuerpo.",
+                nameof(OperacionSyncRequest.IdDispositivo)));
         }
 
         return (normalized, null);
+    }
+
+    private ObjectResult SyncIntegrityConflictProblem(
+        string tipoConflicto,
+        string detail,
+        Guid idOperacion,
+        string? entidad = null,
+        Guid? idRegistro = null,
+        string? campo = null,
+        Guid? idExistente = null,
+        long? versionServidor = null)
+    {
+        var result = this.ConflictProblem(detail, tipoConflicto);
+        if (result.Value is ProblemDetails problem)
+        {
+            problem.Extensions["tipoConflicto"] = tipoConflicto;
+            problem.Extensions["idOperacion"] = idOperacion;
+            if (!string.IsNullOrWhiteSpace(entidad)) problem.Extensions["entidad"] = entidad;
+            if (idRegistro.HasValue) problem.Extensions["idRegistro"] = idRegistro.Value;
+            if (!string.IsNullOrWhiteSpace(campo)) problem.Extensions["campo"] = campo;
+            if (idExistente.HasValue) problem.Extensions["idExistente"] = idExistente.Value;
+            if (versionServidor.HasValue) problem.Extensions["versionServidor"] = versionServidor.Value;
+        }
+        return result;
     }
 
     private async Task<IActionResult> BuildIdempotentResultAsync(
@@ -414,12 +527,10 @@ public sealed partial class SincronizacionController(
             existente.IdRancho != idRancho ||
             !string.Equals(existente.HashSolicitud, hashSolicitud, StringComparison.OrdinalIgnoreCase))
         {
-            return Conflict(new
-            {
-                tipoConflicto = "IDEMPOTENCY_HASH_MISMATCH",
-                mensaje = "El idOperacion ya fue registrado previamente con usuario, rancho, dispositivo o datos distintos.",
-                idOperacion = existente.IdOperacion
-            });
+            return SyncIntegrityConflictProblem(
+                tipoConflicto: "IDEMPOTENCY_HASH_MISMATCH",
+                detail: "El idOperacion ya fue registrado previamente con usuario, rancho, dispositivo o datos distintos.",
+                idOperacion: existente.IdOperacion);
         }
 
         var cambio = await db.CambiosServidor.AsNoTracking()
@@ -449,11 +560,11 @@ public sealed partial class SincronizacionController(
         return Ok(respuestaPrevia);
     }
 
-    private async Task<(Guid UserId, IActionResult? ErrorResult)> ValidateAuthenticatedUserAsync(CancellationToken ct)
+    private async Task<(Guid UserId, ActionResult? ErrorResult)> ValidateAuthenticatedUserAsync(CancellationToken ct)
     {
         if (User?.Identity?.IsAuthenticated != true)
         {
-            return (Guid.Empty, Unauthorized(new { mensaje = "Debe iniciar sesión con un token JWT válido." }));
+            return (Guid.Empty, this.UnauthorizedProblem("Debe iniciar sesión con un token JWT válido."));
         }
 
         var rawClaim = User.FindFirstValue(ClaimTypes.NameIdentifier)
@@ -463,7 +574,7 @@ public sealed partial class SincronizacionController(
 
         if (!Guid.TryParse(rawClaim, out var idUsuario) || idUsuario == Guid.Empty)
         {
-            return (Guid.Empty, Unauthorized(new { mensaje = "El token JWT no contiene un claim de usuario válido." }));
+            return (Guid.Empty, this.UnauthorizedProblem("El token JWT no contiene un claim de usuario válido."));
         }
 
         var usuarioActivo = await db.Usuarios.AsNoTracking()
@@ -471,16 +582,16 @@ public sealed partial class SincronizacionController(
 
         if (!usuarioActivo)
         {
-            return (Guid.Empty, Unauthorized(new { mensaje = "El usuario autenticado no existe o no está activo." }));
+            return (Guid.Empty, this.UnauthorizedProblem("El usuario autenticado no existe o no está activo."));
         }
 
         return (idUsuario, null);
     }
 
-    private async Task<IActionResult?> ValidateRanchMembershipAsync(Guid idUsuario, Guid idRancho, CancellationToken ct)
+    private async Task<ActionResult?> ValidateRanchMembershipAsync(Guid idUsuario, Guid idRancho, CancellationToken ct)
     {
         if (idRancho == Guid.Empty)
-            return BadRequest("El identificador del rancho (idRancho) es obligatorio.");
+            return this.ValidationError("El identificador del rancho (idRancho) es obligatorio.", nameof(OperacionSyncRequest.IdRancho));
 
         var tieneMembresia = await (from ur in db.UsuarioRanchos.AsNoTracking()
                                     join r in db.Ranchos.AsNoTracking() on ur.IdRancho equals r.IdRancho
@@ -493,10 +604,7 @@ public sealed partial class SincronizacionController(
 
         if (!tieneMembresia)
         {
-            return StatusCode(StatusCodes.Status403Forbidden, new
-            {
-                mensaje = "No tienes membresía activa en el rancho solicitado."
-            });
+            return this.ForbiddenProblem("No tienes membresía activa en el rancho solicitado.");
         }
 
         return null;
@@ -513,7 +621,7 @@ public sealed partial class SincronizacionController(
         CancellationToken ct)
     {
         if (payload.ValueKind != JsonValueKind.Object)
-            return BadRequest("El payload/datos debe ser un objeto JSON válido para Crear.");
+            return this.ValidationError("El payload debe ser un objeto JSON válido para Crear.", nameof(OperacionSyncRequest.Payload));
 
         object entidadNueva;
         try
@@ -522,7 +630,7 @@ public sealed partial class SincronizacionController(
         }
         catch (JsonException ex)
         {
-            return BadRequest($"El payload no coincide con el esquema de {entidadNormalizada}: {ex.Message}");
+            return this.ValidationError($"El payload no coincide con el esquema de {entidadNormalizada}: {ex.Message}", nameof(OperacionSyncRequest.Payload));
         }
 
         var ahora = DateTime.UtcNow;
@@ -610,14 +718,12 @@ public sealed partial class SincronizacionController(
                 request.IdOperacion,
                 ex.InnerException?.Message ?? ex.Message);
 
-            return Conflict(new
-            {
-                tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
-                mensaje = "No se pudo crear el registro por restricción de unicidad o clave foránea.",
-                idOperacion = request.IdOperacion,
-                entidad = entidadNormalizada,
-                idRegistro
-            });
+            return SyncIntegrityConflictProblem(
+                tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
+                detail: "No se pudo crear el registro por restricción de unicidad o clave foránea.",
+                idOperacion: request.IdOperacion,
+                entidad: entidadNormalizada,
+                idRegistro: idRegistro);
         }
 
         using var doc = JsonDocument.Parse(despuesJson);
@@ -647,10 +753,10 @@ public sealed partial class SincronizacionController(
         CancellationToken ct)
     {
         if (!request.IdRegistro.HasValue || request.IdRegistro.Value == Guid.Empty)
-            return BadRequest($"El campo idRegistro es obligatorio para la operación {operacionEstandar}.");
+            return this.ValidationError($"El campo idRegistro es obligatorio para la operación {operacionEstandar}.", nameof(OperacionSyncRequest.IdRegistro));
 
         if (!request.VersionBase.HasValue || request.VersionBase.Value < 1)
-            return BadRequest("Debe enviar la versión del registro (versionBase >= 1) para validar concurrencia.");
+            return this.ValidationError("Debe enviar la versión del registro (versionBase >= 1) para validar concurrencia.", nameof(OperacionSyncRequest.VersionBase));
 
         var idRegistro = request.IdRegistro.Value;
 
@@ -671,7 +777,7 @@ public sealed partial class SincronizacionController(
         if (existente is null)
         {
             if (tx is not null) await tx.RollbackAsync(ct);
-            return NotFound($"No se encontró el registro '{idRegistro}' en la entidad '{entidadNormalizada}'.");
+            return this.NotFoundProblem($"No se encontró el registro '{idRegistro}' en la entidad '{entidadNormalizada}'.");
         }
 
         var isolationError = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct);
@@ -784,7 +890,7 @@ public sealed partial class SincronizacionController(
             if (payload.ValueKind != JsonValueKind.Object)
             {
                 if (tx is not null) await tx.RollbackAsync(ct);
-                return BadRequest("El payload/datos debe ser un objeto JSON válido para Actualizar.");
+                return this.ValidationError("El payload debe ser un objeto JSON válido para Actualizar.", nameof(OperacionSyncRequest.Payload));
             }
 
             ApplyPartialUpdate(existente, payload);
@@ -847,7 +953,7 @@ public sealed partial class SincronizacionController(
 
             var actualEnServidor = await FindEntityByIdAsNoTrackingAsync(entidadNormalizada, idRegistro, ct);
             if (actualEnServidor is null)
-                return NotFound($"El registro '{idRegistro}' ya no existe en el servidor.");
+                return this.NotFoundProblem($"El registro '{idRegistro}' ya no existe en el servidor.");
 
             var versionActual = GetEntityVersion(actualEnServidor);
             var estadoActualJson = JsonSerializer.Serialize(actualEnServidor, actualEnServidor.GetType(), JsonOptions);
@@ -890,14 +996,12 @@ public sealed partial class SincronizacionController(
                 request.IdOperacion,
                 ex.InnerException?.Message ?? ex.Message);
 
-            return Conflict(new
-            {
-                tipoConflicto = "CONSTRAINT_VIOLATION",
-                mensaje = "No se pudo aplicar el cambio por una restricción de integridad en la base de datos.",
-                idOperacion = request.IdOperacion,
-                entidad = entidadNormalizada,
-                idRegistro
-            });
+            return SyncIntegrityConflictProblem(
+                tipoConflicto: "CONSTRAINT_VIOLATION",
+                detail: "No se pudo aplicar el cambio por una restricción de integridad en la base de datos.",
+                idOperacion: request.IdOperacion,
+                entidad: entidadNormalizada,
+                idRegistro: idRegistro);
         }
 
         JsonElement? datosRespuesta = null;
@@ -1257,11 +1361,11 @@ public sealed partial class SincronizacionController(
                     var loteOk = await db.Lotes.AsNoTracking()
                         .AnyAsync(l => l.IdLote == a.IdLote.Value && l.IdRancho == expectedRanchoId && l.EliminadoEn == null, ct);
                     if (!loteOk)
-                        return BadRequest("El lote asignado al animal no existe o no pertenece al rancho autorizado.");
+                        return this.ValidationError("El lote asignado al animal no existe o no pertenece al rancho autorizado.", "idLote");
                 }
                 if (!ProcedenciaAnimalCatalog.TryNormalize(a.Procedencia, out var canonicalProc))
                 {
-                    return BadRequest("La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.");
+                    return this.ValidationError("La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.", "procedencia");
                 }
                 var (normalizedDetailJson, detailError) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
                     canonicalProc,
@@ -1269,7 +1373,7 @@ public sealed partial class SincronizacionController(
                     a.FechaNacimiento,
                     a.FechaIngreso == default ? DateTime.UtcNow.Date : a.FechaIngreso);
                 if (detailError is not null)
-                    return BadRequest(detailError);
+                    return this.ValidationError(detailError, "procedenciaDetalle");
                 a.Procedencia = ProcedenciaAnimalCatalog.ToCanonicalString(canonicalProc);
                 a.ProcedenciaDetalleJson = normalizedDetailJson;
                 return null;
@@ -1281,7 +1385,7 @@ public sealed partial class SincronizacionController(
                     return ForbidRanchMismatch();
 
                 if (rec.IdAnimal.HasValue && rec.IdLote.HasValue)
-                    return BadRequest("El recordatorio no puede asociarse simultáneamente a un animal y a un lote.");
+                    return this.ValidationError("El recordatorio no puede asociarse simultáneamente a un animal y a un lote.", "idAnimal");
 
                 if (rec.IdAnimal.HasValue && rec.IdAnimal.Value != Guid.Empty)
                 {
@@ -1290,7 +1394,7 @@ public sealed partial class SincronizacionController(
                         .Select(a => a.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (animalRancho == Guid.Empty)
-                        return BadRequest("El animal asociado al recordatorio no existe.");
+                        return this.ValidationError("El animal asociado al recordatorio no existe.", "idAnimal");
                     if (animalRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1302,7 +1406,7 @@ public sealed partial class SincronizacionController(
                         .Select(l => l.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (loteRancho == Guid.Empty)
-                        return BadRequest("El lote asociado al recordatorio no existe.");
+                        return this.ValidationError("El lote asociado al recordatorio no existe.", "idLote");
                     if (loteRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1315,7 +1419,7 @@ public sealed partial class SincronizacionController(
                                             where t.IdTratamiento == rec.IdTratamiento.Value
                                             select a.IdRancho).FirstOrDefaultAsync(ct);
                     if (tratRancho == Guid.Empty)
-                        return BadRequest("El tratamiento asociado al recordatorio no existe.");
+                        return this.ValidationError("El tratamiento asociado al recordatorio no existe.", "idTratamiento");
                     if (tratRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1344,7 +1448,7 @@ public sealed partial class SincronizacionController(
                     .Select(a => a.IdRancho)
                     .FirstOrDefaultAsync(ct);
                 if (animalRancho == Guid.Empty)
-                    return BadRequest("El animal asociado al evento sanitario no existe.");
+                    return this.ValidationError("El animal asociado al evento sanitario no existe.", "idAnimal");
                 if (animalRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
                 return null;
@@ -1357,7 +1461,7 @@ public sealed partial class SincronizacionController(
                     .Select(a => a.IdRancho)
                     .FirstOrDefaultAsync(ct);
                 if (animalRancho == Guid.Empty)
-                    return BadRequest("El animal asociado al movimiento no existe.");
+                    return this.ValidationError("El animal asociado al movimiento no existe.", "idAnimal");
                 if (animalRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
 
@@ -1368,7 +1472,7 @@ public sealed partial class SincronizacionController(
                         .Select(l => l.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (origenRancho == Guid.Empty)
-                        return BadRequest("El lote de origen del movimiento no existe.");
+                        return this.ValidationError("El lote de origen del movimiento no existe.", "idLoteOrigen");
                     if (origenRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1380,7 +1484,7 @@ public sealed partial class SincronizacionController(
                         .Select(l => l.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (destinoRancho == Guid.Empty)
-                        return BadRequest("El lote de destino del movimiento no existe.");
+                        return this.ValidationError("El lote de destino del movimiento no existe.", "idLoteDestino");
                     if (destinoRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1392,14 +1496,14 @@ public sealed partial class SincronizacionController(
             {
                 var pesoError = FarmDomainValidationService.ValidatePesaje(pesaje.PesoRealKg);
                 if (pesoError is not null)
-                    return BadRequest(pesoError);
+                    return this.ValidationError(pesoError, "pesoRealKg");
 
                 var animalRancho = await db.Animales.AsNoTracking()
                     .Where(a => a.IdAnimal == pesaje.IdAnimal)
                     .Select(a => a.IdRancho)
                     .FirstOrDefaultAsync(ct);
                 if (animalRancho == Guid.Empty)
-                    return BadRequest("El animal asociado al pesaje no existe.");
+                    return this.ValidationError("El animal asociado al pesaje no existe.", "idAnimal");
                 if (animalRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
                 return null;
@@ -1413,7 +1517,7 @@ public sealed partial class SincronizacionController(
                 var animal = await db.Animales.AsNoTracking()
                     .FirstOrDefaultAsync(a => a.IdAnimal == er.IdAnimal, ct);
                 if (animal is null)
-                    return BadRequest("El animal asociado al evento reproductivo no existe.");
+                    return this.ValidationError("El animal asociado al evento reproductivo no existe.", "idAnimal");
                 if (animal.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
 
@@ -1424,7 +1528,7 @@ public sealed partial class SincronizacionController(
                         .Select(a => a.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (sementalRancho == Guid.Empty)
-                        return BadRequest("El semental asociado al evento reproductivo no existe.");
+                        return this.ValidationError("El semental asociado al evento reproductivo no existe.", "idSemental");
                     if (sementalRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1438,7 +1542,7 @@ public sealed partial class SincronizacionController(
                         isCreate ? null : er.IdEventoReproductivo,
                         ct);
                     if (domainError is not null)
-                        return BadRequest(domainError);
+                        return this.ValidationError(domainError);
                 }
 
                 return null;
@@ -1449,7 +1553,7 @@ public sealed partial class SincronizacionController(
                 var hasAnimal = al.IdAnimal.HasValue && al.IdAnimal.Value != Guid.Empty;
                 var hasLote = al.IdLote.HasValue && al.IdLote.Value != Guid.Empty;
                 if (hasAnimal == hasLote)
-                    return BadRequest("Debe informarse exactamente uno entre idAnimal e idLote en la alimentación.");
+                    return this.ValidationError("Debe informarse exactamente uno entre idAnimal e idLote en la alimentación.");
 
                 if (hasAnimal)
                 {
@@ -1458,7 +1562,7 @@ public sealed partial class SincronizacionController(
                         .Select(a => a.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (animalRancho == Guid.Empty)
-                        return BadRequest("El animal asociado a la alimentación no existe.");
+                        return this.ValidationError("El animal asociado a la alimentación no existe.", "idAnimal");
                     if (animalRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1470,7 +1574,7 @@ public sealed partial class SincronizacionController(
                         .Select(l => l.IdRancho)
                         .FirstOrDefaultAsync(ct);
                     if (loteRancho == Guid.Empty)
-                        return BadRequest("El lote asociado a la alimentación no existe.");
+                        return this.ValidationError("El lote asociado a la alimentación no existe.", "idLote");
                     if (loteRancho != expectedRanchoId)
                         return ForbidRanchMismatch();
                 }
@@ -1484,7 +1588,7 @@ public sealed partial class SincronizacionController(
                     .Select(e => e.IdAnimal)
                     .FirstOrDefaultAsync(ct);
                 if (evAnimalId == Guid.Empty)
-                    return BadRequest("El evento sanitario asociado al tratamiento no existe.");
+                    return this.ValidationError("El evento sanitario asociado al tratamiento no existe.", "idEventoSanitario");
                 var animalRancho = await db.Animales.AsNoTracking()
                     .Where(a => a.IdAnimal == evAnimalId)
                     .Select(a => a.IdRancho)
@@ -1511,18 +1615,16 @@ public sealed partial class SincronizacionController(
         {
             var versionActual = GetEntityVersion(existingByPk);
             var eliminado = GetEntityDeletedAt(existingByPk);
-            return Conflict(new
-            {
-                tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
-                campo = "idRegistro",
-                mensaje = eliminado.HasValue
+            return SyncIntegrityConflictProblem(
+                tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
+                detail: eliminado.HasValue
                     ? $"El registro '{idRegistro}' de '{entidadNormalizada}' ya existe en el servidor (desactivado)."
                     : $"El registro '{idRegistro}' de '{entidadNormalizada}' ya existe en el servidor (versión {versionActual}).",
-                idOperacion = request.IdOperacion,
-                entidad = entidadNormalizada,
-                idRegistro,
-                versionServidor = versionActual
-            });
+                idOperacion: request.IdOperacion,
+                entidad: entidadNormalizada,
+                idRegistro: idRegistro,
+                campo: "idRegistro",
+                versionServidor: versionActual);
         }
 
         switch (entidadNueva)
@@ -1541,15 +1643,13 @@ public sealed partial class SincronizacionController(
                         var detalleEstado = dupArete.EliminadoEn.HasValue
                             ? "en un registro desactivado previamente"
                             : "en otro bovino activo";
-                        return Conflict(new
-                        {
-                            tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
-                            campo = "arete",
-                            mensaje = $"Ya existe el arete '{normalizedArete}' en este rancho ({detalleEstado}).",
-                            idOperacion = request.IdOperacion,
-                            entidad = entidadNormalizada,
-                            idRegistro
-                        });
+                        return SyncIntegrityConflictProblem(
+                            tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
+                            detail: $"Ya existe el arete '{normalizedArete}' en este rancho ({detalleEstado}).",
+                            idOperacion: request.IdOperacion,
+                            entidad: entidadNormalizada,
+                            idRegistro: idRegistro,
+                            campo: "arete");
                     }
                 }
                 break;
@@ -1565,15 +1665,13 @@ public sealed partial class SincronizacionController(
                             ct);
                     if (dupLote is not null)
                     {
-                        return Conflict(new
-                        {
-                            tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
-                            campo = "nombre",
-                            mensaje = $"Ya existe un lote/potrero llamado '{normalizedNombre}' en este rancho.",
-                            idOperacion = request.IdOperacion,
-                            entidad = entidadNormalizada,
-                            idRegistro
-                        });
+                        return SyncIntegrityConflictProblem(
+                            tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
+                            detail: $"Ya existe un lote/potrero llamado '{normalizedNombre}' en este rancho.",
+                            idOperacion: request.IdOperacion,
+                            entidad: entidadNormalizada,
+                            idRegistro: idRegistro,
+                            campo: "nombre");
                     }
                 }
                 break;
@@ -1587,17 +1685,15 @@ public sealed partial class SincronizacionController(
                     var detalleEstado = dupGen.EliminadoEn.HasValue
                         ? "en un registro desactivado previamente"
                         : "en un vínculo genealógico activo";
-                    return Conflict(new
-                    {
-                        tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
-                        campo = "idAnimal",
-                        mensaje = $"El animal '{gen.IdAnimal}' ya cuenta con genealogía registrada ({detalleEstado}).",
-                        idOperacion = request.IdOperacion,
-                        entidad = entidadNormalizada,
-                        idRegistro,
-                        idExistente = dupGen.IdGenealogia,
-                        versionServidor = dupGen.VersionRegistro
-                    });
+                    return SyncIntegrityConflictProblem(
+                        tipoConflicto: "DUPLICATE_OR_INVALID_REFERENCE",
+                        detail: $"El animal '{gen.IdAnimal}' ya cuenta con genealogía registrada ({detalleEstado}).",
+                        idOperacion: request.IdOperacion,
+                        entidad: entidadNormalizada,
+                        idRegistro: idRegistro,
+                        campo: "idAnimal",
+                        idExistente: dupGen.IdGenealogia,
+                        versionServidor: dupGen.VersionRegistro);
                 }
                 break;
             }
@@ -1634,46 +1730,46 @@ public sealed partial class SincronizacionController(
         CancellationToken ct)
     {
         if (gen.IdAnimal == Guid.Empty)
-            return BadRequest("El identificador del animal (idAnimal) es obligatorio.");
+            return this.ValidationError("El identificador del animal (idAnimal) es obligatorio.", "idAnimal");
 
         var animal = await db.Animales.AsNoTracking()
             .FirstOrDefaultAsync(a => a.IdAnimal == gen.IdAnimal, ct);
         if (animal is null)
-            return BadRequest("El animal descendiente especificado no existe.");
+            return this.ValidationError("El animal descendiente especificado no existe.", "idAnimal");
         if (animal.IdRancho != expectedRanchoId)
             return ForbidRanchMismatch();
         if (isCreate && animal.EliminadoEn.HasValue)
-            return BadRequest("El animal descendiente especificado está eliminado.");
+            return this.ValidationError("El animal descendiente especificado está eliminado.", "idAnimal");
 
         if (!gen.IdPadre.HasValue && !gen.IdMadre.HasValue)
-            return BadRequest("Debe especificar al menos un padre (idPadre) o una madre (idMadre).");
+            return this.ValidationError("Debe especificar al menos un padre (idPadre) o una madre (idMadre).");
 
         if (gen.IdPadre == Guid.Empty || gen.IdMadre == Guid.Empty)
-            return BadRequest("Los identificadores de padre y madre no pueden ser GUID vacíos.");
+            return this.ValidationError("Los identificadores de padre y madre no pueden ser GUID vacíos.");
 
         if (gen.IdPadre == gen.IdAnimal || gen.IdMadre == gen.IdAnimal)
-            return BadRequest("Un animal no puede ser su propio padre o madre.");
+            return this.ValidationError("Un animal no puede ser su propio padre o madre.");
 
         if (gen.IdPadre.HasValue && gen.IdPadre == gen.IdMadre)
-            return BadRequest("El padre y la madre no pueden ser el mismo animal.");
+            return this.ValidationError("El padre y la madre no pueden ser el mismo animal.");
 
         gen.Observaciones = string.IsNullOrWhiteSpace(gen.Observaciones) ? null : gen.Observaciones.Trim();
         if (gen.Observaciones is not null && gen.Observaciones.Length > GenealogiaService.MaxObservacionesLength)
-            return BadRequest($"Las observaciones no pueden exceder {GenealogiaService.MaxObservacionesLength} caracteres.");
+            return this.ValidationError($"Las observaciones no pueden exceder {GenealogiaService.MaxObservacionesLength} caracteres.", "observaciones");
 
         if (gen.IdPadre is { } padreId)
         {
             var padre = await db.Animales.AsNoTracking()
                 .FirstOrDefaultAsync(a => a.IdAnimal == padreId, ct);
             if (padre is null || (isCreate && padre.EliminadoEn.HasValue))
-                return BadRequest("El padre especificado no existe o está eliminado.");
+                return this.ValidationError("El padre especificado no existe o está eliminado.", "idPadre");
             if (padre.IdRancho != expectedRanchoId)
                 return ForbidRanchMismatch();
             if (!IsSyncValidFatherSex(padre.Sexo))
-                return BadRequest("El padre especificado debe ser de sexo macho.");
+                return this.ValidationError("El padre especificado debe ser de sexo macho.", "idPadre");
             if (animal.FechaNacimiento.HasValue && padre.FechaNacimiento.HasValue &&
                 padre.FechaNacimiento.Value.Date >= animal.FechaNacimiento.Value.Date)
-                return BadRequest("La fecha de nacimiento del padre debe ser anterior a la fecha de nacimiento del animal descendiente.");
+                return this.ValidationError("La fecha de nacimiento del padre debe ser anterior a la fecha de nacimiento del animal descendiente.", "idPadre");
         }
 
         if (gen.IdMadre is { } madreId)
@@ -1681,18 +1777,18 @@ public sealed partial class SincronizacionController(
             var madre = await db.Animales.AsNoTracking()
                 .FirstOrDefaultAsync(a => a.IdAnimal == madreId, ct);
             if (madre is null || (isCreate && madre.EliminadoEn.HasValue))
-                return BadRequest("La madre especificada no existe o está eliminada.");
+                return this.ValidationError("La madre especificada no existe o está eliminada.", "idMadre");
             if (madre.IdRancho != expectedRanchoId)
                 return ForbidRanchMismatch();
             if (!IsSyncValidMotherSex(madre.Sexo))
-                return BadRequest("La madre especificada debe ser de sexo hembra.");
+                return this.ValidationError("La madre especificada debe ser de sexo hembra.", "idMadre");
             if (animal.FechaNacimiento.HasValue && madre.FechaNacimiento.HasValue &&
                 madre.FechaNacimiento.Value.Date >= animal.FechaNacimiento.Value.Date)
-                return BadRequest("La fecha de nacimiento de la madre debe ser anterior a la fecha de nacimiento del animal descendiente.");
+                return this.ValidationError("La fecha de nacimiento de la madre debe ser anterior a la fecha de nacimiento del animal descendiente.", "idMadre");
         }
 
         if (await CreatesGenealogyCycleAsync(gen.IdAnimal, gen.IdPadre, gen.IdMadre, expectedRanchoId, gen.IdGenealogia, ct))
-            return BadRequest("La relación solicitada genera un ciclo genealógico: el animal descendiente ya es ancestro de uno de sus progenitores.");
+            return this.ValidationError("La relación solicitada genera un ciclo genealógico: el animal descendiente ya es ancestro de uno de sus progenitores.");
 
         return null;
     }
@@ -1748,10 +1844,7 @@ public sealed partial class SincronizacionController(
     }
 
     private IActionResult ForbidRanchMismatch() =>
-        StatusCode(StatusCodes.Status403Forbidden, new
-        {
-            mensaje = "El registro objetivo pertenece a otro rancho fuera de tu autorización."
-        });
+        this.ForbiddenProblem("El registro objetivo pertenece a otro rancho fuera de tu autorización.");
 
     private async Task<object?> FindEntityByIdAsync(string entidadNormalizada, Guid idRegistro, CancellationToken ct) =>
         entidadNormalizada switch

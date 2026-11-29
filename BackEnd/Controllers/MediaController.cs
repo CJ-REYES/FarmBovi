@@ -451,11 +451,13 @@ public sealed class MediaController(
     /// </summary>
     [HttpGet("{**ruta}")]
     [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public IActionResult GetMediaFile(string ruta)
     {
         var resolved = profileStorage.ResolvePublicUserProfileFile(ruta);
         if (resolved is null)
-            return NotFound(new { mensaje = "Archivo de imagen no encontrado." });
+            return this.NotFoundProblem("Archivo de imagen no encontrado.");
 
         Response.Headers.CacheControl = "public, max-age=86400";
         Response.Headers["X-Content-Type-Options"] = "nosniff";

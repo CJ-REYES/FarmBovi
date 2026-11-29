@@ -63,39 +63,46 @@ public sealed class UsuarioController(
             ProfilePhotoStorageService.ToPublicUrlStatic(user.FotoPerfilRuta),
             UserConfigDto.ParseOrDefault(user.ConfiguracionJson));
 
-    private ObjectResult Forbidden(string mensaje) =>
-        new(new { mensaje }) { StatusCode = StatusCodes.Status403Forbidden };
-
     private static bool IsActiveUser(Usuario user) =>
         string.Equals(user.Estado, "Activo", StringComparison.OrdinalIgnoreCase);
 
     [HttpGet("me")]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UsuarioResponse>> GetMe(CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.IdUsuario == me, ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
         return Ok(ToResponse(item));
     }
 
     [HttpPut("me")]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<UsuarioResponse>> UpdateMe(UpdateProfileRequest input, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([me], ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
         var nombre = input.Nombre.Trim();
         var correo = input.Correo.Trim().ToLowerInvariant();
         if (nombre.Length < 2)
-            return BadRequest(new { mensaje = "El nombre completo debe tener al menos 2 caracteres." });
+            return this.ValidationError("El nombre completo debe tener al menos 2 caracteres.", "nombre");
 
         var duplicateEmail = await db.Usuarios.AsNoTracking()
             .AnyAsync(u => u.IdUsuario != me && u.Correo.ToLower() == correo, ct);
         if (duplicateEmail)
-            return Conflict(new { mensaje = "Ya existe un usuario con ese correo electrónico." });
+            return this.ConflictProblem("Ya existe un usuario con ese correo electrónico.");
 
         item.Nombre = nombre;
         item.Correo = correo;
@@ -105,31 +112,36 @@ public sealed class UsuarioController(
         }
         catch (DbUpdateException)
         {
-            return Conflict(new { mensaje = "Ya existe un usuario con ese correo electrónico." });
+            return this.ConflictProblem("Ya existe un usuario con ese correo electrónico.");
         }
 
         return Ok(ToResponse(item));
     }
 
     [HttpPut("me/contrasena")]
-    public async Task<IActionResult> ChangeMyPassword(ChangePasswordRequest input, CancellationToken ct)
+    [ProducesResponseType(typeof(OperationMessageResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<OperationMessageResponse>> ChangeMyPassword(ChangePasswordRequest input, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([me], ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
         if (string.IsNullOrWhiteSpace(input.ContrasenaActual) ||
             Hasher.VerifyHashedPassword(item, item.Contrasena, input.ContrasenaActual) == PasswordVerificationResult.Failed)
         {
-            return BadRequest(new { mensaje = "La contraseña actual no es correcta." });
+            return this.ValidationError("La contraseña actual no es correcta.", "contrasenaActual");
         }
 
         if (string.IsNullOrWhiteSpace(input.NuevaContrasena) || input.NuevaContrasena.Length < 8)
-            return BadRequest(new { mensaje = "La nueva contraseña debe tener al menos 8 caracteres." });
+            return this.ValidationError("La nueva contraseña debe tener al menos 8 caracteres.", "nuevaContrasena");
 
         if (string.Equals(input.ContrasenaActual, input.NuevaContrasena, StringComparison.Ordinal))
-            return BadRequest(new { mensaje = "La nueva contraseña debe ser distinta a la contraseña actual." });
+            return this.ValidationError("La nueva contraseña debe ser distinta a la contraseña actual.", "nuevaContrasena");
 
         item.Contrasena = Hasher.HashPassword(item, input.NuevaContrasena);
         await db.SaveChangesAsync(ct);
@@ -147,26 +159,31 @@ public sealed class UsuarioController(
                 ct: ct);
         }
 
-        return Ok(new { mensaje = "Contraseña actualizada correctamente." });
+        return Ok(new OperationMessageResponse("Contraseña actualizada correctamente."));
     }
 
     [HttpPut("me/configuracion")]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UsuarioResponse>> UpdateMyConfig(UserConfigDto input, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([me], ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
         var (isValid, error, normalized) = UserConfigDto.ValidateAndNormalize(input);
         if (!isValid)
-            return BadRequest(new { mensaje = error });
+            return this.ValidationError(error ?? "La configuración de usuario no es válida.");
 
         if (normalized.RanchoPredeterminadoId is { } preferredRanchId)
         {
             var hasAccess = await access.CanAccessAsync(me, preferredRanchId, ct);
             if (!hasAccess)
-                return Forbidden("No tienes acceso al rancho seleccionado como predeterminado.");
+                return this.ForbiddenProblem("No tienes acceso al rancho seleccionado como predeterminado.");
         }
 
         item.ConfiguracionJson = normalized.ToJson();
@@ -177,16 +194,21 @@ public sealed class UsuarioController(
 
     [HttpPost("me/foto")]
     [RequestSizeLimit(ProfilePhotoStorageService.MaxPhotoBytes + 1024 * 64)]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UsuarioResponse>> UploadMyPhoto(IFormFile? archivo, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([me], ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
         var (ok, relativePath, error) = await Storage.SaveUserProfilePhotoAsync(me, archivo, ct);
         if (!ok || string.IsNullOrWhiteSpace(relativePath))
-            return BadRequest(new { mensaje = error ?? "No se pudo guardar la foto de perfil." });
+            return this.ValidationError(error ?? "No se pudo guardar la foto de perfil.", "archivo");
 
         var previousPath = item.FotoPerfilRuta;
         // Solo se guarda la dirección relativa del archivo en la base de datos.
@@ -203,12 +225,16 @@ public sealed class UsuarioController(
     }
 
     [HttpDelete("me/foto")]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UsuarioResponse>> DeleteMyPhoto(CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([me], ct);
-        if (item is null) return NotFound(new { mensaje = "Usuario no encontrado." });
-        if (!IsActiveUser(item)) return Forbidden("La cuenta no se encuentra activa.");
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
+        if (!IsActiveUser(item)) return this.ForbiddenProblem("La cuenta no se encuentra activa.");
 
         var previousPath = item.FotoPerfilRuta;
         item.FotoPerfilRuta = null;
@@ -221,9 +247,11 @@ public sealed class UsuarioController(
     }
 
     [HttpGet]
+    [ProducesResponseType(typeof(List<UsuarioResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<List<UsuarioResponse>>> GetAll(CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var adminRanchIds = access.AdminRanchIds(me);
         var visibleUserIds = db.UsuarioRanchos.AsNoTracking()
             .Where(ur => ur.FechaBaja == null && adminRanchIds.Contains(ur.IdRancho))
@@ -236,22 +264,32 @@ public sealed class UsuarioController(
     }
 
     [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public async Task<ActionResult<UsuarioResponse>> Get(Guid id, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.IdUsuario == id, ct);
-        if (item is null) return NotFound();
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
         if (!await access.CanViewUserAsync(me, id, ct))
-            return Forbidden("No tienes permisos para consultar este usuario.");
+            return this.ForbiddenProblem("No tienes permisos para consultar este usuario.");
         return Ok(ToResponse(item));
     }
 
     [HttpPost]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(UsuarioResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<UsuarioResponse>> Create(UsuarioRequest input, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         if (!await access.IsAdminOfAnyAsync(me, ct))
-            return Forbidden("Solo un administrador de rancho puede crear usuarios.");
+            return this.ForbiddenProblem("Solo un administrador de rancho puede crear usuarios.");
 
         var id = input.IdUsuario is { } clientId && clientId != Guid.Empty
             ? clientId
@@ -262,11 +300,11 @@ public sealed class UsuarioController(
         {
             return await access.CanViewUserAsync(me, id, ct)
                 ? Ok(ToResponse(existing))
-                : Conflict("El identificador de usuario ya está en uso.");
+                : this.ConflictProblem("El identificador de usuario ya está en uso.");
         }
 
         if (string.IsNullOrWhiteSpace(input.Contrasena) || input.Contrasena.Length < 8)
-            return BadRequest("La contraseña debe tener al menos 8 caracteres.");
+            return this.ValidationError("La contraseña debe tener al menos 8 caracteres.", "contrasena");
 
         var item = new Usuario
         {
@@ -286,33 +324,39 @@ public sealed class UsuarioController(
         }
         catch (DbUpdateException)
         {
-            return Conflict("Ya existe un usuario con ese correo.");
+            return this.ConflictProblem("Ya existe un usuario con ese correo.");
         }
 
         return CreatedAtAction(nameof(Get), new { id = item.IdUsuario }, ToResponse(item));
     }
 
     [HttpPut("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Update(Guid id, UsuarioRequest input, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([id], ct);
-        if (item is null) return NotFound();
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
 
         var isSelf = me == id;
         var canManage = !isSelf && await access.CanManageUserAsync(me, id, ct);
         if (!isSelf && !canManage)
-            return Forbidden("No tienes permisos para modificar este usuario.");
+            return this.ForbiddenProblem("No tienes permisos para modificar este usuario.");
 
         if (isSelf && !string.Equals(item.Estado, input.Estado.Trim(), StringComparison.OrdinalIgnoreCase))
-            return Forbidden("No puedes cambiar el estado de tu propia cuenta.");
+            return this.ForbiddenProblem("No puedes cambiar el estado de tu propia cuenta.");
 
         if (!string.IsNullOrWhiteSpace(input.Contrasena) && isSelf)
         {
             // Cambio de contraseña propio: exige la contraseña vigente.
             if (string.IsNullOrWhiteSpace(input.ContrasenaActual) ||
                 Hasher.VerifyHashedPassword(item, item.Contrasena, input.ContrasenaActual) == PasswordVerificationResult.Failed)
-                return BadRequest("La contraseña actual no es correcta.");
+                return this.ValidationError("La contraseña actual no es correcta.", "contrasenaActual");
         }
 
         var wasActive = IsActiveUser(item);
@@ -329,7 +373,7 @@ public sealed class UsuarioController(
         }
         catch (DbUpdateException)
         {
-            return Conflict("Ya existe un usuario con ese correo.");
+            return this.ConflictProblem("Ya existe un usuario con ese correo.");
         }
 
         if (sessionService is not null)
@@ -364,15 +408,20 @@ public sealed class UsuarioController(
     }
 
     [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
-        if (RanchAccessService.GetUserId(User) is not { } me) return Unauthorized();
+        if (RanchAccessService.GetUserId(User) is not { } me) return this.UnauthorizedProblem();
         var item = await db.Usuarios.FindAsync([id], ct);
-        if (item is null) return NotFound();
+        if (item is null) return this.NotFoundProblem("Usuario no encontrado.");
         if (me == id)
-            return Forbidden("No puedes eliminar tu propia cuenta.");
+            return this.ForbiddenProblem("No puedes eliminar tu propia cuenta.");
         if (!await access.CanManageUserAsync(me, id, ct))
-            return Forbidden("No tienes permisos para eliminar este usuario.");
+            return this.ForbiddenProblem("No tienes permisos para eliminar este usuario.");
 
         var oldPhoto = item.FotoPerfilRuta;
         db.Usuarios.Remove(item);
@@ -382,7 +431,7 @@ public sealed class UsuarioController(
         }
         catch (DbUpdateException)
         {
-            return Conflict("No se puede eliminar un usuario con asignaciones o registros asociados.");
+            return this.ConflictProblem("No se puede eliminar un usuario con asignaciones o registros asociados.");
         }
 
         if (!string.IsNullOrWhiteSpace(oldPhoto))

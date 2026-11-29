@@ -18,7 +18,7 @@ public sealed class SyncPullTests
             .UseInMemoryDatabase(name)
             .Options);
 
-    private static SyncController Controller(FarmDbContext db, Guid userId) => new(db)
+    private static SincronizacionController Controller(FarmDbContext db, Guid userId) => new(db)
     {
         ControllerContext = new ControllerContext
         {
@@ -95,7 +95,7 @@ public sealed class SyncPullTests
         await db.SaveChangesAsync();
 
         var controller = Controller(db, db.Usuarios.Single(u => u.Nombre == "A").IdUsuario);
-        var first = OkValue(await controller.GetCambios("cattle", null, ranchId, null, null, 1));
+        var first = OkValue(await controller.GetCambios("cattle", ranchId, null, 1));
         Assert.Equal("cattle", first.Entidad);
         Assert.Single(first.Cambios);
         Assert.Equal(ids[0], first.Cambios[0].RemoteId);
@@ -112,8 +112,7 @@ public sealed class SyncPullTests
             Assert.False(payload.RootElement.TryGetProperty("cursorSiguiente", out _));
         }
 
-        var second = OkValue(await controller.GetCambios("cattle", ranchId, null,
-            null, first.SiguienteCursorOpaco, 1));
+        var second = OkValue(await controller.GetCambios("cattle", ranchId, first.SiguienteCursorOpaco, 1));
         Assert.Single(second.Cambios);
         Assert.Equal(ids[2], second.Cambios[0].RemoteId);
         Assert.Equal("DELETE", second.Cambios[0].Operacion);
@@ -129,11 +128,13 @@ public sealed class SyncPullTests
         var (_, userB, ranchA, _) = await SeedAsync(db);
         var controller = Controller(db, userB);
 
-        var forbidden = await controller.GetCambios("cattle", ranchA, null, null, null, 100);
-        Assert.IsType<ForbidResult>(forbidden.Result);
+        var forbidden = await controller.GetCambios("cattle", ranchA, null, 100);
+        var forbiddenObj = Assert.IsType<ObjectResult>(forbidden.Result);
+        Assert.Equal(StatusCodes.Status403Forbidden, forbiddenObj.StatusCode);
+        Assert.IsType<ProblemDetails>(forbiddenObj.Value);
 
         var invalidCursor = await Controller(db, db.Usuarios.First().IdUsuario)
-            .GetCambios("cattle", ranchA, null, "no-es-un-cursor", null, 100);
+            .GetCambios("cattle", ranchA, "no-es-un-cursor", 100);
         Assert.IsType<BadRequestObjectResult>(invalidCursor.Result);
     }
 
@@ -143,7 +144,7 @@ public sealed class SyncPullTests
         await using var db = CreateDb(Guid.NewGuid().ToString("N"));
         var (userA, _, ranchA, _) = await SeedAsync(db);
         var response = OkValue(await Controller(db, userA)
-            .GetCambios("lots", null, null, null, null, 100));
+            .GetCambios("lots", null, null, 100));
 
         Assert.Equal("lots", response.Entidad);
         Assert.Empty(response.Cambios);
@@ -186,7 +187,7 @@ public sealed class SyncPullTests
         await db.SaveChangesAsync();
 
         var response = OkValue(await Controller(db, userA)
-            .GetCambios("healthRecords", ranchA, null, null, null, 100));
+            .GetCambios("healthRecords", ranchA, null, 100));
         var treatment = Assert.Single(response.Cambios);
         Assert.Equal(treatmentId, treatment.RemoteId);
         Assert.Equal("Tratamiento", treatment.Datos!.Value.GetProperty("tipo").GetString());
@@ -224,7 +225,7 @@ public sealed class SyncPullTests
         string? cursor = null;
         for (var i = 0; i < 20; i++)
         {
-            var page = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, null, cursor, null, 3));
+            var page = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, cursor, 3));
             received.AddRange(page.Cambios.Select(c => c.RemoteId));
             cursor = page.SiguienteCursorOpaco;
             if (!page.HayMasPaginas) break;
@@ -236,12 +237,12 @@ public sealed class SyncPullTests
         var later = Guid.Parse("ffffffff-ffff-4fff-bfff-ffffffffffff");
         db.CambiosServidor.Add(Change(ranchA, nameof(Lote), later, "Actualizar", timestamp, "{\"Nombre\":\"L2\"}", later));
         await db.SaveChangesAsync();
-        var tail = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, null, cursor, null, 3));
+        var tail = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, cursor, 3));
         Assert.Equal(later, Assert.Single(tail.Cambios).RemoteId);
         Assert.Equal("UPSERT", tail.Cambios[0].Operacion);
 
         // Sin cambios nuevos, el cursor se conserva.
-        var empty = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, null, tail.SiguienteCursorOpaco, null, 3));
+        var empty = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, tail.SiguienteCursorOpaco, 3));
         Assert.Empty(empty.Cambios);
         Assert.Equal(tail.SiguienteCursorOpaco, empty.SiguienteCursorOpaco);
     }
@@ -258,7 +259,7 @@ public sealed class SyncPullTests
             Change(ranchA, nameof(Recordatorio), id, "Eliminar", t.AddSeconds(1), "{\"Tipo\":\"basura\"}"));
         await db.SaveChangesAsync();
 
-        var response = OkValue(await Controller(db, userA).GetCambios("alerts", ranchA, null, null, null, 10));
+        var response = OkValue(await Controller(db, userA).GetCambios("alerts", ranchA, null, 10));
         Assert.Equal(2, response.Cambios.Count);
         Assert.Equal("UPSERT", response.Cambios[0].Operacion);
         Assert.False(response.Cambios[0].Eliminado);
@@ -284,23 +285,23 @@ public sealed class SyncPullTests
             Change(ranchA, nameof(EventoSanitario), Guid.NewGuid(), "Crear", t, "{\"IdAnimal\":\"" + animal + "\",\"Tipo\":\"Enfermedad\",\"Diagnostico\":\"Neumonía\",\"Fecha\":\"2026-11-17T00:00:00Z\"}"));
         await db.SaveChangesAsync();
 
-        var lots = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, null, null, null, 10));
+        var lots = OkValue(await Controller(db, userA).GetCambios("lots", ranchA, null, 10));
         Assert.Equal("Engorda", Assert.Single(lots.Cambios).Datos!.Value.GetProperty("nombre").GetString());
         Assert.Equal("Norte", lots.Cambios[0].Datos!.Value.GetProperty("ubicacion").GetString());
 
-        var feeding = OkValue(await Controller(db, userA).GetCambios("feedingRecords", ranchA, null, null, null, 10));
+        var feeding = OkValue(await Controller(db, userA).GetCambios("feedingRecords", ranchA, null, 10));
         var feed = Assert.Single(feeding.Cambios).Datos!.Value;
         Assert.Equal("Maíz", feed.GetProperty("tipoAlimento").GetString());
         Assert.Equal(12.5m, feed.GetProperty("cantidadKg").GetDecimal());
         Assert.Equal(lote, feed.GetProperty("lotId").GetGuid());
 
-        var movements = OkValue(await Controller(db, userA).GetCambios("movements", ranchA, null, null, null, 10));
+        var movements = OkValue(await Controller(db, userA).GetCambios("movements", ranchA, null, 10));
         var move = Assert.Single(movements.Cambios).Datos!.Value;
         Assert.Equal(animal, move.GetProperty("cattleId").GetGuid());
         Assert.Equal("Venta", move.GetProperty("motivo").GetString());
         Assert.Equal(lote, move.GetProperty("origenLotId").GetGuid());
 
-        var health = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, null, null, 10));
+        var health = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, 10));
         var record = Assert.Single(health.Cambios).Datos!.Value;
         Assert.Equal(animal, record.GetProperty("cattleId").GetGuid());
         Assert.Equal("Neumonía", record.GetProperty("descripcion").GetString());
@@ -313,7 +314,7 @@ public sealed class SyncPullTests
         var (userA, _, ranchA, _) = await SeedAsync(db);
         foreach (var entity in new[] { "media" })
         {
-            var result = await Controller(db, userA).GetCambios(entity, ranchA, null, null, null, 10);
+            var result = await Controller(db, userA).GetCambios(entity, ranchA, null, 10);
             Assert.IsType<BadRequestObjectResult>(result.Result);
         }
     }
@@ -328,7 +329,7 @@ public sealed class SyncPullTests
         db.CambiosServidor.Add(Change(ranchA, nameof(Tratamiento), orphan, "Crear", t, TreatmentJson(Guid.NewGuid())));
         await db.SaveChangesAsync();
 
-        var result = await Controller(db, userA).GetCambios("healthRecords", ranchA, null, null, null, 10);
+        var result = await Controller(db, userA).GetCambios("healthRecords", ranchA, null, 10);
         var error = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
         var payload = Assert.IsType<PullErrorResponse>(error.Value);
         Assert.Equal("REFERENCIA_INEXISTENTE", payload.Codigo);
@@ -354,13 +355,13 @@ public sealed class SyncPullTests
         await db.SaveChangesAsync();
 
         // 1. Se entrega solo lo previo al error; el cursor apunta al último cambio entregado.
-        var first = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, null, null, 10));
+        var first = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, 10));
         Assert.Equal(ok1, Assert.Single(first.Cambios).RemoteId);
         Assert.True(first.HayMasPaginas);
         Assert.All(first.Cambios, c => Assert.NotNull(c.Datos));
 
         // 2. Reintentar desde ese cursor devuelve 422 con el mismo cursor (no avanza).
-        var blocked = await Controller(db, userA).GetCambios("healthRecords", ranchA, null, null, first.SiguienteCursorOpaco, 10);
+        var blocked = await Controller(db, userA).GetCambios("healthRecords", ranchA, first.SiguienteCursorOpaco, 10);
         var error = Assert.IsType<PullErrorResponse>(Assert.IsType<UnprocessableEntityObjectResult>(blocked.Result).Value);
         Assert.Equal(broken, error.RemoteId);
         Assert.Equal(first.SiguienteCursorOpaco, error.CursorVigente);
@@ -369,7 +370,7 @@ public sealed class SyncPullTests
         var animalId = db.EventosSanitarios.Single(e => e.IdEventoSanitario == eventId).IdAnimal;
         db.EventosSanitarios.Add(new EventoSanitario { IdEventoSanitario = missingEvent, IdAnimal = animalId, Tipo = "Vacuna", Responsable = "MVZ", IdAutor = userA });
         await db.SaveChangesAsync();
-        var recovered = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, null, null, first.SiguienteCursorOpaco, 10));
+        var recovered = OkValue(await Controller(db, userA).GetCambios("healthRecords", ranchA, first.SiguienteCursorOpaco, 10));
         Assert.Equal(new[] { broken, ok2 }, recovered.Cambios.Where(c => c.RemoteId == broken || c.RemoteId == ok2).Select(c => c.RemoteId));
         Assert.All(recovered.Cambios, c => Assert.NotNull(c.Datos));
     }
@@ -385,7 +386,7 @@ public sealed class SyncPullTests
         db.CambiosServidor.Add(Change(ranchA, nameof(Lote), Guid.NewGuid(), operation, DateTime.UtcNow, data));
         await db.SaveChangesAsync();
 
-        var result = await Controller(db, userA).GetCambios("lots", ranchA, null, null, null, 10);
+        var result = await Controller(db, userA).GetCambios("lots", ranchA, null, 10);
         Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
     }
 
@@ -435,7 +436,7 @@ public sealed class SyncPullTests
             Entidad = "Pesaje",
             IdRegistro = weighingId,
             Operacion = "Crear",
-            Datos = createPayload
+            Payload = createPayload
         }, CancellationToken.None);
 
         Assert.IsType<CreatedAtActionResult>(createResult);
@@ -459,7 +460,7 @@ public sealed class SyncPullTests
             IdRegistro = weighingId,
             Operacion = "Actualizar",
             VersionBase = 1,
-            Datos = updatePayload
+            Payload = updatePayload
         }, CancellationToken.None);
 
         Assert.IsType<OkObjectResult>(updateResult);
@@ -467,7 +468,7 @@ public sealed class SyncPullTests
         Assert.Equal(330.0m, updated.PesoRealKg);
         Assert.Equal(2, updated.VersionRegistro);
 
-        var pull = OkValue(await Controller(db, userA).GetCambios("weighings", ranchA, null, null, null, 20));
+        var pull = OkValue(await Controller(db, userA).GetCambios("weighings", ranchA, null, 20));
         Assert.Equal("weighings", pull.Entidad);
         Assert.True(pull.Cambios.Count >= 2);
         var latest = pull.Cambios.Last();

@@ -729,7 +729,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             entidad = "EventoReproductivo",
             idRegistro = recordId,
             operacion = "Crear",
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -750,7 +750,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             entidad = "EventoReproductivo",
             idRegistro = recordId,
             operacion = "Crear",
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -799,7 +799,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             idRegistro = recordId,
             operacion = "Actualizar",
             versionBase = 1L,
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -824,7 +824,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, pushDelete.StatusCode);
 
         var pull2Res = await clientA.GetAsync(
-            $"/api/sync/cambios?idRancho={_ranchA}&entidad=reproductionRecords&cursor={Uri.EscapeDataString(cursor1)}&limite=10");
+            $"/api/sync/cambios?idRancho={_ranchA}&entidad=reproductionRecords&cursorOpaco={Uri.EscapeDataString(cursor1)}&limite=10");
         Assert.Equal(HttpStatusCode.OK, pull2Res.StatusCode);
         var pull2 = await pull2Res.Content.ReadFromJsonAsync<CambiosPullResponse>();
         Assert.NotNull(pull2);

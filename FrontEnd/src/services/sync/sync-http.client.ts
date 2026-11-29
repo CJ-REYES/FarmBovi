@@ -1375,7 +1375,7 @@ export const SyncHttpClient = {
       queryParams.set('cursorOpaco', requestDto.cursorOpaco);
     }
     if (requestDto.ranchId) {
-      queryParams.set('ranchId', requestDto.ranchId);
+      queryParams.set('idRancho', requestDto.ranchId);
     }
 
     const separator = configuredEndpoints.pullEndpoint.includes('?') ? '&' : '?';

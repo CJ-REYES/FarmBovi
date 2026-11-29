@@ -122,7 +122,6 @@ public sealed class SyncReconciliationTests
         Assert.Equal(animalId, body.IdRegistro);
         Assert.Equal("Crear", body.Operacion);
         Assert.Equal(1, body.Version);
-        Assert.Equal(1, body.VersionResultante);
         Assert.Equal(ranchId, body.IdRancho);
         Assert.Equal("mobile-field-01", body.IdDispositivo);
         Assert.False(body.Eliminado);
@@ -232,14 +231,9 @@ public sealed class SyncReconciliationTests
         }, CancellationToken.None);
         Assert.IsType<CreatedAtActionResult>(pushRes);
 
-        var pullController = new SyncController(db);
-        AttachUser(pullController, userId);
-
-        var pullAction = await pullController.GetCambios(
+        var pullAction = await pushController.GetCambios(
             entidad: "cattle",
             idRancho: ranchId,
-            ranchId: null,
-            cursor: null,
             cursorOpaco: null,
             limite: 50,
             ct: CancellationToken.None);

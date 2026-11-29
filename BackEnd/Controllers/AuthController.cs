@@ -124,6 +124,17 @@ public sealed record SecurityEventResponse(
     string? IpOrigen,
     DateTime OcurrioEnUtc);
 
+public sealed record OperationMessageResponse(string Mensaje);
+
+public sealed record RevokeSessionResponse(string Mensaje, Guid IdSesion);
+
+public sealed record RevokeAllSessionsResponse(string Mensaje, int SesionesRevocadas);
+
+public sealed record RevokeDeviceResponse(
+    string Mensaje,
+    Guid IdDispositivoUsuario,
+    int SesionesRevocadas);
+
 [ApiController]
 [Route("api/auth")]
 public sealed class AuthController(
@@ -145,6 +156,21 @@ public sealed class AuthController(
             TokenService,
             SessionSecurityOptions.FromConfiguration(configuration));
 
+    private ObjectResult AuthProblem(int statusCode, string title, string detail, string errorCode)
+    {
+        var problem = FarmBoviAuthSetup.CreateAuthProblemDetails(
+            HttpContext,
+            statusCode,
+            title,
+            detail,
+            errorCode);
+        return new ObjectResult(problem)
+        {
+            StatusCode = statusCode,
+            ContentTypes = { "application/problem+json" }
+        };
+    }
+
     private string? ResolveClientIp() =>
         HttpContext?.Connection.RemoteIpAddress?.ToString();
 
@@ -156,6 +182,9 @@ public sealed class AuthController(
 
     [HttpPost("login")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<LoginResponse>> Login(LoginRequest input, CancellationToken ct)
     {
         var correo = input.Correo.Trim().ToLowerInvariant();
@@ -171,7 +200,7 @@ public sealed class AuthController(
                 $"Intento de inicio de sesión rechazado para '{correo}' (cuenta inexistente o inactiva).",
                 ResolveClientIp(),
                 ct);
-            return Unauthorized(new { mensaje = "Correo o contraseña incorrectos." });
+            return this.UnauthorizedProblem("Correo o contraseña incorrectos.", "AUTH_INVALID_CREDENTIALS");
         }
 
         var resultado = Hasher.VerifyHashedPassword(usuario, usuario.Contrasena, input.Contrasena);
@@ -185,7 +214,7 @@ public sealed class AuthController(
                 "Intento de inicio de sesión rechazado por contraseña incorrecta.",
                 ResolveClientIp(),
                 ct);
-            return Unauthorized(new { mensaje = "Correo o contraseña incorrectos." });
+            return this.UnauthorizedProblem("Correo o contraseña incorrectos.", "AUTH_INVALID_CREDENTIALS");
         }
 
         var deviceContext = new DeviceClientContext(
@@ -203,16 +232,18 @@ public sealed class AuthController(
 
     [HttpGet("session")]
     [Authorize]
+    [ProducesResponseType(typeof(SessionInfoResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<SessionInfoResponse>> GetSession(CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized(new { mensaje = "Sesión no válida o expirada." });
+            return this.UnauthorizedProblem("Sesión no válida o expirada.", "AUTH_SESSION_INVALID");
 
         var usuario = await db.Usuarios.AsNoTracking()
             .FirstOrDefaultAsync(u => u.IdUsuario == userId.Value && u.Estado.ToLower() == "activo", ct);
         if (usuario is null)
-            return Unauthorized(new { mensaje = "La cuenta ya no se encuentra activa." });
+            return this.UnauthorizedProblem("La cuenta ya no se encuentra activa.", "AUTH_ACCOUNT_INACTIVE");
 
         var sessionId = DeviceSessionService.GetSessionId(User);
         SesionDispositivo? session = null;
@@ -222,14 +253,11 @@ public sealed class AuthController(
             var validation = await SessionService.ValidateActiveSessionAsync(userId.Value, sessionId.Value, ct);
             if (!validation.IsValid)
             {
-                return StatusCode(
+                return AuthProblem(
                     StatusCodes.Status401Unauthorized,
-                    FarmBoviAuthSetup.CreateAuthProblemDetails(
-                        HttpContext,
-                        StatusCodes.Status401Unauthorized,
-                        "Sesión no válida.",
-                        validation.Detail ?? "La sesión del dispositivo fue revocada o expiró.",
-                        validation.ErrorCode ?? "AUTH_SESSION_REVOKED"));
+                    "Sesión no válida.",
+                    validation.Detail ?? "La sesión del dispositivo fue revocada o expiró.",
+                    validation.ErrorCode ?? "AUTH_SESSION_REVOKED");
             }
 
             session = validation.Session;
@@ -268,6 +296,9 @@ public sealed class AuthController(
 
     [HttpPost("refresh")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<LoginResponse>> Refresh(RefreshSessionRequest input, CancellationToken ct)
     {
         var result = await SessionService.RefreshSessionAsync(
@@ -280,14 +311,11 @@ public sealed class AuthController(
         if (!result.Success || result.Usuario is null || result.AccessToken is null ||
             result.Session is null || result.Device is null || result.RawRefreshToken is null)
         {
-            return StatusCode(
+            return AuthProblem(
                 StatusCodes.Status401Unauthorized,
-                FarmBoviAuthSetup.CreateAuthProblemDetails(
-                    HttpContext,
-                    StatusCodes.Status401Unauthorized,
-                    "Renovación rechazada.",
-                    result.Detail ?? "No se pudo renovar la sesión.",
-                    result.ErrorCode ?? "AUTH_REFRESH_TOKEN_INVALID"));
+                "Renovación rechazada.",
+                result.Detail ?? "No se pudo renovar la sesión.",
+                result.ErrorCode ?? "AUTH_REFRESH_TOKEN_INVALID");
         }
 
         var ranchos = await LoadActiveRanchesAsync(result.Usuario.IdUsuario, ct);
@@ -314,13 +342,17 @@ public sealed class AuthController(
 
     [HttpPost("devices/register")]
     [Authorize]
+    [ProducesResponseType(typeof(DeviceSummaryResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<DeviceSummaryResponse>> RegisterDevice(
         RegisterDeviceRequest input,
         CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var (device, error) = await SessionService.RegisterOrUpdateDeviceAsync(
             userId.Value,
@@ -336,15 +368,12 @@ public sealed class AuthController(
         if (device is null)
         {
             return error?.Contains("revocado", StringComparison.OrdinalIgnoreCase) == true
-                ? StatusCode(
+                ? AuthProblem(
                     StatusCodes.Status403Forbidden,
-                    FarmBoviAuthSetup.CreateAuthProblemDetails(
-                        HttpContext,
-                        StatusCodes.Status403Forbidden,
-                        "Dispositivo revocado.",
-                        error,
-                        "AUTH_DEVICE_REVOKED"))
-                : BadRequest(new { mensaje = error ?? "No se pudo registrar el dispositivo." });
+                    "Dispositivo revocado.",
+                    error,
+                    "AUTH_DEVICE_REVOKED")
+                : this.ValidationError(error ?? "No se pudo registrar el dispositivo.", "idDispositivo");
         }
 
         return Ok(new DeviceSummaryResponse(
@@ -361,11 +390,13 @@ public sealed class AuthController(
 
     [HttpGet("sessions")]
     [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<DeviceSessionSummaryResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<DeviceSessionSummaryResponse>>> ListSessions(CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var currentSessionId = DeviceSessionService.GetSessionId(User);
         var rows = await (
@@ -393,13 +424,15 @@ public sealed class AuthController(
     }
 
     [HttpPost("sessions/{idSesion:guid}/revoke")]
-    [HttpDelete("sessions/{idSesion:guid}")]
     [Authorize]
-    public async Task<IActionResult> RevokeSession(Guid idSesion, CancellationToken ct)
+    [ProducesResponseType(typeof(RevokeSessionResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RevokeSessionResponse>> RevokeSession(Guid idSesion, CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var revoked = await SessionService.RevokeSessionAsync(
             userId.Value,
@@ -409,24 +442,26 @@ public sealed class AuthController(
             ResolveClientIp(),
             ct);
         if (!revoked)
-            return NotFound(new { mensaje = "La sesión especificada no existe para esta cuenta." });
+            return this.NotFoundProblem("La sesión especificada no existe para esta cuenta.");
 
         var currentSessionId = DeviceSessionService.GetSessionId(User);
         if (currentSessionId == idSesion)
             DeleteAuthCookie();
 
-        return Ok(new { mensaje = "Sesión revocada correctamente.", idSesion });
+        return Ok(new RevokeSessionResponse("Sesión revocada correctamente.", idSesion));
     }
 
     [HttpPost("sessions/revoke-all")]
     [Authorize]
-    public async Task<IActionResult> RevokeAllSessions(
+    [ProducesResponseType(typeof(RevokeAllSessionsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<RevokeAllSessionsResponse>> RevokeAllSessions(
         [FromBody] RevokeAllSessionsRequest? input,
         CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var includeCurrent = input?.IncluirActual ?? true;
         var currentSessionId = DeviceSessionService.GetSessionId(User);
@@ -445,16 +480,19 @@ public sealed class AuthController(
         if (includeCurrent)
             DeleteAuthCookie();
 
-        return Ok(new { mensaje = "Sesiones revocadas correctamente.", sesionesRevocadas = count });
+        return Ok(new RevokeAllSessionsResponse("Sesiones revocadas correctamente.", count));
     }
 
     [HttpPost("devices/{idDispositivoUsuario:guid}/revoke")]
     [Authorize]
-    public async Task<IActionResult> RevokeDevice(Guid idDispositivoUsuario, CancellationToken ct)
+    [ProducesResponseType(typeof(RevokeDeviceResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<RevokeDeviceResponse>> RevokeDevice(Guid idDispositivoUsuario, CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var (found, revokedSessions) = await SessionService.RevokeDeviceAsync(
             userId.Value,
@@ -463,14 +501,12 @@ public sealed class AuthController(
             ResolveClientIp(),
             ct);
         if (!found)
-            return NotFound(new { mensaje = "El dispositivo especificado no existe para esta cuenta." });
+            return this.NotFoundProblem("El dispositivo especificado no existe para esta cuenta.");
 
-        return Ok(new
-        {
-            mensaje = "Dispositivo y sesiones asociadas revocados correctamente.",
+        return Ok(new RevokeDeviceResponse(
+            "Dispositivo y sesiones asociadas revocados correctamente.",
             idDispositivoUsuario,
-            sesionesRevocadas = revokedSessions
-        });
+            revokedSessions));
     }
 
     /// <summary>
@@ -480,26 +516,25 @@ public sealed class AuthController(
     /// </summary>
     [HttpPost("revalidate")]
     [Authorize]
+    [ProducesResponseType(typeof(RevalidateSessionResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<RevalidateSessionResponse>> Revalidate(
         [FromBody] RevalidateSessionRequest? input,
         CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var usuario = await db.Usuarios.AsNoTracking()
             .FirstOrDefaultAsync(u => u.IdUsuario == userId.Value && u.Estado.ToLower() == "activo", ct);
         if (usuario is null)
         {
-            return StatusCode(
+            return AuthProblem(
                 StatusCodes.Status401Unauthorized,
-                FarmBoviAuthSetup.CreateAuthProblemDetails(
-                    HttpContext,
-                    StatusCodes.Status401Unauthorized,
-                    "Cuenta inactiva.",
-                    "La cuenta de usuario ya no se encuentra activa.",
-                    "AUTH_ACCOUNT_INACTIVE"));
+                "Cuenta inactiva.",
+                "La cuenta de usuario ya no se encuentra activa.",
+                "AUTH_ACCOUNT_INACTIVE");
         }
 
         var sessionId = DeviceSessionService.GetSessionId(User);
@@ -519,14 +554,11 @@ public sealed class AuthController(
                     validation.Detail ?? "Revalidación post-offline rechazada por sesión o dispositivo revocado.",
                     ResolveClientIp(),
                     ct);
-                return StatusCode(
+                return AuthProblem(
                     StatusCodes.Status401Unauthorized,
-                    FarmBoviAuthSetup.CreateAuthProblemDetails(
-                        HttpContext,
-                        StatusCodes.Status401Unauthorized,
-                        "Revalidación rechazada.",
-                        validation.Detail ?? "La sesión o dispositivo fue revocado.",
-                        validation.ErrorCode ?? "AUTH_SESSION_REVOKED"));
+                    "Revalidación rechazada.",
+                    validation.Detail ?? "La sesión o dispositivo fue revocado.",
+                    validation.ErrorCode ?? "AUTH_SESSION_REVOKED");
             }
 
             session = validation.Session;
@@ -545,14 +577,11 @@ public sealed class AuthController(
                     "Identificador de dispositivo inconsistente durante revalidación post-offline.",
                     ResolveClientIp(),
                     ct);
-                return StatusCode(
+                return AuthProblem(
                     StatusCodes.Status401Unauthorized,
-                    FarmBoviAuthSetup.CreateAuthProblemDetails(
-                        HttpContext,
-                        StatusCodes.Status401Unauthorized,
-                        "Dispositivo no coincide.",
-                        "El identificador del dispositivo no coincide con la sesión autenticada.",
-                        "AUTH_DEVICE_MISMATCH"));
+                    "Dispositivo no coincide.",
+                    "El identificador del dispositivo no coincide con la sesión autenticada.",
+                    "AUTH_DEVICE_MISMATCH");
             }
 
             if (session is not null && device is not null)
@@ -595,13 +624,15 @@ public sealed class AuthController(
 
     [HttpGet("security-events")]
     [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<SecurityEventResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<SecurityEventResponse>>> ListSecurityEvents(
         [FromQuery] int limite = 50,
         CancellationToken ct = default)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null)
-            return Unauthorized();
+            return this.UnauthorizedProblem();
 
         var cap = Math.Clamp(limite, 1, 100);
         var events = await db.EventosSeguridadSesion.AsNoTracking()
@@ -623,7 +654,8 @@ public sealed class AuthController(
 
     [HttpPost("logout")]
     [AllowAnonymous]
-    public async Task<IActionResult> Logout([FromBody] LogoutRequest? input = null, CancellationToken ct = default)
+    [ProducesResponseType(typeof(OperationMessageResponse), StatusCodes.Status200OK)]
+    public async Task<ActionResult<OperationMessageResponse>> Logout([FromBody] LogoutRequest? input = null, CancellationToken ct = default)
     {
         var userId = RanchAccessService.GetUserId(User);
         var sessionId = DeviceSessionService.GetSessionId(User);
@@ -635,23 +667,26 @@ public sealed class AuthController(
             ct);
 
         DeleteAuthCookie();
-        return Ok(new { mensaje = "Sesión cerrada correctamente." });
+        return Ok(new OperationMessageResponse("Sesión cerrada correctamente."));
     }
 
     [HttpPost("register")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<LoginResponse>> Register(RegisterRequest input, CancellationToken ct)
     {
         var nombre = input.Nombre.Trim();
         var correo = input.Correo.Trim().ToLowerInvariant();
 
         if (nombre.Length < 2)
-            return BadRequest(new { mensaje = "El nombre completo debe tener al menos 2 caracteres." });
+            return this.ValidationError("El nombre completo debe tener al menos 2 caracteres.", "nombre");
 
         var exists = await db.Usuarios.AsNoTracking()
             .AnyAsync(u => u.Correo.ToLower() == correo, ct);
         if (exists)
-            return Conflict(new { mensaje = "Ya existe una cuenta registrada con ese correo electrónico." });
+            return this.ConflictProblem("Ya existe una cuenta registrada con ese correo electrónico.");
 
         var usuario = new Usuario
         {
@@ -672,7 +707,7 @@ public sealed class AuthController(
         }
         catch (DbUpdateException)
         {
-            return Conflict(new { mensaje = "Ya existe una cuenta registrada con ese correo electrónico." });
+            return this.ConflictProblem("Ya existe una cuenta registrada con ese correo electrónico.");
         }
 
         var deviceContext = new DeviceClientContext(

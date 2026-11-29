@@ -117,10 +117,22 @@ public sealed class SyncPushAndAuditTests
     }
 
     [Fact]
-    public void SincronizacionController_NoDuplicaEndpointPullDeAngel()
+    public void SincronizacionController_UnificaPushPullReconciliacionYAuditoriaSinControladorDuplicado()
     {
+        var syncControllers = typeof(SincronizacionController).Assembly.GetTypes()
+            .Where(t => typeof(ControllerBase).IsAssignableFrom(t) &&
+                        t.GetCustomAttributes<RouteAttribute>().Any(r =>
+                            string.Equals(r.Template, "api/sync", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        Assert.Single(syncControllers);
+        Assert.Equal(typeof(SincronizacionController), syncControllers[0]);
+
         var methods = typeof(SincronizacionController).GetMethods(BindingFlags.Public | BindingFlags.Instance);
-        Assert.DoesNotContain(methods, m => m.Name.Contains("Cambios", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.RecibirOperacion));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.ObtenerOperacion));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.GetCambios));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.ObtenerAuditoria));
     }
 
     [Fact]
@@ -516,7 +528,7 @@ public sealed class SyncPushAndAuditTests
                 entidad = "Animal",
                 idRegistro = animalId,
                 operacion = "Crear",
-                datos = new { arete = "HTTP-1", raza = "Angus", sexo = "Macho", procedencia = "Propio", estado = "Activo" }
+                payload = new { arete = "HTTP-1", raza = "Angus", sexo = "Macho", procedencia = "Propio", estado = "Activo" }
             };
 
             var res1 = await client.PostAsJsonAsync("api/sync/operaciones", req);
@@ -527,9 +539,12 @@ public sealed class SyncPushAndAuditTests
             var body2 = await res2.Content.ReadFromJsonAsync<OperacionSyncResponse>();
             Assert.True(body2!.DuplicadoIgnorado);
 
-            var audit = await client.GetFromJsonAsync<List<CambioServidor>>($"api/sync/auditoria?idRancho={ranchoId}&entidad=Animal");
+            var audit = await client.GetFromJsonAsync<AuditoriaSyncResponse>($"api/sync/auditoria?idRancho={ranchoId}&entidad=Animal");
             Assert.NotNull(audit);
-            Assert.Single(audit!);
+            Assert.Equal(ranchoId, audit!.IdRancho);
+            Assert.Single(audit.Cambios);
+            Assert.False(audit.HayMasPaginas);
+            Assert.False(string.IsNullOrWhiteSpace(audit.SiguienteCursorOpaco));
         }
         finally
         {

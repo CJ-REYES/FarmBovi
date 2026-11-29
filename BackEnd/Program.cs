@@ -1,4 +1,6 @@
+using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
@@ -19,6 +21,8 @@ builder.Services.AddControllers(options =>
     })
     .AddJsonOptions(options =>
     {
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.CamelCase;
         options.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
         options.JsonSerializerOptions.Converters.Add(new NullableUtcDateTimeJsonConverter());
     })
@@ -33,10 +37,17 @@ builder.Services.AddSwaggerGen(options =>
 {
     options.SwaggerDoc("v1", new OpenApiInfo
     {
-        Title = "GanaBivi API",
+        Title = "FarmBovi API",
         Version = "v1",
-        Description = "API oficial de GanaBivi para gestión ganadera offline-first, autenticación JWT, sesiones por dispositivo, Pull, Push y Auditoría."
+        Description = "Contrato oficial unificado v1 de FarmBovi para gestión ganadera offline-first: autenticación JWT, sesiones por dispositivo, CRUD multi-rancho, Media, BoviScale y sincronización transaccional (Push, Reconciliación, Pull y Auditoría con cursorOpaco)."
     });
+
+    var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
+    var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
+    if (File.Exists(xmlPath))
+    {
+        options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
+    }
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -108,7 +119,7 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials()
-            .WithExposedHeaders("WWW-Authenticate", "Retry-After");
+            .WithExposedHeaders("WWW-Authenticate", "Retry-After", "X-Api-Contract-Version");
     }
 }));
 
@@ -148,6 +159,7 @@ app.Use(async (context, next) =>
         context.Response.Headers.TryAdd("X-Frame-Options", "DENY");
         context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
         context.Response.Headers.TryAdd("Permissions-Policy", "camera=(self), geolocation=(), microphone=()");
+        context.Response.Headers.TryAdd("X-Api-Contract-Version", "1.0");
         return Task.CompletedTask;
     });
     await next();

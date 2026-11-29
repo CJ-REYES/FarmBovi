@@ -5,61 +5,114 @@ namespace FarmBovi.Api.Controllers;
 
 /// <summary>
 /// Helpers para garantizar que las respuestas de error y validación de los controladores
-/// devuelvan ValidationProblemDetails (400) o ProblemDetails (401/403/404/409) de forma
-/// consistente tanto en el pipeline HTTP como en pruebas unitarias directas.
+/// devuelvan ValidationProblemDetails (400) o ProblemDetails (401/403/404/409/422) en formato
+/// RFC 7807 (<c>application/problem+json</c>) tanto en el pipeline HTTP como en pruebas unitarias.
 /// </summary>
 internal static class ApiProblemResults
 {
-    public static ActionResult ValidationError(this ControllerBase controller, string detail, string field = "")
+    public static ActionResult ValidationError(
+        this ControllerBase controller,
+        string detail,
+        string field = "",
+        string? errorCode = null)
     {
+        ValidationProblemDetails problem;
         if (controller.ProblemDetailsFactory is not null)
         {
             var modelState = new ModelStateDictionary();
             modelState.AddModelError(field, detail);
-            return controller.ValidationProblem(
-                modelStateDictionary: modelState,
+            problem = controller.ProblemDetailsFactory.CreateValidationProblemDetails(
+                controller.HttpContext,
+                modelState,
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Error de validación.",
                 detail: detail);
         }
+        else
+        {
+            problem = new ValidationProblemDetails(new Dictionary<string, string[]>
+            {
+                [field] = [detail]
+            })
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Error de validación.",
+                Detail = detail
+            };
+        }
 
-        return controller.BadRequest(new ValidationProblemDetails(new Dictionary<string, string[]>
+        if (!string.IsNullOrWhiteSpace(errorCode))
+            problem.Extensions["errorCode"] = errorCode;
+
+        return new BadRequestObjectResult(problem)
         {
-            [field] = [detail]
-        })
-        {
-            Status = StatusCodes.Status400BadRequest,
-            Title = "Error de validación.",
-            Detail = detail
-        });
+            ContentTypes = { "application/problem+json" }
+        };
     }
 
-    public static ObjectResult UnauthorizedProblem(this ControllerBase controller, string detail = "Se requiere un token de autenticación válido.") =>
-        CreateProblem(controller, StatusCodes.Status401Unauthorized, "No autorizado.", detail);
+    public static ObjectResult UnauthorizedProblem(
+        this ControllerBase controller,
+        string detail = "Se requiere un token de autenticación válido.",
+        string? errorCode = null) =>
+        CreateProblem(controller, StatusCodes.Status401Unauthorized, "No autorizado.", detail, errorCode);
 
-    public static ObjectResult ForbiddenProblem(this ControllerBase controller, string detail = "No tienes permisos sobre el rancho de este registro.") =>
-        CreateProblem(controller, StatusCodes.Status403Forbidden, "Acceso denegado.", detail);
+    public static ObjectResult ForbiddenProblem(
+        this ControllerBase controller,
+        string detail = "No tienes permisos sobre el rancho de este registro.",
+        string? errorCode = null) =>
+        CreateProblem(controller, StatusCodes.Status403Forbidden, "Acceso denegado.", detail, errorCode);
 
-    public static ObjectResult NotFoundProblem(this ControllerBase controller, string detail = "El recurso solicitado no existe.") =>
-        CreateProblem(controller, StatusCodes.Status404NotFound, "Recurso no encontrado.", detail);
+    public static ObjectResult NotFoundProblem(
+        this ControllerBase controller,
+        string detail = "El recurso solicitado no existe.",
+        string? errorCode = null) =>
+        CreateProblem(controller, StatusCodes.Status404NotFound, "Recurso no encontrado.", detail, errorCode);
 
-    public static ObjectResult ConflictProblem(this ControllerBase controller, string detail) =>
-        CreateProblem(controller, StatusCodes.Status409Conflict, "Conflicto de recurso.", detail);
+    public static ObjectResult ConflictProblem(
+        this ControllerBase controller,
+        string detail,
+        string? errorCode = null) =>
+        CreateProblem(controller, StatusCodes.Status409Conflict, "Conflicto de recurso.", detail, errorCode);
 
-    private static ObjectResult CreateProblem(ControllerBase controller, int statusCode, string title, string detail)
+    public static ObjectResult UnprocessableProblem(
+        this ControllerBase controller,
+        string detail,
+        string? errorCode = null) =>
+        CreateProblem(controller, StatusCodes.Status422UnprocessableEntity, "Entidad no procesable.", detail, errorCode);
+
+    private static ObjectResult CreateProblem(
+        ControllerBase controller,
+        int statusCode,
+        string title,
+        string detail,
+        string? errorCode = null)
     {
-        if (controller.ProblemDetailsFactory is not null)
-            return controller.Problem(statusCode: statusCode, title: title, detail: detail);
+        var problem = controller.ProblemDetailsFactory is not null
+            ? controller.ProblemDetailsFactory.CreateProblemDetails(
+                controller.HttpContext,
+                statusCode: statusCode,
+                title: title,
+                detail: detail)
+            : new ProblemDetails
+            {
+                Status = statusCode,
+                Title = title,
+                Detail = detail
+            };
 
-        return new ObjectResult(new ProblemDetails
+        if (!string.IsNullOrWhiteSpace(errorCode))
+            problem.Extensions["errorCode"] = errorCode;
+
+        ObjectResult result = statusCode switch
         {
-            Status = statusCode,
-            Title = title,
-            Detail = detail
-        })
-        {
-            StatusCode = statusCode
+            StatusCodes.Status401Unauthorized => new UnauthorizedObjectResult(problem),
+            StatusCodes.Status404NotFound => new NotFoundObjectResult(problem),
+            StatusCodes.Status409Conflict => new ConflictObjectResult(problem),
+            StatusCodes.Status422UnprocessableEntity => new UnprocessableEntityObjectResult(problem),
+            _ => new ObjectResult(problem) { StatusCode = statusCode }
         };
+        result.ContentTypes.Add("application/problem+json");
+        return result;
     }
 
     public static DateTime EnsureUtc(DateTime value) => value.Kind switch
