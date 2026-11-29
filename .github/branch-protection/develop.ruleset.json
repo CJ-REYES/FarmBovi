@@ -1,0 +1,60 @@
+{
+  "name": "FarmBovi Develop Branch Integration Quality Gate",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/develop"],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [],
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": true
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Frontend Quality, Tests & PWA Build"
+          },
+          {
+            "context": "Backend Build, Tests & Coverage (MySQL 8.0)"
+          },
+          {
+            "context": "Backend Build, Tests & Coverage (MariaDB 11)"
+          },
+          {
+            "context": "EF Core Migrations & DB Integrity"
+          },
+          {
+            "context": "API & Sync Contract Validation"
+          },
+          {
+            "context": "Dependency & Secret Security Audit"
+          },
+          {
+            "context": "CI Quality Gate"
+          }
+        ]
+      }
+    }
+  ]
+}

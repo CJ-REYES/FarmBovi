@@ -80,18 +80,20 @@ export default function CattleListPage() {
   } = useSharedCattle();
   const isOnline = useIsOnline();
 
+  const [prevLocationSearch, setPrevLocationSearch] = useState(location.search);
   const [searchTerm, setSearchTerm] = useState(() => {
     const params = new URLSearchParams(location.search);
     return params.get('q') ?? '';
   });
 
-  useEffect(() => {
+  if (location.search !== prevLocationSearch) {
+    setPrevLocationSearch(location.search);
     const params = new URLSearchParams(location.search);
     const q = params.get('q');
     if (q !== null) {
       setSearchTerm(q);
     }
-  }, [location.search]);
+  }
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [sexoFilter, setSexoFilter] = useState<string>('todos');
   const [estadoFilter, setEstadoFilter] = useState<string>('todos');

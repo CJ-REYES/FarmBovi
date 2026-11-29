@@ -1,0 +1,530 @@
+name: FarmBovi Production Quality Gates
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+  CI: "true"
+
+jobs:
+  frontend-quality-and-build:
+    name: Frontend Quality, Tests & PWA Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+
+      - name: Install Frontend dependencies (locked)
+        working-directory: FrontEnd
+        run: npm ci
+
+      - name: TypeScript strict type checking
+        working-directory: FrontEnd
+        run: npm run typecheck
+
+      - name: ESLint (zero errors, zero warnings)
+        working-directory: FrontEnd
+        run: npm run lint
+
+      - name: Frontend unit & integration tests with V8 coverage
+        working-directory: FrontEnd
+        run: npm run test:ci
+
+      - name: Build production PWA bundle (Vite + Workbox)
+        working-directory: FrontEnd
+        run: npm run build
+
+      - name: Verify PWA build integrity (manifest, SW, assets)
+        run: node scripts/ci/verify-pwa-build.mjs --dist FrontEnd/dist --report artifacts/reports/pwa-build-report.json
+
+      - name: Publish Frontend summary report
+        if: always()
+        run: >-
+          node scripts/ci/generate-ci-summary.mjs
+          --title "Frontend Quality, Tests & PWA Build"
+          --junit FrontEnd/coverage/junit.xml
+          --coverage-json FrontEnd/coverage/coverage-summary.json
+          --pwa-report artifacts/reports/pwa-build-report.json
+
+      - name: Upload Frontend test & coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-and-coverage-reports
+          path: |
+            FrontEnd/coverage/junit.xml
+            FrontEnd/coverage/coverage-summary.json
+            FrontEnd/coverage/lcov.info
+            artifacts/reports/pwa-build-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload PWA production build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-pwa-dist
+          path: FrontEnd/dist
+          retention-days: 14
+          if-no-files-found: error
+
+  backend-mysql-tests:
+    name: Backend Build, Tests & Coverage (MySQL 8.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_ephemeral_mysql_pw
+          MYSQL_DATABASE: farmbovi
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -p'ci_ephemeral_mysql_pw'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: |
+            BackEnd/packages.lock.json
+            BackEnd.Tests/packages.lock.json
+
+      - name: Restore .NET dependencies (locked mode)
+        run: dotnet restore FarmBovi.sln --locked-mode
+
+      - name: Build Backend solution (Release, warnings as errors)
+        run: dotnet build FarmBovi.sln --configuration Release --no-restore -warnaserror
+
+      - name: Run full xUnit suite + real MySQL 8.0 integration tests
+        env:
+          FARMBOVI_REQUIRE_REAL_DB: "true"
+          FARMBOVI_TEST_CONNECTION: "Server=127.0.0.1;Port=3306;Database=farmbovi;User ID=root;Password=ci_ephemeral_mysql_pw;"
+        run: >-
+          dotnet test FarmBovi.sln
+          --configuration Release
+          --no-build
+          --verbosity normal
+          --logger "trx;LogFileName=backend-mysql.trx"
+          --results-directory artifacts/test-results/mysql
+          --collect:"XPlat Code Coverage"
+
+      - name: Publish Backend release artifact
+        run: >-
+          dotnet publish BackEnd/FarmBovi.Api.csproj
+          --configuration Release
+          --no-build
+          --output artifacts/backend-publish
+
+      - name: Verify published Backend artifact (no dev secrets)
+        run: >-
+          node scripts/ci/verify-backend-publish.mjs
+          --dir artifacts/backend-publish
+          --report artifacts/reports/backend-publish-report.json
+
+      - name: Publish Backend MySQL summary report
+        if: always()
+        run: |
+          COBERTURA="$(find artifacts/test-results/mysql -name 'coverage.cobertura.xml' | head -n 1)"
+          node scripts/ci/generate-ci-summary.mjs \
+            --title "Backend Build, Tests & Coverage (MySQL 8.0)" \
+            --trx artifacts/test-results/mysql/backend-mysql.trx \
+            --cobertura "${COBERTURA}" \
+            --backend-publish-report artifacts/reports/backend-publish-report.json
+
+      - name: Upload Backend MySQL test & coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-mysql-reports
+          path: |
+            artifacts/test-results/mysql/**
+            artifacts/reports/backend-publish-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload Backend API publish artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-api-publish
+          path: artifacts/backend-publish
+          retention-days: 14
+          if-no-files-found: error
+
+  backend-mariadb-tests:
+    name: Backend Build, Tests & Coverage (MariaDB 11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: ci_ephemeral_mariadb_pw
+          MARIADB_DATABASE: farmbovi
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: |
+            BackEnd/packages.lock.json
+            BackEnd.Tests/packages.lock.json
+
+      - name: Restore .NET dependencies (locked mode)
+        run: dotnet restore FarmBovi.sln --locked-mode
+
+      - name: Build Backend solution (Release, warnings as errors)
+        run: dotnet build FarmBovi.sln --configuration Release --no-restore -warnaserror
+
+      - name: Run full xUnit suite + real MariaDB 11 integration tests
+        env:
+          FARMBOVI_REQUIRE_REAL_DB: "true"
+          FARMBOVI_TEST_CONNECTION: "Server=127.0.0.1;Port=3306;Database=farmbovi;User ID=root;Password=ci_ephemeral_mariadb_pw;"
+        run: >-
+          dotnet test FarmBovi.sln
+          --configuration Release
+          --no-build
+          --verbosity normal
+          --logger "trx;LogFileName=backend-mariadb.trx"
+          --results-directory artifacts/test-results/mariadb
+          --collect:"XPlat Code Coverage"
+
+      - name: Publish Backend MariaDB summary report
+        if: always()
+        run: |
+          COBERTURA="$(find artifacts/test-results/mariadb -name 'coverage.cobertura.xml' | head -n 1)"
+          node scripts/ci/generate-ci-summary.mjs \
+            --title "Backend Build, Tests & Coverage (MariaDB 11)" \
+            --trx artifacts/test-results/mariadb/backend-mariadb.trx \
+            --cobertura "${COBERTURA}"
+
+      - name: Upload Backend MariaDB test & coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-mariadb-reports
+          path: artifacts/test-results/mariadb/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  migrations-and-db-integrity:
+    name: EF Core Migrations & DB Integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: ci_ephemeral_mig_pw
+          MARIADB_DATABASE: farmbovi_migrations
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: |
+            BackEnd/packages.lock.json
+            BackEnd.Tests/packages.lock.json
+
+      - name: Restore .NET dependencies & local EF tool
+        run: |
+          dotnet restore FarmBovi.sln --locked-mode
+          dotnet tool restore
+
+      - name: Build Backend solution (Release, warnings as errors)
+        run: dotnet build FarmBovi.sln --configuration Release --no-restore -warnaserror
+
+      - name: Verify zero pending EF Core model changes
+        env:
+          ASPNETCORE_ENVIRONMENT: "Testing"
+          ConnectionStrings__FarmBovi: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
+          Jwt__SigningKey: "ci-ephemeral-migrations-validation-key-32-bytes"
+        run: >-
+          dotnet ef migrations has-pending-model-changes
+          --project BackEnd/FarmBovi.Api.csproj
+          --configuration Release
+          --no-build
+
+      - name: Generate idempotent EF Core migration SQL script
+        env:
+          ASPNETCORE_ENVIRONMENT: "Testing"
+          ConnectionStrings__FarmBovi: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
+          Jwt__SigningKey: "ci-ephemeral-migrations-validation-key-32-bytes"
+        run: >-
+          dotnet ef migrations script --idempotent
+          --project BackEnd/FarmBovi.Api.csproj
+          --configuration Release
+          --no-build
+          --output artifacts/migrations/idempotent.sql
+
+      - name: Run database integrity, fresh vs incremental upgrade & rollback tests
+        env:
+          FARMBOVI_REQUIRE_REAL_DB: "true"
+          FARMBOVI_TEST_CONNECTION: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
+        run: >-
+          dotnet test BackEnd.Tests/BackEnd.Tests.csproj
+          --configuration Release
+          --no-build
+          --filter "FullyQualifiedName~DatabaseIntegrityAuditTests|FullyQualifiedName~MariaDbDatabaseIntegrityIntegrationTests|FullyQualifiedName~MySqlIntegrationTests"
+          --logger "trx;LogFileName=migrations-integrity.trx"
+          --results-directory artifacts/test-results/migrations
+
+      - name: Publish Migrations summary report
+        if: always()
+        run: >-
+          node scripts/ci/generate-ci-summary.mjs
+          --title "EF Core Migrations & DB Integrity"
+          --trx artifacts/test-results/migrations/migrations-integrity.trx
+
+      - name: Upload idempotent SQL & migration test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ef-migrations-sql-and-reports
+          path: |
+            artifacts/migrations/idempotent.sql
+            artifacts/test-results/migrations/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  contract-validation:
+    name: API & Sync Contract Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: |
+            BackEnd/packages.lock.json
+            BackEnd.Tests/packages.lock.json
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+
+      - name: Restore & build Backend solution
+        run: |
+          dotnet restore FarmBovi.sln --locked-mode
+          dotnet build FarmBovi.sln --configuration Release --no-restore -warnaserror
+
+      - name: Validate Backend OpenAPI v1, ProblemDetails & Sync contracts
+        run: >-
+          dotnet test BackEnd.Tests/BackEnd.Tests.csproj
+          --configuration Release
+          --no-build
+          --filter "FullyQualifiedName~ApiContractUnificationTests|FullyQualifiedName~ContractsValidationAndProblemDetailsTests|FullyQualifiedName~SyncPushAndAuditTests|FullyQualifiedName~SyncPullTests|FullyQualifiedName~SyncReconciliationTests"
+          --logger "trx;LogFileName=api-contracts.trx"
+          --results-directory artifacts/test-results/contracts
+
+      - name: Install Frontend dependencies & validate Frontend/Backend contract alignment
+        working-directory: FrontEnd
+        run: |
+          npm ci
+          npx vitest run \
+            src/lib/api-contract.test.ts \
+            src/services/sync/push-pull.e2e.test.ts \
+            src/services/sync/reconciliation.e2e.test.ts \
+            src/services/livestock-module-integration.e2e.test.ts \
+            --reporter=default \
+            --reporter=junit \
+            --outputFile.junit=../artifacts/test-results/contracts/frontend-contracts.junit.xml
+
+      - name: Publish Contract Validation summary report
+        if: always()
+        run: >-
+          node scripts/ci/generate-ci-summary.mjs
+          --title "API & Sync Contract Validation"
+          --trx artifacts/test-results/contracts/api-contracts.trx
+          --junit artifacts/test-results/contracts/frontend-contracts.junit.xml
+
+      - name: Upload Contract Validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-validation-reports
+          path: artifacts/test-results/contracts/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  dependency-and-secret-audit:
+    name: Dependency & Secret Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          cache: true
+          cache-dependency-path: |
+            BackEnd/packages.lock.json
+            BackEnd.Tests/packages.lock.json
+
+      - name: Verify CI pipeline & branch-protection ruleset alignment
+        run: node --test scripts/ci/ci-quality-gates.test.mjs
+
+      - name: Scan repository for hardcoded secrets & forbidden config files
+        run: node scripts/ci/check-secrets.mjs --report artifacts/reports/secret-scan-report.json
+
+      - name: GitHub Dependency Review (Pull Requests)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+      - name: Audit Frontend npm dependencies (fail on High/Critical)
+        working-directory: FrontEnd
+        run: |
+          mkdir -p ../artifacts/reports
+          npm audit --audit-level=high --json > ../artifacts/reports/npm-audit-report.json
+
+      - name: Restore & audit Backend NuGet dependencies (fail on High/Critical)
+        run: |
+          dotnet restore FarmBovi.sln --locked-mode
+          node scripts/ci/check-dotnet-vulnerabilities.mjs --report artifacts/reports/dotnet-vulnerabilities-report.json
+
+      - name: Publish Security & Dependency Audit summary report
+        if: always()
+        run: >-
+          node scripts/ci/generate-ci-summary.mjs
+          --title "Dependency & Secret Security Audit"
+          --secret-report artifacts/reports/secret-scan-report.json
+          --dotnet-audit-report artifacts/reports/dotnet-vulnerabilities-report.json
+          --npm-audit-report artifacts/reports/npm-audit-report.json
+
+      - name: Upload Security & Dependency Audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-and-dependency-audit-reports
+          path: artifacts/reports/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  ci-quality-gate:
+    name: CI Quality Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - frontend-quality-and-build
+      - backend-mysql-tests
+      - backend-mariadb-tests
+      - migrations-and-db-integrity
+      - contract-validation
+      - dependency-and-secret-audit
+    steps:
+      - name: Enforce all mandatory quality gates passed
+        env:
+          RES_FRONTEND: ${{ needs.frontend-quality-and-build.result }}
+          RES_MYSQL: ${{ needs.backend-mysql-tests.result }}
+          RES_MARIADB: ${{ needs.backend-mariadb-tests.result }}
+          RES_MIGRATIONS: ${{ needs.migrations-and-db-integrity.result }}
+          RES_CONTRACTS: ${{ needs.contract-validation.result }}
+          RES_SECURITY: ${{ needs.dependency-and-secret-audit.result }}
+        run: |
+          {
+            echo "## FarmBovi CI Quality Gate"
+            echo ""
+            echo "| Verificación Obligatoria | Estado |"
+            echo "|---|---|"
+            echo "| Frontend Quality, Tests & PWA Build | ${RES_FRONTEND} |"
+            echo "| Backend Build, Tests & Coverage (MySQL 8.0) | ${RES_MYSQL} |"
+            echo "| Backend Build, Tests & Coverage (MariaDB 11) | ${RES_MARIADB} |"
+            echo "| EF Core Migrations & DB Integrity | ${RES_MIGRATIONS} |"
+            echo "| API & Sync Contract Validation | ${RES_CONTRACTS} |"
+            echo "| Dependency & Secret Security Audit | ${RES_SECURITY} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for gate in \
+            "frontend-quality-and-build:${RES_FRONTEND}" \
+            "backend-mysql-tests:${RES_MYSQL}" \
+            "backend-mariadb-tests:${RES_MARIADB}" \
+            "migrations-and-db-integrity:${RES_MIGRATIONS}" \
+            "contract-validation:${RES_CONTRACTS}" \
+            "dependency-and-secret-audit:${RES_SECURITY}"; do
+            name="${gate%%:*}"
+            status="${gate##*:}"
+            if [[ "${status}" != "success" ]]; then
+              echo "Quality Gate bloqueado: '${name}' finalizó con estado '${status}'." >&2
+              exit 1
+            fi
+          done
+
+          echo "Todos los quality gates obligatorios fueron superados."

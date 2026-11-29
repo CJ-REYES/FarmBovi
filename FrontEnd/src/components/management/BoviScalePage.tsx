@@ -421,12 +421,41 @@ export default function BoviScalePage() {
   }, []);
 
   useEffect(() => {
-    void loadPendingOfflineJobs();
-  }, [loadPendingOfflineJobs]);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const jobs = await BoviScaleAnalysisService.getPendingOfflineRequests();
+        if (!cancelled) setPendingOfflineJobs(jobs);
+      } catch {
+        if (!cancelled) setPendingOfflineJobs([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
-    void loadAnimalWeighings(selectedCattleId);
-  }, [selectedCattleId, loadAnimalWeighings]);
+    let cancelled = false;
+    void (async () => {
+      if (!selectedCattleId) {
+        if (!cancelled) setAnimalWeighings([]);
+        return;
+      }
+      if (!cancelled) setLoadingWeighings(true);
+      try {
+        const rows = await WeighingRepository.getByCattleId(selectedCattleId);
+        if (!cancelled) setAnimalWeighings(rows);
+      } catch {
+        if (!cancelled) setAnimalWeighings([]);
+      } finally {
+        if (!cancelled) setLoadingWeighings(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCattleId]);
 
   useEffect(() => {
     let previousFinishedAt = SyncScheduler.getSnapshot().lastCycleResult?.finishedAt ?? null;

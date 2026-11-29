@@ -1,7 +1,10 @@
 import { afterEach } from 'vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import 'fake-indexeddb/auto';
+
+// Evita falsos timeouts en runners CI de pocos núcleos cuando se ejecuta Vitest con cobertura V8 y carga lazy.
+configure({ asyncUtilTimeout: 5000 });
 
 afterEach(() => {
   cleanup();
