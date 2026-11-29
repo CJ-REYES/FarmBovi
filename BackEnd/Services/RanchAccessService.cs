@@ -103,7 +103,10 @@ public sealed class RanchAccessService(FarmDbContext db)
     public Task<bool> IsAdminAsync(Guid userId, Guid ranchId, CancellationToken ct) =>
         AdminRanchIds(userId).AnyAsync(id => id == ranchId, ct);
 
-    public async Task<IDbContextTransaction?> BeginMembershipMutationAsync(
+    public Task<bool> IsActiveAccountAsync(Guid userId, CancellationToken ct) =>
+        db.Usuarios.AsNoTracking().AnyAsync(u => u.IdUsuario == userId && u.Estado.ToLower() == "activo", ct);
+
+    public async Task<IDbContextTransaction?> BeginRanchAdministrationAsync(
         Guid ranchId, Guid actorId, Guid memberId, CancellationToken ct)
     {
         if (!db.Database.IsRelational()) return null;
@@ -111,8 +114,8 @@ public sealed class RanchAccessService(FarmDbContext db)
         var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         try
         {
-            // Todas las mutaciones toman primero las cuentas en el mismo orden. Así se estabilizan
-            // los permisos del actor y las membresías del destinatario también entre ranchos.
+            // Las mutaciones de membresía y el cierre del rancho bloquean primero las cuentas
+            // en el mismo orden y luego el rancho, incluso cuando llegan a distintas instancias.
             foreach (var userId in new[] { actorId, memberId }.Distinct().Order())
             {
                 await db.Database.SqlQuery<Guid>(
@@ -120,7 +123,7 @@ public sealed class RanchAccessService(FarmDbContext db)
                     .ToListAsync(ct);
             }
 
-            // El bloqueo de la fila del rancho protege el conteo entre instancias.
+            // La fila del rancho serializa la autorización, el conteo y la mutación de todo el conjunto.
             await db.Database.SqlQuery<Guid>(
                 $"SELECT `IdRancho` AS `Value` FROM `Rancho` WHERE `IdRancho` = {ranchId.ToString("D")} FOR UPDATE")
                 .ToListAsync(ct);
@@ -132,6 +135,19 @@ public sealed class RanchAccessService(FarmDbContext db)
             await transaction.DisposeAsync();
             throw;
         }
+    }
+
+    // El llamador mantiene el bloqueo del rancho y guarda esta baja junto con el cierre del rancho.
+    public async Task StageClosingMemberAsync(Guid ranchId, Guid actorId, DateTime now, CancellationToken ct)
+    {
+        var membership = await db.UsuarioRanchos.SingleOrDefaultAsync(
+            ur => ur.IdRancho == ranchId && ur.IdUsuario == actorId && ur.FechaBaja == null, ct);
+        if (membership is null)
+            return;
+
+        membership.Estado = "Inactivo";
+        membership.FechaBaja = membership.FechaAlta > now ? membership.FechaAlta : now;
+        membership.VersionRegistro++;
     }
 
     /// <summary>
@@ -176,9 +192,7 @@ public sealed class RanchAccessService(FarmDbContext db)
         if (targetUserId == actorId)
             return true;
 
-        var targetAccountActive = await db.Usuarios.AsNoTracking()
-            .AnyAsync(u => u.IdUsuario == targetUserId && u.Estado.ToLower() == "activo", ct);
-        if (!targetAccountActive)
+        if (!await IsActiveAccountAsync(targetUserId, ct))
             return false;
 
         var adminRanchIds = await AdminRanchIds(actorId).Distinct().ToListAsync(ct);

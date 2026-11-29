@@ -154,6 +154,7 @@ public sealed partial class SincronizacionController(
     /// Recibe y aplica una operación de sincronización Push de forma transaccional e idempotente.
     /// </summary>
     [HttpPost("operaciones")]
+    [RanchAdministrationContention]
     [ProducesResponseType(typeof(OperacionSyncResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(OperacionSyncResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
@@ -161,6 +162,7 @@ public sealed partial class SincronizacionController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ConflictoSyncResponse), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> RecibirOperacion([FromBody] OperacionSyncRequest request, CancellationToken ct)
     {
         var (idUsuarioJwt, authError) = await ValidateAuthenticatedUserAsync(ct);
@@ -772,10 +774,17 @@ public sealed partial class SincronizacionController(
             return this.ValidationError("Debe enviar la versión del registro (versionBase >= 1) para validar concurrencia.", nameof(OperacionSyncRequest.VersionBase));
 
         var idRegistro = request.IdRegistro.Value;
+        var isRanchClosure = entidadNormalizada == nameof(Rancho) && operacionEstandar == "Eliminar";
+        var access = new RanchAccessService(db);
 
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
+        await using var tx = isRanchClosure
+            ? await access.BeginRanchAdministrationAsync(request.IdRancho, idUsuarioJwt, idUsuarioJwt, ct)
+            : db.Database.IsRelational()
+                ? await db.Database.BeginTransactionAsync(ct)
+                : null;
+
+        if (isRanchClosure && !await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
+            return this.ForbiddenProblem("Solo un administrador activo puede cerrar el rancho.");
 
         // Reverificación transaccional entre instancias antes de evaluar versión
         var yaRegistrada = await db.RegistrosSyncServidor.AsNoTracking()
@@ -937,14 +946,7 @@ public sealed partial class SincronizacionController(
             if (existente is Rancho ranchoEliminado)
             {
                 ranchoEliminado.Estado = "Inactivo";
-                var ownMemberships = await db.UsuarioRanchos
-                    .Where(ur => ur.IdRancho == ranchoEliminado.IdRancho && ur.IdUsuario == idUsuarioJwt && ur.FechaBaja == null)
-                    .ToListAsync(ct);
-                foreach (var membership in ownMemberships)
-                {
-                    membership.Estado = "Inactivo";
-                    membership.FechaBaja = ahora;
-                }
+                await access.StageClosingMemberAsync(ranchoEliminado.IdRancho, idUsuarioJwt, ahora, ct);
             }
         }
 
@@ -1013,7 +1015,7 @@ public sealed partial class SincronizacionController(
                 CamposModificados: camposConflicto,
                 EstadoServidor: docActual.RootElement.Clone()));
         }
-        catch (DbUpdateException ex)
+        catch (DbUpdateException ex) when (!isRanchClosure || !RanchAdministrationContentionAttribute.IsLockContention(ex))
         {
             db.ClearPendingPushMetadata();
             if (tx is not null) await tx.RollbackAsync(ct);

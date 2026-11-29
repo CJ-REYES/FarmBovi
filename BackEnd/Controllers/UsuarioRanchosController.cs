@@ -10,6 +10,7 @@ namespace FarmBovi.Api.Controllers;
 [ApiController]
 [Route("api/usuario-ranchos")]
 [RanchScope(RanchResource.UsuarioRancho, AdminForCreate = true, AdminForUpdateDelete = true)]
+[RanchAdministrationContention]
 public sealed class UsuarioRanchosController(
     FarmDbContext db,
     IDeviceSessionService sessionService) : ControllerBase
@@ -62,6 +63,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<UsuarioRanchoResponseDto>> Create(
         [FromServices] RanchAccessService access,
         UsuarioRanchoCreateDto dto,
@@ -75,7 +77,7 @@ public sealed class UsuarioRanchosController(
         if (!await access.IsAdminAsync(actorId.Value, dto.IdRancho, ct))
             return this.ForbiddenProblem("No tienes permisos de administrador sobre el rancho indicado.");
 
-        await using var transaction = await access.BeginMembershipMutationAsync(dto.IdRancho, actorId.Value, dto.IdUsuario, ct);
+        await using var transaction = await access.BeginRanchAdministrationAsync(dto.IdRancho, actorId.Value, dto.IdUsuario, ct);
         if (!await access.IsAdminAsync(actorId.Value, dto.IdRancho, ct))
             return this.ForbiddenProblem("No tienes permisos de administrador sobre el rancho indicado.");
 
@@ -135,7 +137,7 @@ public sealed class UsuarioRanchosController(
                     existingPair, canonicalRole, canonicalStatus, dto.FechaAlta, dto.FechaBaja, ct);
                 if (transaction is not null) await transaction.CommitAsync(ct);
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
             {
                 return this.ConflictProblem("No se pudo reactivar la membresía por un conflicto con un registro existente.");
             }
@@ -161,7 +163,7 @@ public sealed class UsuarioRanchosController(
             await db.SaveChangesAsync(ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
         {
             if (transaction is not null) await transaction.RollbackAsync(ct);
             var collision = await db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
@@ -190,6 +192,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Update(
         [FromServices] RanchAccessService access,
         Guid id,
@@ -203,7 +206,7 @@ public sealed class UsuarioRanchosController(
         var membership = await FindMembershipAsync(id, ct);
         if (membership is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
 
-        await using var transaction = await access.BeginMembershipMutationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
+        await using var transaction = await access.BeginRanchAdministrationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
         var item = await db.UsuarioRanchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
@@ -246,7 +249,7 @@ public sealed class UsuarioRanchosController(
         if (!willRemainActiveAdmin && await RemovesLastAdminAsync(access, item, ct))
         {
             return this.ConflictProblem(
-                "No se puede degradar ni desactivar al último administrador activo del rancho.");
+                "No se puede degradar ni desactivar al último administrador activo del rancho.", "LAST_ACTIVE_RANCH_ADMIN");
         }
 
         try
@@ -254,7 +257,7 @@ public sealed class UsuarioRanchosController(
             await ApplyMembershipChangeAsync(item, canonicalRole, canonicalStatus, dto.FechaAlta, dto.FechaBaja, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
         {
             return this.ConflictProblem("No se pudo actualizar la membresía por un conflicto con un registro existente.");
         }
@@ -268,6 +271,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Delete(
         [FromServices] RanchAccessService access,
         Guid id,
@@ -280,7 +284,7 @@ public sealed class UsuarioRanchosController(
         var membership = await FindMembershipAsync(id, ct);
         if (membership is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
 
-        await using var transaction = await access.BeginMembershipMutationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
+        await using var transaction = await access.BeginRanchAdministrationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
         var item = await db.UsuarioRanchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
@@ -289,7 +293,7 @@ public sealed class UsuarioRanchosController(
         if (await RemovesLastAdminAsync(access, item, ct))
         {
             return this.ConflictProblem(
-                "No se puede revocar ni eliminar al último administrador activo del rancho.");
+                "No se puede revocar ni eliminar al último administrador activo del rancho.", "LAST_ACTIVE_RANCH_ADMIN");
         }
 
         if (item.Estado == "Inactivo" && item.FechaBaja is not null)
@@ -305,7 +309,7 @@ public sealed class UsuarioRanchosController(
             await LogMembershipChangeAsync(item, "RANCH_PERMISSION_REVOKED", "Membresía revocada", ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
         {
             return this.ConflictProblem("No se pudo revocar la asignación usuario-rancho por una restricción de integridad.");
         }

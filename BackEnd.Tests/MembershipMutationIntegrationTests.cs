@@ -1,4 +1,3 @@
-using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -8,82 +7,15 @@ using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace FarmBovi.Tests;
 
 [Collection("MySqlIntegration")]
-public sealed class MembershipMutationIntegrationTests
+public sealed partial class MembershipMutationIntegrationTests
 {
     private const string Password = "PruebaMembresia123!";
-
-    [MySqlIntegrationFact]
-    public async Task MutacionesHttpConcurrentes_ConservanUnAdministradorEfectivo()
-    {
-        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("membership_race");
-        try
-        {
-            await using var db = MySqlTestHelper.CreateContext(connection);
-            await db.Database.MigrateAsync();
-            var firstAdmin = AddUser(db, "Administradora Uno");
-            var secondAdmin = AddUser(db, "Administrador Dos");
-            var ranch = AddRanch(db, firstAdmin, "Rancho compartido");
-            var firstMembership = AddMembership(db, firstAdmin, ranch, "Admin");
-            var secondMembership = AddMembership(db, secondAdmin, ranch, "Admin");
-            await db.SaveChangesAsync();
-
-            var requests = new RanchLockRequests();
-            using var api = new FarmBoviApiFactory(connection);
-            using var server = api.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
-                services.ConfigureDbContext<FarmDbContext>(options => options.AddInterceptors(requests))));
-            using var first = await LoginAsync(server, firstAdmin, "race-admin-uno");
-            using var second = await LoginAsync(server, secondAdmin, "race-admin-dos");
-
-            using var accountUpdate = await first.PutAsJsonAsync($"/api/usuarios/{secondAdmin.IdUsuario}",
-                new UsuarioRequest(secondAdmin.Nombre, secondAdmin.Correo, null, "Inactivo"));
-            Assert.Equal(HttpStatusCode.Forbidden, accountUpdate.StatusCode);
-
-            Task<HttpResponseMessage> firstMutation;
-            Task<HttpResponseMessage> secondMutation;
-            Task reached;
-            await using (var blocker = await db.Database.BeginTransactionAsync())
-            {
-                await db.Database.SqlQuery<Guid>(
-                    $"SELECT `IdRancho` AS `Value` FROM `Rancho` WHERE `IdRancho` = {ranch.IdRancho.ToString("D")} FOR UPDATE")
-                    .ToListAsync();
-
-                firstMutation = first.DeleteAsync($"/api/usuario-ranchos/{firstMembership.IdUsuarioRancho}");
-                secondMutation = second.PutAsJsonAsync($"/api/usuario-ranchos/{secondMembership.IdUsuarioRancho}",
-                    new { secondMembership.IdUsuario, secondMembership.IdRancho, Rol = "Consulta", Estado = "Activo" });
-                reached = await Task.WhenAny(requests.BothStarted, Task.Delay(TimeSpan.FromSeconds(10)));
-                await blocker.RollbackAsync();
-            }
-
-            await Task.WhenAll(firstMutation, secondMutation);
-            using var firstResponse = await firstMutation;
-            using var secondResponse = await secondMutation;
-            Assert.Same(requests.BothStarted, reached);
-            var statuses = new[] { firstResponse.StatusCode, secondResponse.StatusCode };
-            Assert.Contains(HttpStatusCode.NoContent, statuses);
-            Assert.Contains(HttpStatusCode.Conflict, statuses);
-
-            var effectiveAdmins = await (from membership in db.UsuarioRanchos.AsNoTracking()
-                                         join user in db.Usuarios.AsNoTracking() on membership.IdUsuario equals user.IdUsuario
-                                         where membership.IdRancho == ranch.IdRancho && membership.Rol == "Admin" &&
-                                               membership.Estado == "Activo" && membership.FechaBaja == null && user.Estado == "Activo"
-                                         select membership.IdUsuario).ToListAsync();
-            Assert.Single(effectiveAdmins);
-            Assert.Equal(2, await db.SesionesDispositivo.CountAsync(s => s.Estado == "Activa"));
-        }
-        finally
-        {
-            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
-        }
-    }
 
     [MySqlIntegrationFact]
     public async Task BajaHttp_ConservaSesionYRanchoAjeno_YReactivacionEsCoherente()
@@ -361,25 +293,5 @@ public sealed class MembershipMutationIntegrationTests
         var membership = new UsuarioRancho { IdUsuario = user.IdUsuario, IdRancho = ranch.IdRancho, Rol = role, Estado = "Activo" };
         db.UsuarioRanchos.Add(membership);
         return membership;
-    }
-
-    private sealed class RanchLockRequests : DbCommandInterceptor
-    {
-        private readonly TaskCompletionSource _bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _count;
-
-        public Task BothStarted => _bothStarted.Task;
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
-            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            if (command.CommandText.Contains("FROM `Rancho` WHERE", StringComparison.Ordinal) &&
-                command.CommandText.Contains("FOR UPDATE", StringComparison.Ordinal) && Interlocked.Increment(ref _count) == 2)
-            {
-                _bothStarted.TrySetResult();
-            }
-
-            return ValueTask.FromResult(result);
-        }
     }
 }
