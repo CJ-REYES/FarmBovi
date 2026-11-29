@@ -22,7 +22,7 @@ const RECONNECTED_TOAST_DURATION_MS = 5500;
 
 export default function PwaStatus() {
   const { isOnline, state, counts, totalPendingWork } = useSyncStatus();
-  const { updateAvailable, swVersion, applyUpdate } = usePwaUpdate();
+  const { updateAvailable, swVersion, pendingApplyAfterSync, applyUpdate } = usePwaUpdate();
   const { canInstall, isInstalled, promptInstall } = useInstallPrompt();
 
   const [showInstallBanner, setShowInstallBanner] = useState<boolean>(true);
@@ -262,9 +262,11 @@ export default function PwaStatus() {
           <button
             type="button"
             onClick={handleUpdateApp}
-            className="flex items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white text-[12px] font-semibold px-3 py-1.5 rounded-md transition-colors shrink-0"
+            disabled={pendingApplyAfterSync}
+            className="flex items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white text-[12px] font-semibold px-3 py-1.5 rounded-md transition-colors shrink-0 disabled:opacity-60"
           >
-            <RefreshCw size={14} /> Actualizar
+            <RefreshCw size={14} className={pendingApplyAfterSync ? 'animate-spin' : ''} />{' '}
+            {pendingApplyAfterSync ? 'Esperando sync…' : 'Actualizar'}
           </button>
         </div>
       )}

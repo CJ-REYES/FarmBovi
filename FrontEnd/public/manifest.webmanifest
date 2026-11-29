@@ -15,13 +15,20 @@
   ],
   "orientation": "any",
   "theme_color": "#143A2E",
-  "background_color": "#FFFFFF",
+  "background_color": "#143A2E",
+  "prefer_related_applications": false,
   "categories": [
     "business",
     "productivity",
     "utilities"
   ],
   "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "/icons/pwa-192.png",
       "sizes": "192x192",

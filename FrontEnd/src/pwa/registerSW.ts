@@ -1,4 +1,7 @@
 import { PwaUpdateManager } from './update-manager';
+import { SyncScheduler } from '../services/sync/sync-scheduler';
+
+const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hora
 
 let registeredOnce = false;
 
@@ -23,6 +26,19 @@ async function queryWorkerVersion(worker: ServiceWorker | null): Promise<string 
     } catch {
       window.clearTimeout(timeoutId);
       resolve(null);
+    }
+  });
+}
+
+function reloadSafelyAfterSync(): void {
+  if (!SyncScheduler.getSnapshot().isSyncing) {
+    window.location.reload();
+    return;
+  }
+  const unsubscribe = SyncScheduler.subscribe(() => {
+    if (!SyncScheduler.getSnapshot().isSyncing) {
+      unsubscribe();
+      window.location.reload();
     }
   });
 }
@@ -53,15 +69,18 @@ export function registerGanaBiviServiceWorker(): void {
 
   registeredOnce = true;
 
-  // Nota: los mensajes `BACKGROUND_SYNC_REQUESTED` enviados por src/pwa/sw.ts los atiende
-  // directamente `SyncScheduler.start()` para respetar sesión activa, rate limiting y aislamiento.
+  // Capturar si ya existía un controlador previo antes de registrar:
+  // evita recargar inesperadamente la página durante la PRIMERA instalación (`clients.claim()`),
+  // pero garantiza recarga limpia cuando una nueva versión reemplaza a una versión anterior.
+  const hadInitialController = Boolean(navigator.serviceWorker.controller);
 
-  // Recargar una única vez cuando el nuevo Service Worker toma el control tras SKIP_WAITING
+  // Recargar una única vez cuando un nuevo Service Worker reemplaza al controlador anterior,
+  // esperando a que termine cualquier sincronización activa para no interrumpir operaciones locales.
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
+    if (!hadInitialController || refreshing) return;
     refreshing = true;
-    window.location.reload();
+    reloadSafelyAfterSync();
   });
 
   const performRegistration = () => {
@@ -69,7 +88,8 @@ export function registerGanaBiviServiceWorker(): void {
       PwaUpdateManager.setRegistering();
       try {
         const registration = await navigator.serviceWorker.register('/sw.js', {
-          scope: '/'
+          scope: '/',
+          updateViaCache: 'none'
         });
 
         const activeVersion = await queryWorkerVersion(
@@ -95,12 +115,23 @@ export function registerGanaBiviServiceWorker(): void {
           });
         });
 
-        // Verificar actualizaciones de forma discreta al regresar a primer plano
+        // Verificar actualizaciones de forma discreta al regresar a primer plano,
+        // al recuperar conectividad y periódicamente para impedir versiones obsoletas indefinidas.
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') {
             void PwaUpdateManager.checkForUpdates();
           }
         });
+
+        window.addEventListener('online', () => {
+          void PwaUpdateManager.checkForUpdates();
+        });
+
+        window.setInterval(() => {
+          if (document.visibilityState === 'visible' && navigator.onLine) {
+            void PwaUpdateManager.checkForUpdates();
+          }
+        }, UPDATE_CHECK_INTERVAL_MS);
       } catch (err) {
         const msg =
           err instanceof Error

@@ -8,6 +8,12 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkOnly, StaleWhileRevalidate } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
+import {
+  isCacheableFontRequest,
+  isCacheablePublicStaticAsset,
+  isPrivateOrApiRequest,
+  type SwRequestDescriptor
+} from './cache-policy';
 
 declare global {
   interface Window {
@@ -62,42 +68,68 @@ interface CustomServiceWorkerScope {
   ): void;
 }
 
-const SW_VERSION = 'ganabivi-sw-4.0.0';
+const SW_VERSION = 'ganabivi-sw-4.1.0';
 const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v4';
 const FONT_ASSETS_CACHE = 'ganabivi-fonts-v4';
 const EXPECTED_CACHES = new Set<string>([STATIC_ASSETS_CACHE, FONT_ASSETS_CACHE]);
 
 const sw = self as unknown as CustomServiceWorkerScope;
 
-function isPrivateOrApiRequest(url: URL, request: Request): boolean {
-  if (request.method !== 'GET') return true;
-  if (request.headers.has('authorization')) return true;
-  if (url.pathname.startsWith('/api/')) return true;
-  if (url.pathname === '/health' || url.pathname.startsWith('/auth/')) return true;
-  return false;
+function toDescriptor(url: URL, request: Request): SwRequestDescriptor {
+  return {
+    url,
+    method: request.method,
+    destination: request.destination,
+    hasAuthorizationHeader: request.headers.has('authorization')
+  };
 }
 
 // 1. Precache del App Shell, tipografías locales, iconos y marca inyectados por vite-plugin-pwa
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
-// 2. Fallback de navegación SPA offline para React Router (excluye API, sonda y control PWA)
-const navigationHandler = createHandlerBoundToURL('/index.html');
-const navigationRoute = new NavigationRoute(navigationHandler, {
-  denylist: [/^\/api\//, /^\/auth\//, /^\/health$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/]
+// 2. Fallback de navegación SPA offline para React Router (excluye API, auth, sonda y control PWA).
+//    Garantiza que la PWA abra sin conexión tras la primera carga precacheada.
+const appShellHandler = createHandlerBoundToURL('/index.html');
+const resilientNavigationHandler: ConstructorParameters<typeof NavigationRoute>[0] = async (
+  options
+) => {
+  try {
+    return await appShellHandler(options);
+  } catch {
+    return new Response(
+      '<!doctype html><html lang="es-MX"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" /><title>GanaBivi · Sin conexión</title></head><body style="margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#143A2E;color:#fff;font-family:system-ui,sans-serif;padding:24px;text-align:center"><div><h1 style="margin:0 0 8px">GanaBivi sin conexión</h1><p style="margin:0 0 16px;opacity:.85">Tus registros locales siguen seguros en IndexedDB. Recarga cuando tengas señal para actualizar la aplicación.</p><button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:8px;background:#E8B24D;color:#143A2E;font-weight:700;cursor:pointer">Reintentar</button></div></body></html>',
+      {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      }
+    );
+  }
+};
+
+const navigationRoute = new NavigationRoute(resilientNavigationHandler, {
+  denylist: [
+    /^\/api\//,
+    /^\/auth\//,
+    /^\/uploads\//,
+    /^\/private\//,
+    /^\/health$/,
+    /^\/sw\.js$/,
+    /^\/manifest\.webmanifest$/
+  ]
 });
 registerRoute(navigationRoute);
 
-// 3. Política estricta NetworkOnly para /api/*, /auth/* y toda solicitud con credenciales/mutación.
-// Nunca se cachean respuestas 401, 403 ni datos privados del backend en Cache Storage.
+// 3. Política estricta NetworkOnly para /api/*, /auth/*, /uploads/* y toda solicitud con credenciales/mutación.
+//    Nunca se cachean respuestas 401, 403 ni datos privados del backend en Cache Storage.
 registerRoute(
-  ({ url, request }) => isPrivateOrApiRequest(url, request),
+  ({ url, request }) => isPrivateOrApiRequest(toDescriptor(url, request)),
   new NetworkOnly()
 );
 
 // 4. Caché controlada para fuentes tipográficas públicas (solo respuestas 200 válidas)
 registerRoute(
-  ({ request, url }) => !isPrivateOrApiRequest(url, request) && request.destination === 'font',
+  ({ request, url }) => isCacheableFontRequest(toDescriptor(url, request)),
   new CacheFirst({
     cacheName: FONT_ASSETS_CACHE,
     plugins: [
@@ -113,9 +145,7 @@ registerRoute(
 // 5. Caché controlada únicamente para imágenes y hojas de estilo públicas del mismo origen (solo HTTP 200)
 registerRoute(
   ({ request, url }) =>
-    url.origin === sw.location.origin &&
-    !isPrivateOrApiRequest(url, request) &&
-    (request.destination === 'image' || request.destination === 'style'),
+    isCacheablePublicStaticAsset(toDescriptor(url, request), sw.location.origin),
   new StaleWhileRevalidate({
     cacheName: STATIC_ASSETS_CACHE,
     plugins: [
@@ -147,7 +177,7 @@ sw.addEventListener('activate', (event: SwExtendableEvent) => {
   );
 });
 
-// 7. Control explícito de actualizaciones seguras (SKIP_WAITING solo a petición del usuario)
+// 7. Control explícito de actualizaciones seguras (SKIP_WAITING solo cuando la app confirma que no interrumpe trabajo)
 sw.addEventListener('message', (event: SwMessageEvent) => {
   const data = event.data as { type?: string } | undefined;
   if (!data?.type) return;
