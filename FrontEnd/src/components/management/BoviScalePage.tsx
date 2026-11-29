@@ -27,6 +27,7 @@ import { WeighingRepository } from '../../lib/database/repositories/weighing.rep
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../../lib/database/schema';
 import { BoviScaleAnalysisService } from '../../services/boviscale-analysis.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import {
   PermissionsManagerService,
   type ManagedPermissionState
@@ -1477,9 +1478,7 @@ export default function BoviScalePage() {
                         {w.observaciones ? ` · ${w.observaciones}` : ''}
                       </p>
                     </div>
-                    <span className="text-[11px] font-semibold text-status-success shrink-0">
-                      {w.syncStatus === 'synced' ? 'Confirmado' : 'Pendiente sync'}
-                    </span>
+                    <RecordSyncBadge syncStatus={w.syncStatus} className="shrink-0" />
                   </li>
                 ))}
               </ul>

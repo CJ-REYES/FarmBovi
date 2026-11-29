@@ -6,6 +6,10 @@ import { db } from '../../lib/database/db';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { usePwaUpdate } from '../../hooks/usePwaUpdate';
 import {
+  explainSyncError,
+  formatLastConfirmedSync
+} from '../../services/sync/sync-status-presenter';
+import {
   OfflineInventoryService,
   type OfflineInventorySnapshot
 } from '../../services/offline-inventory.service';
@@ -59,11 +63,13 @@ export default function SyncStatusPanel() {
     stateLabel,
     connectivityState,
     connectivityLabel,
+    syncState,
     syncStateLabel,
     statusDetail,
     isOnline,
     isSyncing,
     counts,
+    statusRevision,
     lastCompletedSyncAt,
     lastCycleResult,
     triggerManualSync,
@@ -129,13 +135,13 @@ export default function SyncStatusPanel() {
     void syncView();
     const interval = window.setInterval(() => {
       void syncView();
-    }, 4000);
+    }, 10000);
 
     return () => {
       active = false;
       window.clearInterval(interval);
     };
-  }, []);
+  }, [statusRevision]);
 
   const handleManualSync = async () => {
     await triggerManualSync();
@@ -202,9 +208,7 @@ export default function SyncStatusPanel() {
     }
   };
 
-  const formattedLastSync = lastCompletedSyncAt
-    ? new Date(lastCompletedSyncAt).toLocaleString()
-    : 'Aún sin ciclo completo confirmado';
+  const formattedLastSync = formatLastConfirmedSync(lastCompletedSyncAt);
 
   const pullAppliedTotal = lastCycleResult
     ? lastCycleResult.pull.reduce((acc, item) => acc + item.appliedCount, 0)
@@ -214,7 +218,12 @@ export default function SyncStatusPanel() {
     : 0;
 
   return (
-    <div className="bg-surface-white border border-border-light rounded-xl p-5 shadow-sm space-y-4">
+    <div
+      data-testid="sync-status-panel"
+      data-connectivity-state={connectivityState}
+      data-sync-state={syncState}
+      className="bg-surface-white border border-border-light rounded-xl p-5 shadow-sm space-y-4"
+    >
       {/* Encabezado con estado global real */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border-light pb-3">
         <div className="space-y-1">
@@ -333,34 +342,54 @@ export default function SyncStatusPanel() {
         </div>
       )}
 
-      {/* Métricas completas de sincronización (FE-05) */}
+      {/* Métricas completas de sincronización (fuente única: useSyncStatus) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
         <div className="p-3 rounded-lg bg-surface-secondary/50 border border-border-light">
           <p className="text-[11px] text-brand-slate/65 font-medium">Operaciones pendientes</p>
-          <p className="text-[18px] font-bold text-brand-slate mt-0.5">
+          <p className="text-[18px] font-bold text-brand-slate mt-0.5" data-testid="panel-pending-ops">
             {counts.pendingOperationsCount}
           </p>
+          {counts.pendingOperationsCount > 0 && (
+            <p className="text-[10px] text-brand-slate/60 mt-0.5 leading-tight">
+              {[
+                counts.queuedPendingOperationsCount > 0
+                  ? `${counts.queuedPendingOperationsCount} en cola`
+                  : null,
+                counts.processingOperationsCount > 0
+                  ? `${counts.processingOperationsCount} en proceso`
+                  : null,
+                counts.retryableOperationsCount > 0
+                  ? `${counts.retryableOperationsCount} reintentable(s)`
+                  : null,
+                counts.unknownResultOperationsCount > 0
+                  ? `${counts.unknownResultOperationsCount} verificando`
+                  : null
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
         </div>
 
         <div className="p-3 rounded-lg bg-surface-secondary/50 border border-border-light">
           <p className="text-[11px] text-brand-slate/65 font-medium flex items-center gap-1">
             <CheckCircle2 size={12} className="text-status-success" /> Operaciones exitosas
           </p>
-          <p className="text-[18px] font-bold text-status-success mt-0.5">
+          <p className="text-[18px] font-bold text-status-success mt-0.5" data-testid="panel-confirmed-ops">
             {counts.confirmedOperationsCount}
           </p>
         </div>
 
         <div className="p-3 rounded-lg bg-surface-secondary/50 border border-border-light">
           <p className="text-[11px] text-brand-slate/65 font-medium">Operaciones fallidas</p>
-          <p className="text-[18px] font-bold text-status-error mt-0.5">
+          <p className="text-[18px] font-bold text-status-error mt-0.5" data-testid="panel-failed-ops">
             {counts.failedOperationsCount + counts.failedFilesCount}
           </p>
         </div>
 
         <div className="p-3 rounded-lg bg-surface-secondary/50 border border-border-light">
           <p className="text-[11px] text-brand-slate/65 font-medium">Conflictos activos</p>
-          <p className="text-[18px] font-bold text-purple-700 mt-0.5">
+          <p className="text-[18px] font-bold text-purple-700 mt-0.5" data-testid="panel-conflicts-count">
             {counts.pendingConflictsCount}
           </p>
         </div>
@@ -369,7 +398,7 @@ export default function SyncStatusPanel() {
           <p className="text-[11px] text-brand-slate/65 font-medium flex items-center gap-1">
             <FileImage size={12} /> Archivos pendientes
           </p>
-          <p className="text-[18px] font-bold text-brand-slate mt-0.5">
+          <p className="text-[18px] font-bold text-brand-slate mt-0.5" data-testid="panel-pending-files">
             {counts.pendingFilesCount}
           </p>
         </div>
@@ -539,29 +568,30 @@ export default function SyncStatusPanel() {
               const canRetry =
                 op.estado === 'failed' || op.estado === 'retryable' || op.estado === 'unknown_result';
               const canDiscard = op.estado === 'failed';
+              const showExplanation =
+                op.estado === 'failed' ||
+                op.estado === 'conflict' ||
+                op.estado === 'unknown_result' ||
+                op.estado === 'retryable';
+              const errorInfo = showExplanation ? explainSyncError(op) : null;
               return (
                 <div
                   key={op.idOperacion}
-                  className="flex items-center justify-between gap-3 p-2.5 bg-surface-secondary/60 rounded-lg border border-border-light text-[13px]"
+                  className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3 bg-surface-secondary/60 rounded-lg border border-border-light text-[13px]"
                 >
-                  <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
                     <div className="mt-0.5">{renderOperationIcon(op.estado)}</div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <p className="font-semibold text-brand-slate uppercase text-[11px]">
                         {op.tipoOperacion} : {op.entidad}
                       </p>
-                      <p
-                        className="text-[10px] font-mono text-brand-slate/55"
-                        title={`ID Operación: ${op.idOperacion}`}
-                      >
-                        Op: {op.idOperacion.slice(0, 8)}… · {new Date(op.fechaCreacion).toLocaleString()}
-                      </p>
-                      <p className="text-[11px] text-brand-slate/65 break-words">
-                        Intentos: {op.intentos}
-                        {op.ultimoCodigoHttp ? ` · HTTP ${op.ultimoCodigoHttp}` : ''}
-                        {op.categoriaError ? ` (${op.categoriaError})` : ''}
-                        {op.ultimoError ? ` — ${op.ultimoError}` : ''}
-                      </p>
+                      {errorInfo && (
+                        <div className="text-[11px] space-y-0.5">
+                          <p className="font-semibold text-brand-slate">{errorInfo.title}</p>
+                          <p className="text-brand-slate/80">{errorInfo.explanation}</p>
+                          <p className="text-brand-slate/65 italic">{errorInfo.guidance}</p>
+                        </div>
+                      )}
                       {op.erroresValidacion && Object.keys(op.erroresValidacion).length > 0 && (
                         <ul className="mt-1 space-y-0.5 text-[10px] text-status-error list-disc list-inside">
                           {Object.entries(op.erroresValidacion).map(([campo, msgs]) => (
@@ -573,11 +603,27 @@ export default function SyncStatusPanel() {
                       )}
                       {op.proximoIntento &&
                         (op.estado === 'retryable' || op.estado === 'unknown_result') && (
-                          <p className="text-[10px] text-brand-slate/50">
+                          <p className="text-[10px] text-brand-slate/55">
                             Próxima comprobación:{' '}
                             {new Date(op.proximoIntento).toLocaleTimeString()}
                           </p>
                         )}
+                      <details className="text-[10px] text-brand-slate/60">
+                        <summary className="cursor-pointer font-semibold hover:text-brand-slate">
+                          Ver detalle técnico (Op: {op.idOperacion.slice(0, 8)}…)
+                        </summary>
+                        <div className="mt-1 p-2 rounded bg-surface-white border border-border-light font-mono space-y-0.5 break-all">
+                          <p>idOperacion: {op.idOperacion}</p>
+                          <p>idEntidad: {op.idEntidad}</p>
+                          <p>Creada: {new Date(op.fechaCreacion).toLocaleString()}</p>
+                          <p>
+                            Intentos: {op.intentos}
+                            {op.ultimoCodigoHttp ? ` · HTTP ${op.ultimoCodigoHttp}` : ''}
+                            {op.categoriaError ? ` · ${op.categoriaError}` : ''}
+                          </p>
+                          {op.ultimoError && <p>Detalle servidor: {op.ultimoError}</p>}
+                        </div>
+                      </details>
                     </div>
                   </div>
 

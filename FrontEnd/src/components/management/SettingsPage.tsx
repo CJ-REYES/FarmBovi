@@ -20,6 +20,7 @@ import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
 import OfflineUnlockSetupCard from '../auth/OfflineUnlockSetupCard';
 import PwaInstallCard from '../pwa/PwaInstallCard';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import SyncStatusPanel from '../shared/SyncStatusPanel';
 
 type SettingsTab = 'rancho' | 'sincronizacion' | 'pwa' | 'seguridad-offline';
@@ -350,9 +351,7 @@ export default function SettingsPage() {
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-status-success/15 text-status-success">
                               {r.estado || 'Activo'}
                             </span>
-                            <span className="text-[10px] font-semibold text-brand-slate/55">
-                              {r.syncStatus === 'synced' ? 'Sincronizado' : 'Pendiente sync'}
-                            </span>
+                            <RecordSyncBadge syncStatus={r.syncStatus} />
                           </div>
                         </div>
                         <button

@@ -10,15 +10,14 @@ import {
   AlertOctagon,
   Eye,
   Trash2,
-  Scale,
-  CloudUpload,
-  CloudCheck
+  Scale
 } from 'lucide-react';
 import { CattleRepository } from '../../lib/database/repositories/cattle.repository';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { useBoviScaleJobs, type EnrichedBoviScaleJob } from '../../hooks/useBoviScaleJobs';
 import type { LocalCattle, WeighingJobState } from '../../lib/database/schema';
 import AnimalSelectField from '../shared/AnimalSelectField';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 
 function StoredBlobPreview({ blob, alt }: { blob?: Blob; alt: string }) {
   const previewUrl = useMemo(() => {
@@ -404,25 +403,13 @@ export default function BoviScalePage() {
                           IA: {meta.label}
                         </span>
 
-                        {/* Badge 2: Estado de sincronización del pesaje definitivo (solo si fue confirmado) */}
+                        {/* Badge 2: Estado de sincronización del pesaje definitivo (solo marcado sincronizado con confirmación real) */}
                         {job.estado === 'confirmado' && confirmedWeighing && (
-                          <span
-                            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                              confirmedWeighing.syncStatus === 'synced' || outboxState === 'confirmed'
-                                ? 'bg-status-success/10 text-status-success border-status-success/30'
-                                : 'bg-amber-500/10 text-amber-700 border-amber-500/30'
-                            }`}
-                          >
-                            {confirmedWeighing.syncStatus === 'synced' ? (
-                              <>
-                                <CloudCheck size={12} /> Pesaje Sincronizado
-                              </>
-                            ) : (
-                              <>
-                                <CloudUpload size={12} /> Pesaje Pendiente Sync
-                              </>
-                            )}
-                          </span>
+                          <RecordSyncBadge
+                            syncStatus={confirmedWeighing.syncStatus}
+                            outboxState={outboxState}
+                            labelPrefix="Pesaje:"
+                          />
                         )}
                       </div>
 

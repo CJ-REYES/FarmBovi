@@ -3,8 +3,6 @@ import {
   AlertCircle,
   Building2,
   CheckCircle2,
-  Cloud,
-  CloudUpload,
   Edit3,
   Loader2,
   MapPin,
@@ -20,6 +18,7 @@ import { useSharedCattle } from '../../hooks/useCattle';
 import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 
 export default function RanchesPage() {
   const { isOnline } = useConnectivity();
@@ -424,15 +423,7 @@ export default function RanchesPage() {
                         >
                           {ranch.estado || 'Activo'}
                         </span>
-                        {ranch.syncStatus === 'synced' ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-status-success/10 text-status-success">
-                            <Cloud size={11} /> Sincronizado
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-status-warning/20 text-amber-900">
-                            <CloudUpload size={11} /> Pendiente sync
-                          </span>
-                        )}
+                        <RecordSyncBadge syncStatus={ranch.syncStatus} />
                       </div>
                       <p className="text-[13px] text-brand-slate/75 flex items-center gap-1.5">
                         <MapPin size={13} className="text-brand-primary shrink-0" />

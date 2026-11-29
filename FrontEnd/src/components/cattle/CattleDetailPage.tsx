@@ -11,10 +11,7 @@ import {
   Dna,
   Activity,
   MapPin,
-  Cloud,
-  CloudUpload,
   AlertCircle,
-  AlertOctagon,
   Archive,
   Camera,
   CheckCircle2,
@@ -53,6 +50,7 @@ import { MediaSyncEngine } from '../../services/sync/media-sync.engine';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 
 interface DetailLocationState {
   feedback?: string;
@@ -324,19 +322,7 @@ export default function CattleDetailPage() {
               <span className="text-[12px] font-sans font-semibold px-2.5 py-0.5 rounded-full bg-surface-secondary text-brand-slate">
                 {animal.deletedAt ? 'Desactivado' : animal.estado}
               </span>
-              {animal.syncStatus === 'synced' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-status-success/10 text-status-success">
-                  <Cloud size={12} /> Sincronizado
-                </span>
-              ) : animal.syncStatus === 'conflict' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700">
-                  <AlertOctagon size={12} /> Conflicto
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-status-warning/15 text-amber-800">
-                  <CloudUpload size={12} /> Pendiente sync
-                </span>
-              )}
+              <RecordSyncBadge syncStatus={animal.syncStatus} />
             </h1>
           </div>
         </div>

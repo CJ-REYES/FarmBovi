@@ -21,7 +21,7 @@ const OFFLINE_TOAST_DURATION_MS = 5500;
 const RECONNECTED_TOAST_DURATION_MS = 5500;
 
 export default function PwaStatus() {
-  const { isOnline, state, counts } = useSyncStatus();
+  const { isOnline, state, counts, totalPendingWork } = useSyncStatus();
   const { updateAvailable, swVersion, applyUpdate } = usePwaUpdate();
   const { canInstall, isInstalled, promptInstall } = useInstallPrompt();
 
@@ -161,9 +161,9 @@ export default function PwaStatus() {
               </p>
               <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                 <span className="text-[10px] bg-brand-yellow/20 text-brand-yellow px-2 py-0.5 rounded font-bold uppercase">
-                  {counts.pendingOperationsCount > 0 || counts.pendingFilesCount > 0
+                  {totalPendingWork > 0
                     ? `${counts.pendingOperationsCount} op. • ${counts.pendingFilesCount} arch.`
-                    : 'Caché'}
+                    : '0 pendientes'}
                 </span>
                 <Link
                   to="/alerts?seccion=sistema"

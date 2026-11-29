@@ -8,9 +8,6 @@ import {
   Archive,
   Beef,
   AlertCircle,
-  Cloud,
-  CloudUpload,
-  AlertOctagon,
   CheckCircle2,
   RefreshCw,
   Loader2,
@@ -24,6 +21,7 @@ import type { Cattle } from '../../types/cattle';
 import { calculateAnimalAge, getTodayDateString } from '../../services/cattle.validation';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import ResponsiveDataView, { type ResponsiveColumn } from '../shared/ResponsiveDataView';
 
 interface LocationFeedbackState {
@@ -31,45 +29,7 @@ interface LocationFeedbackState {
 }
 
 function renderSyncBadge(syncStatus: Cattle['syncStatus']) {
-  switch (syncStatus) {
-    case 'synced':
-      return (
-        <span
-          title="Sincronizado con el servidor"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-success/10 text-status-success"
-        >
-          <Cloud size={12} /> Sincronizado
-        </span>
-      );
-    case 'conflict':
-      return (
-        <span
-          title="Conflicto de versión pendiente de resolver"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700"
-        >
-          <AlertOctagon size={12} /> Conflicto
-        </span>
-      );
-    case 'error':
-      return (
-        <span
-          title="Error al sincronizar con el servidor"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-error/10 text-status-error"
-        >
-          <AlertCircle size={12} /> Error sync
-        </span>
-      );
-    case 'pending':
-    default:
-      return (
-        <span
-          title="Guardado localmente. Pendiente de sincronización"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-warning/15 text-amber-800"
-        >
-          <CloudUpload size={12} /> Pendiente
-        </span>
-      );
-  }
+  return <RecordSyncBadge syncStatus={syncStatus} />;
 }
 
 function renderEstadoBadge(estado: string, deletedAt: string | null) {

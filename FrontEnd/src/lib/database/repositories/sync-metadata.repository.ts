@@ -76,6 +76,36 @@ export const SyncMetadataRepository = {
     });
   },
 
+  /**
+   * Limpia errores persistidos obsoletos de fase `push` cuando la entidad ya no tiene
+   * operaciones con fallo, conflicto, reintento o resultado desconocido en `db.outbox`.
+   * Preserva errores vigentes de fase `pull` o `media` hasta que esas fases completen con éxito.
+   */
+  async reconcileStalePushErrors(
+    entitiesWithActivePushIssues: ReadonlySet<string>
+  ): Promise<number> {
+    let cleared = 0;
+    await db.transaction('rw', [db.syncMetadata], async () => {
+      const all = await db.syncMetadata.toArray();
+      for (const meta of all) {
+        if (!meta.lastError || meta.lastErrorPhase !== 'push') continue;
+        if (entitiesWithActivePushIssues.has(meta.entityName)) continue;
+        await db.syncMetadata.put({
+          ...meta,
+          lastError: null,
+          lastErrorCode: null,
+          lastErrorCategory: null,
+          lastOperationId: null,
+          lastErrorPhase: null,
+          lastErrorAt: null,
+          consecutiveFailures: 0
+        });
+        cleared++;
+      }
+    });
+    return cleared;
+  },
+
   async clearError(entityName: SyncEntityName | string): Promise<void> {
     const existing = await db.syncMetadata.get(entityName);
     if (!existing) return;

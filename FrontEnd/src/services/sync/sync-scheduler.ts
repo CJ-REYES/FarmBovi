@@ -4,6 +4,7 @@ import {
   MAX_PUSH_RETRY_ATTEMPTS,
   OutboxRepository
 } from '../../lib/database/repositories/outbox.repository';
+import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type { SyncEntityName } from '../../lib/database/schema';
 import { StorageMonitor } from '../../lib/database/storage-monitor';
 import { ConnectivityService } from '../connectivity.service';
@@ -54,13 +55,26 @@ export interface AuthSessionChangeEvent {
 }
 
 export interface SyncQueueCounts {
+  /** Total de operaciones locales no confirmadas en curso o recuperables (`queuedPending + processing + retryable + unknownResult`). */
   pendingOperationsCount: number;
+  /** Operaciones en cola esperando envío (`estado === 'pending'`). */
+  queuedPendingOperationsCount: number;
+  /** Operaciones actualmente enviándose (`estado === 'processing'`). */
+  processingOperationsCount: number;
+  /** Operaciones confirmadas definitivamente en servidor (`estado === 'confirmed'`). */
   confirmedOperationsCount: number;
+  /** Operaciones fallidas que requieren intervención o reintento manual (`estado === 'failed'`). */
   failedOperationsCount: number;
-  retryableOperationsCount?: number;
-  unknownResultOperationsCount?: number;
-  exhaustedOperationsCount?: number;
-  interventionRequiredCount?: number;
+  /** Operaciones con error transitorio y reintento programado (`estado === 'retryable'`). */
+  retryableOperationsCount: number;
+  /** Operaciones enviadas sin respuesta definitiva, en reconciliación (`estado === 'unknown_result'`). */
+  unknownResultOperationsCount: number;
+  /** Operaciones que agotaron los reintentos automáticos sin descartarse. */
+  exhaustedOperationsCount: number;
+  /** Operaciones que requieren intervención explícita del usuario. */
+  interventionRequiredCount: number;
+  /** Operaciones en estado de conflicto de versión en Outbox (`estado === 'conflict'`). */
+  conflictOperationsCount: number;
   pendingFilesCount: number;
   failedFilesCount: number;
   pendingConflictsCount: number;
@@ -80,7 +94,16 @@ export interface SyncSchedulerSnapshot {
   isSyncing: boolean;
   authRequired: boolean;
   counts: SyncQueueCounts;
+  /** Total real de elementos pendientes o recuperables (`pendingOperationsCount + pendingFilesCount`). */
   totalPendingWork: number;
+  /** Total de elementos que requieren atención explícita (`failedOperationsCount + failedFilesCount + pendingConflictsCount`). */
+  totalAttentionCount: number;
+  /** Contador unificado de insignia global (`totalPendingWork + totalAttentionCount`) compartido por Topbar, MobileBottomNav, Badge y Dashboard. */
+  totalBadgeCount: number;
+  /** Indica si existe un problema accionable vigente (`authRequired` o `totalAttentionCount > 0`). */
+  hasActionableIssue: boolean;
+  /** Revisión monotónica del snapshot para refrescar vistas detalladas al instante tras cada transición. */
+  statusRevision: number;
   pushEndpointReady: boolean;
   pullEndpointReady: boolean;
   lastTrigger: SyncTriggerReason | null;
@@ -137,7 +160,7 @@ const STATE_LABELS: Record<GlobalSyncState, string> = {
 const CONNECTIVITY_LABELS: Record<ConnectivityState, string> = {
   online: 'En línea',
   offline: 'Sin conexión',
-  backend_unreachable: 'Servidor no disponible'
+  backend_unreachable: 'Sin conexión al servidor'
 };
 
 const SYNC_STATE_LABELS: Record<DetailedSyncState, string> = {
@@ -193,10 +216,43 @@ function readStoredSessionUserId(): string | null {
   return null;
 }
 
+function createEmptyCounts(): SyncQueueCounts {
+  return {
+    pendingOperationsCount: 0,
+    queuedPendingOperationsCount: 0,
+    processingOperationsCount: 0,
+    confirmedOperationsCount: 0,
+    failedOperationsCount: 0,
+    retryableOperationsCount: 0,
+    unknownResultOperationsCount: 0,
+    exhaustedOperationsCount: 0,
+    interventionRequiredCount: 0,
+    conflictOperationsCount: 0,
+    pendingFilesCount: 0,
+    failedFilesCount: 0,
+    pendingConflictsCount: 0
+  };
+}
+
+function computeDerivedMetrics(counts: SyncQueueCounts, authRequired: boolean) {
+  const totalPendingWork = counts.pendingOperationsCount + counts.pendingFilesCount;
+  const totalAttentionCount =
+    counts.failedOperationsCount + counts.failedFilesCount + counts.pendingConflictsCount;
+  const totalBadgeCount = totalPendingWork + totalAttentionCount;
+  const hasActionableIssue = authRequired || totalAttentionCount > 0;
+  return {
+    totalPendingWork,
+    totalAttentionCount,
+    totalBadgeCount,
+    hasActionableIssue
+  };
+}
+
 function createInitialSnapshot(): SyncSchedulerSnapshot {
   const initialOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
   const endpoints = SyncHttpClient.getEndpointAvailability();
   const connectivityState: ConnectivityState = initialOnline ? 'online' : 'offline';
+  const counts = createEmptyCounts();
 
   return {
     state: initialOnline ? 'pending' : 'offline',
@@ -211,19 +267,12 @@ function createInitialSnapshot(): SyncSchedulerSnapshot {
     isOnline: initialOnline,
     isSyncing: false,
     authRequired: false,
-    counts: {
-      pendingOperationsCount: 0,
-      confirmedOperationsCount: 0,
-      failedOperationsCount: 0,
-      retryableOperationsCount: 0,
-      unknownResultOperationsCount: 0,
-      exhaustedOperationsCount: 0,
-      interventionRequiredCount: 0,
-      pendingFilesCount: 0,
-      failedFilesCount: 0,
-      pendingConflictsCount: 0
-    },
+    counts,
     totalPendingWork: 0,
+    totalAttentionCount: 0,
+    totalBadgeCount: 0,
+    hasActionableIssue: false,
+    statusRevision: 0,
     pushEndpointReady: endpoints.pushDisponible,
     pullEndpointReady: endpoints.pullDisponible,
     lastTrigger: null,
@@ -469,7 +518,12 @@ async function scheduleNextBackoffRetry(expectedEpoch: number): Promise<void> {
 }
 
 function emitSnapshot(next: SyncSchedulerSnapshot): void {
-  snapshot = next;
+  const derived = computeDerivedMetrics(next.counts, next.authRequired);
+  snapshot = {
+    ...next,
+    ...derived,
+    statusRevision: snapshot.statusRevision + 1
+  };
   for (const listener of listeners) {
     try {
       listener();
@@ -665,21 +719,12 @@ function resolveStateAndDetail(params: {
 async function readCountsFromIndexedDb(): Promise<{
   counts: SyncQueueCounts;
   latestServerTimestamp: string | null;
+  entitiesWithActivePushIssues: Set<string>;
 }> {
   const emptyResult = {
-    counts: {
-      pendingOperationsCount: 0,
-      confirmedOperationsCount: 0,
-      failedOperationsCount: 0,
-      retryableOperationsCount: 0,
-      unknownResultOperationsCount: 0,
-      exhaustedOperationsCount: 0,
-      interventionRequiredCount: 0,
-      pendingFilesCount: 0,
-      failedFilesCount: 0,
-      pendingConflictsCount: 0
-    },
-    latestServerTimestamp: null
+    counts: createEmptyCounts(),
+    latestServerTimestamp: null,
+    entitiesWithActivePushIssues: new Set<string>()
   };
 
   if (DatabaseManager.isLocked()) {
@@ -705,13 +750,17 @@ async function readCountsFromIndexedDb(): Promise<{
     throw err;
   }
 
-  let pendingOperationsCount = 0;
+  let queuedPendingOperationsCount = 0;
+  let processingOperationsCount = 0;
   let confirmedOperationsCount = 0;
   let failedOperationsCount = 0;
   let retryableOperationsCount = 0;
   let unknownResultOperationsCount = 0;
   let exhaustedOperationsCount = 0;
   let interventionRequiredCount = 0;
+  let conflictOperationsCount = 0;
+  const entitiesWithActivePushIssues = new Set<string>();
+
   for (const op of allOutbox) {
     if (op.reintentosAgotados && op.estado !== 'confirmed') {
       exhaustedOperationsCount++;
@@ -719,20 +768,33 @@ async function readCountsFromIndexedDb(): Promise<{
     if (op.requiereIntervencion && op.estado !== 'confirmed') {
       interventionRequiredCount++;
     }
-    if (op.estado === 'pending' || op.estado === 'processing') {
-      pendingOperationsCount++;
+    if (op.estado === 'pending') {
+      queuedPendingOperationsCount++;
+    } else if (op.estado === 'processing') {
+      processingOperationsCount++;
     } else if (op.estado === 'retryable') {
       retryableOperationsCount++;
-      pendingOperationsCount++;
+      entitiesWithActivePushIssues.add(op.entidad);
     } else if (op.estado === 'unknown_result') {
       unknownResultOperationsCount++;
-      pendingOperationsCount++;
+      entitiesWithActivePushIssues.add(op.entidad);
     } else if (op.estado === 'confirmed') {
       confirmedOperationsCount++;
     } else if (op.estado === 'failed') {
       failedOperationsCount++;
+      entitiesWithActivePushIssues.add(op.entidad);
+    } else if (op.estado === 'conflict') {
+      conflictOperationsCount++;
+      entitiesWithActivePushIssues.add(op.entidad);
     }
   }
+
+  // Total real de operaciones pendientes/recuperables: incluye pending, processing, retryable y unknown_result
+  const pendingOperationsCount =
+    queuedPendingOperationsCount +
+    processingOperationsCount +
+    retryableOperationsCount +
+    unknownResultOperationsCount;
 
   let pendingFilesCount = 0;
   let failedFilesCount = 0;
@@ -757,17 +819,21 @@ async function readCountsFromIndexedDb(): Promise<{
   return {
     counts: {
       pendingOperationsCount,
+      queuedPendingOperationsCount,
+      processingOperationsCount,
       confirmedOperationsCount,
       failedOperationsCount,
       retryableOperationsCount,
       unknownResultOperationsCount,
       exhaustedOperationsCount,
       interventionRequiredCount,
+      conflictOperationsCount,
       pendingFilesCount,
       failedFilesCount,
       pendingConflictsCount
     },
-    latestServerTimestamp
+    latestServerTimestamp,
+    entitiesWithActivePushIssues
   };
 }
 
@@ -901,18 +967,7 @@ export const SyncScheduler = {
       // Restablecer estado derivado del usuario anterior antes de leer la BD del nuevo usuario
       const baseOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
       const endpoints = SyncHttpClient.getEndpointAvailability();
-      const emptyCounts: SyncQueueCounts = {
-        pendingOperationsCount: 0,
-        confirmedOperationsCount: 0,
-        failedOperationsCount: 0,
-        retryableOperationsCount: 0,
-        unknownResultOperationsCount: 0,
-        exhaustedOperationsCount: 0,
-        interventionRequiredCount: 0,
-        pendingFilesCount: 0,
-        failedFilesCount: 0,
-        pendingConflictsCount: 0
-      };
+      const emptyCounts = createEmptyCounts();
       const resolved = resolveStateAndDetail({
         isOnline: baseOnline,
         isSyncing: false,
@@ -1010,7 +1065,15 @@ export const SyncScheduler = {
     const mySessionEpoch = sessionEpoch;
     const myReadSeq = ++stateReadSeq;
 
-    const { counts, latestServerTimestamp } = await readCountsFromIndexedDb();
+    const { counts, latestServerTimestamp, entitiesWithActivePushIssues } =
+      await readCountsFromIndexedDb();
+
+    // Limpiar errores persistidos de fase push en syncMetadata para entidades ya resueltas/confirmadas
+    if (!DatabaseManager.isLocked()) {
+      await SyncMetadataRepository.reconcileStalePushErrors(entitiesWithActivePushIssues).catch(
+        () => 0
+      );
+    }
 
     // Si cambió la sesión o un estado más reciente ya fue confirmado mientras leíamos IndexedDB, no sobrescribir
     if (mySessionEpoch !== sessionEpoch || myReadSeq < latestCommittedStateSeq) {
@@ -1028,6 +1091,14 @@ export const SyncScheduler = {
     const effectiveAuthRequired =
       overrideOnline === true && hasActiveAuthSession() ? false : snapshot.authRequired;
 
+    // Nunca conservar mensajes de error obsoletos cuando ya no existen fallos, conflictos ni 401 activos
+    const hasActiveIssues =
+      effectiveAuthRequired ||
+      counts.failedOperationsCount > 0 ||
+      counts.failedFilesCount > 0 ||
+      counts.pendingConflictsCount > 0;
+    const effectiveLastError = hasActiveIssues ? snapshot.lastErrorMessage : null;
+
     const { state, connectivityState, syncState, statusDetail } = resolveStateAndDetail({
       isOnline,
       isSyncing: activeRunPromise !== null,
@@ -1036,7 +1107,7 @@ export const SyncScheduler = {
       pushEndpointReady: endpoints.pushDisponible,
       pullEndpointReady: endpoints.pullDisponible,
       lastCompletedSyncAt,
-      lastErrorMessage: snapshot.lastErrorMessage
+      lastErrorMessage: effectiveLastError
     });
 
     latestCommittedStateSeq = myReadSeq;
@@ -1057,7 +1128,8 @@ export const SyncScheduler = {
       totalPendingWork: counts.pendingOperationsCount + counts.pendingFilesCount,
       pushEndpointReady: endpoints.pushDisponible,
       pullEndpointReady: endpoints.pullDisponible,
-      lastCompletedSyncAt
+      lastCompletedSyncAt,
+      lastErrorMessage: effectiveLastError
     };
 
     emitSnapshot(next);
@@ -1470,8 +1542,15 @@ export const SyncScheduler = {
           if (!endpoints.pushDisponible || !endpoints.pullDisponible) {
             cycleError = null; // Pendiente de endpoints en backend, no es error fatal
           } else if (!cycleResult.pushCompleted) {
-            cycleError =
-              'El envío saliente (Push) finalizó con elementos pendientes o con error.';
+            const hasPermanentPushError =
+              cycleResult.push.validationErrorCount > 0 ||
+              (cycleResult.push.forbiddenCount ?? 0) > 0 ||
+              (cycleResult.push.notFoundErrorCount ?? 0) > 0 ||
+              cycleResult.push.conflictCount > 0;
+            // Si solo quedan operaciones recuperables (`unknown_result` o `retryable`), no fijar error falso
+            cycleError = hasPermanentPushError
+              ? 'Algunas operaciones requieren revisión antes de sincronizarse.'
+              : null;
           } else if (!cycleResult.pullCompleted) {
             cycleError = 'La descarga incremental (Pull) no completó todas las entidades.';
           }
@@ -1494,6 +1573,11 @@ export const SyncScheduler = {
       }
 
       const postData = await readCountsFromIndexedDb();
+      if (!DatabaseManager.isLocked()) {
+        await SyncMetadataRepository.reconcileStalePushErrors(
+          postData.entitiesWithActivePushIssues
+        ).catch(() => 0);
+      }
       if (mySessionEpoch !== sessionEpoch) {
         return null;
       }
@@ -1516,6 +1600,15 @@ export const SyncScheduler = {
 
       const postOnline = !cycleWentOffline;
 
+      // Si el ciclo completó todas las tareas o no quedan errores/conflictos/401 activos, limpiar cualquier error obsoleto
+      const hasPostIssues =
+        cycleAuthRequired ||
+        postData.counts.failedOperationsCount > 0 ||
+        postData.counts.failedFilesCount > 0 ||
+        postData.counts.pendingConflictsCount > 0 ||
+        Boolean(cycleResult && !cycleResult.pullCompleted && postEndpoints.pullDisponible);
+      const effectiveCycleError = hasPostIssues ? cycleError : null;
+
       // Solo actualizar lastCompletedSyncAt si Push y Pull completaron sus tareas correctamente
       const verifiedCompletedAt =
         cycleResult && cycleResult.allTasksCompleted
@@ -1535,7 +1628,7 @@ export const SyncScheduler = {
         pushEndpointReady: postEndpoints.pushDisponible,
         pullEndpointReady: postEndpoints.pullDisponible,
         lastCompletedSyncAt: verifiedCompletedAt,
-        lastErrorMessage: cycleError
+        lastErrorMessage: effectiveCycleError
       });
 
       const postCommitSeq = ++stateReadSeq;
@@ -1563,7 +1656,7 @@ export const SyncScheduler = {
         lastCycleResult: cycleResult ?? snapshot.lastCycleResult,
         lastCompletedSyncAt: verifiedCompletedAt,
         lastDataChangeAt: nextDataChangeAt,
-        lastErrorMessage: cycleError
+        lastErrorMessage: effectiveCycleError
       });
 
       if (cycleResult) {

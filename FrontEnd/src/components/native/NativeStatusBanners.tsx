@@ -24,11 +24,7 @@ export default function NativeStatusBanners({ onOpenSyncPanel }: NativeStatusBan
   const sync = useSyncStatus();
   const offerOfflineSetup = OfflineUnlockService.shouldOfferOfflineSetup(session);
 
-  const hasSyncError =
-    sync.state === 'error' ||
-    sync.counts.failedOperationsCount > 0 ||
-    sync.counts.failedFilesCount > 0 ||
-    sync.counts.pendingConflictsCount > 0;
+  const hasSyncError = sync.hasActionableIssue;
 
   if (!isOfflineUnlocked && !hasSyncError && !offerOfflineSetup) {
     return null;

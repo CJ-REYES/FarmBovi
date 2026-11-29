@@ -11,7 +11,9 @@ import {
   WifiOff,
   RefreshCw,
   Menu,
-  LogIn
+  LogIn,
+  AlertTriangle,
+  AlertOctagon
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
@@ -19,6 +21,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useUnreadAlerts } from '../../hooks/useUnreadAlerts';
 import { resolveMediaUrl } from '../../lib/api';
 import { getUserInitials } from '../../services/auth.service';
+import { formatSyncTooltip } from '../../services/sync/sync-status-presenter';
 
 export interface TopbarProps {
   onMenuClick: () => void;
@@ -27,14 +30,19 @@ export interface TopbarProps {
 
 export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
   const navigate = useNavigate();
-  const { cattle, ranches, error } = useSharedCattle();
+  const { cattle, ranches } = useSharedCattle();
+  const sync = useSyncStatus();
   const {
     isOnline,
     isSyncing,
-    counts,
-    totalPendingWork,
+    connectivityState,
+    connectivityLabel,
+    syncState,
+    syncStateLabel,
+    totalBadgeCount,
+    hasActionableIssue,
     triggerManualSync
-  } = useSyncStatus();
+  } = sync;
   const { session, isAuthenticated, activeRanch, activeRanchId, setActiveRanchId } = useAuth();
   const { hasUnread: hasUnreadAlerts, unreadCount: unreadAlertsCount } = useUnreadAlerts();
   const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
@@ -58,15 +66,9 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
     resolvedActiveRanch?.nombre ||
     localFallbackRanch?.nombre ||
     'Sin rancho asignado';
-  const hasAttentionSync =
-    counts.failedOperationsCount > 0 ||
-    counts.failedFilesCount > 0 ||
-    counts.pendingConflictsCount > 0;
-  const pendingTotal =
-    totalPendingWork + counts.failedOperationsCount + counts.pendingConflictsCount;
 
   const handleSyncButtonClick = async () => {
-    if (!isOnline || hasAttentionSync) {
+    if (!isOnline || hasActionableIssue) {
       if (onOpenSyncPanel) {
         onOpenSyncPanel();
         return;
@@ -157,47 +159,50 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
       </div>
 
       <div className="flex items-center gap-2 md:gap-3 shrink-0">
-        {/* Indicador real de conectividad y datos locales (clic abre Centro de Sincronización) */}
+        {/* Indicador real de conectividad y sincronización (fuente única: useSyncStatus) */}
         <div className="hidden lg:flex items-center gap-2 text-[12px] font-medium">
           <button
             type="button"
+            data-testid="topbar-sync-status"
+            data-connectivity-state={connectivityState}
+            data-sync-state={syncState}
             onClick={() =>
               onOpenSyncPanel ? onOpenSyncPanel() : navigate('/settings?tab=sincronizacion')
             }
             className="cursor-pointer"
-            title="Abrir Centro de Sincronización"
+            title={formatSyncTooltip(sync)}
           >
-            {!isOnline ? (
-              <span
-                role="status"
-                className="flex items-center gap-1.5 text-amber-900 bg-status-warning/20 border border-status-warning/40 px-2.5 py-1 rounded-full font-semibold"
-              >
-                <WifiOff size={14} /> Sin conexión
-                {counts.pendingOperationsCount > 0 && ` (${counts.pendingOperationsCount} pend.)`}
-              </span>
-            ) : isSyncing ? (
-              <span
-                role="status"
-                className="flex items-center gap-1.5 text-brand-primary bg-brand-primary/10 px-2.5 py-1 rounded-full font-semibold"
-              >
-                <RefreshCw size={13} className="animate-spin" /> Sincronizando
-              </span>
-            ) : error ? (
-              <span
-                role="status"
-                className="flex items-center gap-1.5 text-amber-800 bg-amber-500/15 px-2.5 py-1 rounded-full font-semibold"
-                title={error}
-              >
-                <Database size={14} /> Caché local
-              </span>
-            ) : (
-              <span
-                role="status"
-                className="flex items-center gap-1.5 text-status-success bg-status-success/10 px-2.5 py-1 rounded-full font-semibold"
-              >
-                <Wifi size={14} /> En línea
-              </span>
-            )}
+            <span
+              role="status"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border ${
+                !isOnline
+                  ? 'text-amber-900 bg-status-warning/20 border-status-warning/40'
+                  : syncState === 'conflict'
+                    ? 'text-purple-700 bg-purple-500/10 border-purple-500/30'
+                    : hasActionableIssue
+                      ? 'text-status-error bg-status-error/10 border-status-error/30'
+                      : isSyncing
+                        ? 'text-brand-primary bg-brand-primary/10 border-brand-primary/30'
+                        : syncState === 'synced'
+                          ? 'text-status-success bg-status-success/10 border-status-success/25'
+                          : 'text-amber-800 bg-status-warning/15 border-amber-500/30'
+              }`}
+            >
+              {!isOnline ? (
+                <WifiOff size={14} aria-hidden="true" />
+              ) : isSyncing ? (
+                <RefreshCw size={13} className="animate-spin" aria-hidden="true" />
+              ) : syncState === 'conflict' ? (
+                <AlertOctagon size={14} aria-hidden="true" />
+              ) : hasActionableIssue ? (
+                <AlertTriangle size={14} aria-hidden="true" />
+              ) : (
+                <Wifi size={14} aria-hidden="true" />
+              )}
+              <span>{connectivityLabel}</span>
+              <span className="opacity-50">·</span>
+              <span>{isSyncing ? 'Sincronizando' : syncStateLabel}</span>
+            </span>
           </button>
 
           <span
@@ -218,14 +223,14 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
           title={
             !isOnline
               ? 'Ver cola pendiente y estado offline'
-              : hasAttentionSync
+              : hasActionableIssue
                 ? 'Revisar errores o conflictos de sincronización'
                 : 'Sincronizar cambios locales con el servidor (Push y Pull)'
           }
           className={`flex items-center gap-1.5 px-3 h-[38px] rounded-md font-semibold text-[12px] md:text-[13px] transition-colors border cursor-pointer disabled:opacity-60 ${
-            hasAttentionSync
+            hasActionableIssue
               ? 'bg-status-danger/10 border-status-danger/35 text-status-danger hover:bg-status-danger/15'
-              : pendingTotal > 0
+              : totalBadgeCount > 0
                 ? 'bg-brand-yellow/20 border-brand-yellow/60 text-brand-dark hover:bg-brand-yellow/30'
                 : 'bg-surface-white border-border-light text-brand-slate hover:border-brand-primary hover:text-brand-primary'
           }`}
@@ -234,9 +239,14 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
           <span className="hidden sm:inline">
             {isSyncing ? 'Sincronizando...' : 'Sincronizar'}
           </span>
-          {pendingTotal > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-brand-forest text-white leading-none">
-              {pendingTotal}
+          {totalBadgeCount > 0 && (
+            <span
+              data-testid="topbar-sync-count"
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white leading-none ${
+                hasActionableIssue ? 'bg-status-error' : 'bg-brand-forest'
+              }`}
+            >
+              {totalBadgeCount}
             </span>
           )}
         </button>
