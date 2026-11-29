@@ -1,0 +1,51 @@
+# 12. Seguridad de Autenticación Offline, Aislamiento Multiusuario y Ciclo de Vida JWT
+
+Este documento consolida la auditoría y endurecimiento de la autenticación offline-first en FarmBovi / GanaBivi (`fix/offline-auth-hardening`).
+
+---
+
+## 1. Separación entre Autenticación Offline y Autorización Online
+
+- **Acceso offline local (`authMode: 'offline-local'`)**:
+  - Disponible únicamente para cuentas previamente autenticadas online y enroladas en el dispositivo (`OfflineUnlockService` + `GanaBiviSecurityVault`, cifrado con `PBKDF2-HMAC-SHA256` 310,000 iteraciones + `AES-256-GCM` y/o Passkey WebAuthn).
+  - **Nunca genera ni simula un JWT**: al desbloquear offline, `AuthTokenStore.getAccessToken()` permanece `null`.
+  - **Caducidad de credenciales offline**: TTL configurable acotado (`1 h` a `30 días`, `7 días` por defecto), con detección de retroceso de reloj (`CLOCK_ROLLBACK_TOLERANCE_MS = 5 min`) y bloqueo progresivo tras intentos fallidos (`maxFailedAttempts = 10`). Al expirar, exige revalidación online obligatoria.
+- **Autorización online**:
+  - Ningún acceso offline concede permisos remotos nuevos. Toda sincronización (Push/Pull) requiere JWT vigente o cookie HttpOnly válida verificada por el backend (`JwtAuthService`, `AuthController`, `RanchAccessService`).
+  - Al recuperar conectividad desde `offline-local`, `AuthService.revalidateOfflineSessionOnline()` consulta `POST /api/auth/revalidate` (con respaldo `GET /api/auth/session`) para confirmar estado de usuario, dispositivo, sesión y membresías vigentes sobre ranchos.
+
+---
+
+## 2. Ciclo de Vida de JWT, Refresh Tokens y Almacenamiento Seguro
+
+- **Almacenamiento exclusivo en `AuthTokenStore`** (`FrontEnd/src/lib/auth-storage.ts`):
+  - El access token JWT y el refresh token residen exclusivamente en memoria + `sessionStorage`.
+  - **Jamás** se escriben tokens ni contraseñas en `localStorage` ni en `IndexedDB`.
+  - `farmbovi_session_user` en `sessionStorage` almacena la sesión con `token: ''` (sin duplicar el JWT crudo).
+- **Expiración y renovación segura**:
+  - `apiRequest` detecta JWT expirado antes de golpear endpoints protegidos e intenta renovación single-flight (`POST /api/auth/refresh` con rotación de refresh token).
+  - `AuthService.bootstrapSession()` y `scheduleExpirationTimer` intentan renovación silenciosa si existe `refreshToken` y conectividad antes de cerrar la sesión. Si la renovación falla, cierra la sesión **sin borrar operaciones pendientes en Outbox**.
+- **Sanitización de logs** (`FrontEnd/src/lib/security/log-sanitizer.ts`):
+  - `redactSensitiveText` / `sanitizeErrorForLog` ocultan JWTs, cabeceras `Bearer`, `refreshToken`, `password`/`contrasena` y `pin` antes de emitir logs.
+
+---
+
+## 3. Aislamiento por Usuario y Rancho (Outbox, Entidades y Checkpoints)
+
+- **Identidad en Outbox y Checkpoints**:
+  - `LocalOutboxQueue.idUsuario` y `LocalSyncCheckpoint.idUsuario` se estampan automáticamente con el usuario activo al crearse.
+  - `CheckpointRepository.extractCursorForRanch()` nunca reutiliza un cursor perteneciente a otro `idUsuario`.
+- **Prohibición de envío bajo identidad ajena (`PushSyncEngine`)**:
+  - Antes de reconciliar o enviar cualquier operación, `PushSyncEngine` verifica `op.idUsuario === currentUserId`. Si difiere (incluso si ambos usuarios comparten el mismo rancho), la operación se omite (`FOREIGN_USER_SKIPPED`) sin llamadas HTTP y se conserva intacta para su creador original.
+- **Aislamiento de base de datos al iniciar/cerrar sesión**:
+  - `ensureDatabaseContextForOnlineUser(userId)` garantiza que un nuevo login online nunca herede la instancia `FarmBoviLocalDB_<usuarioPrevio>`.
+  - `AuthService.logout()` funciona también **sin conexión**, limpia todos los tokens, bloquea la base aislada activa (`DatabaseManager.lockActiveDatabase()` / `OfflineUnlockService.lockSession`) y **conserva íntegras todas las operaciones no confirmadas en Outbox**.
+  - `ProfilePage` informa explícitamente al usuario cuando existen operaciones pendientes antes de cerrar sesión.
+
+---
+
+## 4. Pérdida de Permisos / Membresía sobre un Rancho
+
+- Cuando el servidor revoca la membresía sobre un rancho (`ranchosRevocados` en `POST /api/auth/revalidate` o ausencia en `ranchos` del usuario en `PushSyncEngine`):
+  1. Se purga únicamente la caché `synced` y el checkpoint de ese rancho.
+  2. Las operaciones locales no confirmadas creadas por ese usuario sobre el rancho revocado **nunca se descartan automáticamente ni se envían sin permiso**: se marcan en Outbox como `failed` (`categoriaError: 'FORBIDDEN'`, `ultimoCodigoHttp: 403`, `requiereIntervencion: true`) con explicación clara y se registra el evento `RANCH_MEMBERSHIP_REVOKED`.

@@ -13,7 +13,11 @@ import {
   isTokenOrExpiryExpired
 } from '../lib/auth-storage';
 import { DatabaseManager, db } from '../lib/database/db';
+import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
+import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
+import { SyncMetadataRepository } from '../lib/database/repositories/sync-metadata.repository';
+import { sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import type { LocalRanch } from '../lib/database/schema';
 import {
   OfflineUnlockService,
@@ -262,6 +266,19 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
         OfflineUnlockService.markRevalidationRequired(
           'Tu autorización de acceso offline ha caducado. Conéctate a Internet para revalidar.'
         );
+        AuthService.logout({ skipServerCall: true });
+        return;
+      }
+      if (
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        AuthTokenStore.getRefreshToken()
+      ) {
+        void AuthService.tryRefreshSession().then((renewed) => {
+          if (!renewed) {
+            AuthService.logout({ skipServerCall: true });
+          }
+        });
+        return;
       }
       AuthService.logout({ skipServerCall: true });
     } else if (currentSession) {
@@ -274,8 +291,8 @@ function persistSessionToStorage(next: AuthSession | null): void {
   if (typeof window === 'undefined') return;
 
   // INVARIANTE DE SEGURIDAD: el modo 'offline-local' NUNCA persiste en localStorage ni
-  // sessionStorage ni escribe un token falso en AuthTokenStore; al reabrir la app nativa
-  // siempre debe pasar nuevamente por desbloqueo local (PIN/biometría) en Rust.
+  // sessionStorage ni escribe un token falso en AuthTokenStore; al reabrir la PWA
+  // siempre debe pasar nuevamente por desbloqueo local (PIN/Passkey).
   if (next?.authMode === 'offline-local') {
     AuthTokenStore.clearAccessToken();
     return;
@@ -287,10 +304,12 @@ function persistSessionToStorage(next: AuthSession | null): void {
     AuthTokenStore.clearAccessToken();
   }
 
+  // El JWT crudo reside únicamente en AuthTokenStore; no duplicar el secreto en `farmbovi_session_user`.
   if (window.sessionStorage) {
     try {
       if (next && next.token) {
-        window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(next));
+        const sanitizedSession: AuthSession = { ...next, token: '' };
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sanitizedSession));
       } else if (!next) {
         window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       }
@@ -334,7 +353,7 @@ function notifyAuthListeners(): void {
     try {
       listener();
     } catch (err) {
-      console.error('Error en suscriptor de autenticación:', err);
+      console.error('Error en suscriptor de autenticación:', sanitizeErrorForLog(err));
     }
   }
 }
@@ -586,12 +605,107 @@ async function reconcileLocalCacheForUser(
   );
 }
 
+/**
+ * Aplica la revocación de membresías sobre ranchos cuando el servidor confirma que el usuario
+ * ya no tiene permisos sobre ellos:
+ * - Limpia checkpoints de los ranchos revocados.
+ * - Marca operaciones Outbox no confirmadas del mismo usuario sobre esos ranchos como
+ *   `FORBIDDEN` (`requiereIntervencion: true`) SIN borrar datos locales.
+ * - Registra evento de auditoría local `RANCH_MEMBERSHIP_REVOKED`.
+ */
+async function applyRevokedRanchMemberships(
+  userId: string,
+  revokedRanchIds: readonly string[]
+): Promise<number> {
+  const revokedSet = new Set(revokedRanchIds.filter((id) => id && id.trim().length > 0));
+  if (revokedSet.size === 0 || DatabaseManager.isLocked()) {
+    return 0;
+  }
+
+  for (const ranchId of revokedSet) {
+    await CheckpointRepository.clearForRanch(ranchId).catch(() => undefined);
+  }
+
+  const unconfirmed = await OutboxRepository.getUnconfirmedOrdered().catch(() => []);
+  let flaggedCount = 0;
+  for (const op of unconfirmed) {
+    if (op.idUsuario && op.idUsuario !== userId) {
+      continue;
+    }
+    const opRanchId = op.idRancho ?? (op.entidad === 'ranches' ? op.idEntidad : null);
+    if (!opRanchId || !revokedSet.has(opRanchId)) {
+      continue;
+    }
+    const message =
+      'Perdiste permisos o membresía sobre este rancho. Tus cambios locales siguen resguardados en este dispositivo hasta que recuperes acceso o decidas descartarlos.';
+    await OutboxRepository.markInterventionRequired({
+      idOperacion: op.idOperacion,
+      categoriaError: 'FORBIDDEN',
+      codigoHttp: 403,
+      mensaje: message
+    });
+    await SyncMetadataRepository.recordError(op.entidad, {
+      phase: 'push',
+      message,
+      code: 403,
+      category: 'FORBIDDEN',
+      idOperacion: op.idOperacion,
+      ranchId: opRanchId
+    });
+    flaggedCount++;
+  }
+
+  await OfflineUnlockService.recordSecurityEvent(
+    'RANCH_MEMBERSHIP_REVOKED',
+    `Membresía revocada para ${revokedSet.size} rancho(s); ${flaggedCount} operación(es) local(es) marcadas como FORBIDDEN sin pérdida de datos.`,
+    userId
+  ).catch(() => undefined);
+
+  return flaggedCount;
+}
+
+/**
+ * Alinea la instancia activa de IndexedDB para evitar que un inicio de sesión online
+ * lea o escriba en la base aislada (`FarmBoviLocalDB_<otroUsuario>`) de otra cuenta.
+ */
+function ensureDatabaseContextForOnlineUser(userId: string): void {
+  const enrolledForUser = OfflineUnlockService.getSnapshot().enrolledAccounts.some(
+    (acc) => acc.userId === userId
+  );
+  const currentDbUserId = DatabaseManager.getActiveUserId();
+
+  if (enrolledForUser) {
+    DatabaseManager.activateForUser(userId);
+    return;
+  }
+
+  if (DatabaseManager.isLocked() || (currentDbUserId !== null && currentDbUserId !== userId)) {
+    DatabaseManager.resetToDefaultDatabase();
+  }
+}
+
 async function hydrateRanchesToIndexedDb(
   ranchos: LoginRanchoDto[],
   userId?: string
 ): Promise<void> {
   if (userId) {
+    ensureDatabaseContextForOnlineUser(userId);
+    const previousUserId =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(LAST_ACTIVE_USER_KEY)
+        : null;
+    const authorizedIds = new Set(ranchos.map((r) => r.idRancho));
+    let revokedForSameUser: string[] = [];
+    if (previousUserId === userId) {
+      const existingRanches = await db.ranches.toArray();
+      revokedForSameUser = existingRanches
+        .map((r) => r.id)
+        .filter((id) => !authorizedIds.has(id));
+    }
     await reconcileLocalCacheForUser(userId, ranchos);
+    if (revokedForSameUser.length > 0) {
+      await applyRevokedRanchMemberships(userId, revokedForSameUser);
+    }
   }
   if (ranchos.length === 0) return;
   const now = new Date().toISOString();
@@ -833,11 +947,10 @@ export const AuthService = {
 
   /**
    * Al recuperar conectividad desde una sesión PWA desbloqueada offline:
-   * - Verifica `GET /api/auth/session` contra el backend (usando cookie HttpOnly o Bearer vigente).
-   * - Si la sesión del servidor sigue vigente para la misma cuenta, renueva la autorización
-   *   offline y dispara Sync.
-   * - Si el servidor responde 401/403 o no hay sesión online vigente, marca `needsOnlineRevalidation`
-   *   exigiendo inicio de sesión online (conservando intacto el Outbox).
+   * - Consulta autorización real en backend (`POST /api/auth/revalidate` con respaldo `GET /api/auth/session`).
+   * - Verifica que el usuario, dispositivo, sesión y membresías sobre ranchos sigan vigentes.
+   * - Si algún rancho fue revocado, marca las operaciones pendientes de ese rancho como `FORBIDDEN` sin borrarlas.
+   * - Si el servidor rechaza (401/403 o `autorizado: false`), exige login online conservando intacto el Outbox.
    */
   async revalidateOfflineSessionOnline(): Promise<boolean> {
     if (!currentSession || currentSession.authMode !== 'offline-local') {
@@ -847,16 +960,73 @@ export const AuthService = {
       return false;
     }
 
+    const offlineSession = currentSession;
+    const knownRanchIds = offlineSession.ranchos.map((r) => r.idRancho);
+
     try {
       const activeToken = AuthTokenStore.getAccessToken() ?? '';
-      const info = await authApi.getSession();
-      if (info.idUsuario !== currentSession.idUsuario) {
+      let info: SessionInfoResponseDto | null = null;
+      let revokedRanches: string[] = [];
+
+      // Intentar primero el endpoint oficial de revalidación de permisos y ranchos
+      try {
+        const reval = await authApi.revalidate({
+          ranchosConocidosCliente: knownRanchIds
+        });
+
+        if (reval && typeof reval.autorizado === 'boolean') {
+          if (!reval.autorizado || !reval.permitirSincronizacion) {
+            AuthTokenStore.clearAccessToken();
+            needsOnlineRevalidationFlag = true;
+            await OfflineUnlockService.recordSecurityEvent(
+              'ONLINE_REVALIDATION_DENIED',
+              `El servidor denegó la revalidación de la sesión (${reval.estadoSesion}/${reval.estadoDispositivo}). El Outbox local permanece intacto.`,
+              offlineSession.idUsuario
+            );
+            notifyAuthListeners();
+            return false;
+          }
+          if (reval.idUsuario !== offlineSession.idUsuario) {
+            AuthTokenStore.clearAccessToken();
+            needsOnlineRevalidationFlag = true;
+            await OfflineUnlockService.recordSecurityEvent(
+              'ONLINE_REVALIDATION_USER_MISMATCH',
+              'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
+              offlineSession.idUsuario
+            );
+            notifyAuthListeners();
+            return false;
+          }
+          revokedRanches = Array.isArray(reval.ranchosRevocados) ? reval.ranchosRevocados : [];
+          info = {
+            expiraEn: offlineSession.expiraEn,
+            idUsuario: reval.idUsuario,
+            nombre: reval.nombre,
+            correo: reval.correo,
+            ranchos: Array.isArray(reval.ranchos) ? reval.ranchos : [],
+            fotoPerfilUrl: offlineSession.fotoPerfilUrl ?? null,
+            configuracion: offlineSession.configuracion,
+            token: activeToken
+          };
+        }
+      } catch (revalErr) {
+        if (revalErr instanceof ApiError && (revalErr.status === 401 || revalErr.status === 403)) {
+          throw revalErr;
+        }
+        // Fallback compatible hacia GET /api/auth/session si el entorno/test solo expone /session
+      }
+
+      if (!info) {
+        info = await authApi.getSession();
+      }
+
+      if (info.idUsuario !== offlineSession.idUsuario) {
         AuthTokenStore.clearAccessToken();
         needsOnlineRevalidationFlag = true;
         await OfflineUnlockService.recordSecurityEvent(
           'ONLINE_REVALIDATION_USER_MISMATCH',
           'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
-          currentSession.idUsuario
+          offlineSession.idUsuario
         );
         notifyAuthListeners();
         return false;
@@ -866,6 +1036,9 @@ export const AuthService = {
       needsOnlineRevalidationFlag = false;
       emit(refreshed);
       await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
+      if (revokedRanches.length > 0) {
+        await applyRevokedRanchMemberships(refreshed.idUsuario, revokedRanches);
+      }
       await this.refreshDownloadedRanchIds();
       await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
       SyncScheduler.handleAuthSessionChanged({
@@ -950,7 +1123,19 @@ export const AuthService = {
     }
 
     bootstrapInFlight = (async () => {
-      const local = readStoredSession();
+      let local = readStoredSession();
+
+      // Si el JWT expiró localmente pero hay red y refresh token, intentar renovación segura antes de cerrar sesión
+      if (
+        (!local || isSessionExpired(local)) &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        AuthTokenStore.getRefreshToken()
+      ) {
+        const renewed = await this.tryRefreshSession();
+        if (renewed && currentSession) {
+          local = currentSession;
+        }
+      }
 
       if (!local) {
         if (currentSession !== null) emit(null);
@@ -1303,6 +1488,40 @@ export const AuthService = {
     }
   },
 
+  /**
+   * Consulta el resumen de operaciones locales sin confirmar antes de cerrar sesión,
+   * para informar al usuario que sus cambios permanecerán guardados en el dispositivo.
+   */
+  async getPendingOutboxSummary(): Promise<{
+    pendingCount: number;
+    failedCount: number;
+    conflictCount: number;
+    totalUnconfirmed: number;
+  }> {
+    if (DatabaseManager.isLocked()) {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0, totalUnconfirmed: 0 };
+    }
+    try {
+      const unconfirmed = await OutboxRepository.getUnconfirmedOrdered();
+      let pendingCount = 0;
+      let failedCount = 0;
+      let conflictCount = 0;
+      for (const op of unconfirmed) {
+        if (op.estado === 'failed') failedCount++;
+        else if (op.estado === 'conflict') conflictCount++;
+        else pendingCount++;
+      }
+      return {
+        pendingCount,
+        failedCount,
+        conflictCount,
+        totalUnconfirmed: unconfirmed.length
+      };
+    } catch {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0, totalUnconfirmed: 0 };
+    }
+  },
+
   logout(options?: { skipServerCall?: boolean }): void {
     const prevUserId = currentSession?.idUsuario;
     const wasOnlineSession = currentSession?.authMode !== 'offline-local';
@@ -1313,10 +1532,16 @@ export const AuthService = {
       typeof navigator !== 'undefined' &&
       navigator.onLine;
     SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearRefreshToken();
+    AuthTokenStore.clearAllTokens();
     emit(null);
-    if (prevUserId && OfflineUnlockService.getSnapshot().enrolledAccounts.some((a) => a.userId === prevUserId)) {
+    // Proteger datos locales aislados de la cuenta al cerrar sesión (conservando intacto el Outbox)
+    if (
+      prevUserId &&
+      OfflineUnlockService.getSnapshot().enrolledAccounts.some((a) => a.userId === prevUserId)
+    ) {
       void OfflineUnlockService.lockSession(prevUserId);
+    } else if (DatabaseManager.getActiveUserId() !== null) {
+      DatabaseManager.lockActiveDatabase();
     }
     if (shouldNotifyServer) {
       void authApi.logout(refreshToken).catch(() => undefined);

@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { resolveMediaUrl } from '../../lib/api';
@@ -37,6 +38,7 @@ import {
 export default function ProfilePage() {
   const navigate = useNavigate();
   const { session, isAuthenticated, logout } = useAuth();
+  const { totalBadgeCount, isOnline } = useSyncStatus();
   const { ranches } = useSharedCattle();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -222,6 +224,22 @@ export default function ProfilePage() {
           </button>
         )}
       </header>
+
+      {isAuthenticated && session && totalBadgeCount > 0 && (
+        <div
+          role="status"
+          data-testid="profile-pending-logout-notice"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-amber-500/30 text-amber-900 text-[12px] flex items-start gap-2"
+        >
+          <Clock size={15} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+          <span>
+            Tienes <strong>{totalBadgeCount} operación(es) local(es)</strong> sin confirmar
+            {!isOnline ? ' (modo sin conexión)' : ''}. Si cierras sesión ahora, tus datos no se
+            eliminarán: permanecerán resguardados en tu base local hasta que vuelvas a iniciar
+            sesión con esta misma cuenta.
+          </span>
+        </div>
+      )}
 
       {feedback && (
         <div

@@ -305,6 +305,8 @@ export interface LocalOutboxQueue {
   payload: unknown;
   /** Identificador de dispositivo emisor para auditoría y sincronización Push. */
   idDispositivo?: string | null;
+  /** Identificador del usuario que creó la operación local para impedir envíos bajo otra identidad. */
+  idUsuario?: string | null;
   /** Identificador del rancho propietario para facilitar sincronización sin depender de lookups posteriores. */
   idRancho?: string | null;
   estado: OutboxOperationState;
@@ -356,6 +358,8 @@ export interface RanchCheckpointCursor {
 
 export interface LocalSyncCheckpoint {
   entidad: SyncEntityName;
+  /** Identificador del usuario propietario del checkpoint para evitar reutilización entre cuentas. */
+  idUsuario?: string | null;
   ranchId?: string | null;
   cursorOpaco: string | null;
   ultimaFechaServidor?: string | null;

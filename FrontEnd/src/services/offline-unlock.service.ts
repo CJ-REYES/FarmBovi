@@ -1,4 +1,5 @@
 import { CURRENT_LOCAL_SCHEMA_VERSION, DatabaseManager } from '../lib/database/db';
+import { sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import {
   DEFAULT_PBKDF2_ITERATIONS,
   base64ToBytes,
@@ -149,7 +150,7 @@ function notifyListeners(): void {
     try {
       listener();
     } catch (err) {
-      console.error('Error en suscriptor de desbloqueo offline PWA:', err);
+      console.error('Error en suscriptor de desbloqueo offline PWA:', sanitizeErrorForLog(err));
     }
   }
 }

@@ -1,6 +1,6 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { generateUuid, isValidUuid } from '../../uuid';
-import { db } from '../db';
+import { DatabaseManager, db } from '../db';
 import type {
   BaseLocalEntity,
   LocalOutboxQueue,
@@ -18,6 +18,7 @@ export interface CreateOutboxOperationInput {
   tipoOperacion: OutboxOperationType;
   versionBase?: number | string | null;
   payload: unknown;
+  idUsuario?: string | null;
   idRancho?: string | null;
   idDispositivo?: string | null;
 }
@@ -55,6 +56,39 @@ function resolveOutboxDeviceId(): string {
     fallbackOutboxDeviceId = `pwa-web-${generateUuid()}`;
   }
   return fallbackOutboxDeviceId;
+}
+
+function resolveOutboxOwnerUserId(): string | null {
+  const activeDbUser = DatabaseManager.getActiveUserId();
+  if (activeDbUser) return activeDbUser;
+  if (typeof window === 'undefined') return null;
+  const candidates: Array<string | null> = [];
+  try {
+    if (window.sessionStorage) {
+      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
+    }
+  } catch {
+    // Ignorar si sessionStorage no es accesible
+  }
+  try {
+    if (window.localStorage) {
+      candidates.push(window.localStorage.getItem('farmbovi_session_meta'));
+    }
+  } catch {
+    // Ignorar si localStorage no es accesible
+  }
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { idUsuario?: unknown };
+      if (typeof parsed.idUsuario === 'string' && parsed.idUsuario.trim().length > 0) {
+        return parsed.idUsuario.trim();
+      }
+    } catch {
+      // Ignorar JSON malformado
+    }
+  }
+  return null;
 }
 
 function extractRanchIdFromPayload(payload: unknown): string | null {
@@ -139,6 +173,7 @@ export const OutboxRepository = {
       versionBase: input.versionBase ?? null,
       payload: input.payload,
       idDispositivo: input.idDispositivo ?? resolveOutboxDeviceId(),
+      idUsuario: input.idUsuario !== undefined ? input.idUsuario : resolveOutboxOwnerUserId(),
       idRancho: input.idRancho ?? extractRanchIdFromPayload(input.payload),
       estado: 'pending',
       fechaCreacion: new Date().toISOString(),

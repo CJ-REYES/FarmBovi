@@ -44,6 +44,7 @@ export interface PushCycleSummary {
   skippedBlockedByOrderCount: number;
   authErrorCount?: number;
   skippedForeignRanchCount?: number;
+  skippedForeignUserCount?: number;
 }
 
 /**
@@ -214,6 +215,10 @@ async function resolveOperationRanchId(
           ranchos?: Array<{ idRancho?: string }>;
         };
         if (typeof parsed.idUsuario === 'string') {
+          if (op.idUsuario && parsed.idUsuario !== op.idUsuario) {
+            // Nunca asignar el rancho de la sesión actual a una operación creada por otro usuario
+            return null;
+          }
           const firstAuthRanch = parsed.ranchos?.find(
             (r) => typeof r?.idRancho === 'string' && isValidGuid(r.idRancho)
           )?.idRancho;
@@ -233,12 +238,21 @@ async function resolveOperationRanchId(
   return null;
 }
 
+interface ActiveSessionAuthContext {
+  userId: string | null;
+  authorizedRanchIds: Set<string> | null;
+}
+
 /**
- * Lee el conjunto de ranchos autorizados para la sesión activa si existe.
- * Devuelve `null` si no hay sesión persistida (p. ej. entornos de pruebas unitarias sin auth).
+ * Lee la identidad del usuario y el conjunto de ranchos autorizados para la sesión activa.
+ * Devuelve `{ userId: null, authorizedRanchIds: null }` si no hay sesión persistida
+ * (p. ej. entornos de pruebas unitarias sin auth).
  */
-function readAuthorizedSessionRanchIds(): Set<string> | null {
-  if (typeof window === 'undefined') return null;
+function readActiveSessionAuthContext(): ActiveSessionAuthContext {
+  const activeDbUserId = DatabaseManager.getActiveUserId();
+  if (typeof window === 'undefined') {
+    return { userId: activeDbUserId, authorizedRanchIds: null };
+  }
   const rawCandidates: Array<string | null> = [];
   try {
     if (window.sessionStorage) {
@@ -271,13 +285,16 @@ function readAuthorizedSessionRanchIds(): Set<string> | null {
           }
         }
       }
-      return set;
+      return {
+        userId: parsed.idUsuario.trim(),
+        authorizedRanchIds: set
+      };
     } catch {
       // Continuar con el siguiente origen
     }
   }
 
-  return null;
+  return { userId: activeDbUserId, authorizedRanchIds: null };
 }
 
 function formatValidationErrorMessage(result: SyncOperationResultDto): string {
@@ -359,7 +376,8 @@ export const PushSyncEngine = {
     summary: PushCycleSummary,
     authorizedRanchIds: ReadonlySet<string> | null,
     ignoreBackoff = false,
-    isContextStillValid?: () => boolean
+    isContextStillValid?: () => boolean,
+    currentUserId: string | null = null
   ): Promise<'continue' | 'offline' | 'auth_required' | 'network_down' | 'session_changed'> {
     const reconcilableOps = (
       await OutboxRepository.getReconcilableOperations(new Date().toISOString(), ignoreBackoff)
@@ -388,6 +406,13 @@ export const PushSyncEngine = {
         continue;
       }
 
+      // Nunca reconciliar ni consultar operaciones creadas por un usuario distinto al autenticado
+      if (op.idUsuario && currentUserId && op.idUsuario !== currentUserId) {
+        summary.skippedForeignUserCount = (summary.skippedForeignUserCount ?? 0) + 1;
+        summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
+        continue;
+      }
+
       const entityTable = getEntityTable(op.entidad);
       const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
       const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
@@ -398,7 +423,28 @@ export const PushSyncEngine = {
         resolvedRanchId &&
         !authorizedRanchIds.has(resolvedRanchId)
       ) {
-        summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
+        if (op.idUsuario && currentUserId && op.idUsuario === currentUserId) {
+          const message =
+            'Sin membresía vigente sobre el rancho. Tus cambios locales permanecen resguardados en este dispositivo hasta que recuperes permisos o los descartes.';
+          await OutboxRepository.markInterventionRequired({
+            idOperacion: op.idOperacion,
+            categoriaError: 'FORBIDDEN',
+            codigoHttp: 403,
+            mensaje: message
+          });
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message,
+            code: 403,
+            category: 'FORBIDDEN',
+            idOperacion: op.idOperacion,
+            ranchId: resolvedRanchId
+          });
+          summary.forbiddenCount = (summary.forbiddenCount ?? 0) + 1;
+          summary.interventionRequiredCount = (summary.interventionRequiredCount ?? 0) + 1;
+        } else {
+          summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
+        }
         continue;
       }
 
@@ -547,7 +593,8 @@ export const PushSyncEngine = {
       transientErrorCount: 0,
       skippedBlockedByOrderCount: 0,
       authErrorCount: 0,
-      skippedForeignRanchCount: 0
+      skippedForeignRanchCount: 0,
+      skippedForeignUserCount: 0
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -577,15 +624,16 @@ export const PushSyncEngine = {
       return { ...summary, status: 'backend_pending' };
     }
 
-    // Leer ranchos autorizados de la sesión activa (si existe) para no enviar ops de otra cuenta
-    const authorizedRanchIds = readAuthorizedSessionRanchIds();
+    // Leer identidad y ranchos autorizados de la sesión activa para no enviar ops de otra cuenta ni de ranchos revocados
+    const { userId: currentUserId, authorizedRanchIds } = readActiveSessionAuthContext();
 
     // FASE 1: Reconciliar operaciones cuyo resultado quedó desconocido (`unknown_result`)
     const reconcileOutcome = await this.reconcileUnknownResultOperations(
       summary,
       authorizedRanchIds,
       options?.ignoreReconciliationBackoff === true,
-      isContextStillValid
+      isContextStillValid,
+      currentUserId
     );
     if (reconcileOutcome === 'session_changed') {
       return { ...summary, status: 'session_changed' };
@@ -680,7 +728,11 @@ export const PushSyncEngine = {
         // Releer la operación desde IndexedDB por si una operación anterior confirmada en este ciclo
         // actualizó su `versionBase` encadenada.
         const freshOp = (await db.outbox.get(op.idOperacion)) ?? op;
-        const outcome = await this.processSingleOperation(freshOp, authorizedRanchIds);
+        const outcome = await this.processSingleOperation(
+          freshOp,
+          authorizedRanchIds,
+          currentUserId
+        );
 
         if (outcome === 'ACCEPTED') {
           summary.confirmedCount++;
@@ -718,6 +770,10 @@ export const PushSyncEngine = {
           summary.rateLimitedCount = (summary.rateLimitedCount ?? 0) + 1;
           summary.transientErrorCount++;
           blockedByEarlierUnconfirmed = true;
+        } else if (outcome === 'FOREIGN_USER_SKIPPED') {
+          summary.skippedForeignUserCount = (summary.skippedForeignUserCount ?? 0) + 1;
+          summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
+          blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'FOREIGN_RANCH_SKIPPED') {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
           blockedByEarlierUnconfirmed = true;
@@ -741,7 +797,8 @@ export const PushSyncEngine = {
 
   async processSingleOperation(
     op: LocalOutboxQueue,
-    authorizedRanchIds: ReadonlySet<string> | null = null
+    authorizedRanchIds: ReadonlySet<string> | null = null,
+    currentUserId: string | null = null
   ): Promise<
     | 'ACCEPTED'
     | 'ALREADY_PROCESSED'
@@ -756,7 +813,13 @@ export const PushSyncEngine = {
     | 'OFFLINE_INTERRUPTED'
     | 'NETWORK_DOWN'
     | 'FOREIGN_RANCH_SKIPPED'
+    | 'FOREIGN_USER_SKIPPED'
   > {
+    // INVARIANTE DE SEGURIDAD: nunca enviar una operación bajo una identidad distinta a la que la creó
+    if (op.idUsuario && currentUserId && op.idUsuario !== currentUserId) {
+      return 'FOREIGN_USER_SKIPPED';
+    }
+
     inFlightOperationIds.add(op.idOperacion);
     let dispatchedToNetwork = false;
 
@@ -806,6 +869,25 @@ export const PushSyncEngine = {
         resolvedRanchId &&
         !authorizedRanchIds.has(resolvedRanchId)
       ) {
+        if (op.idUsuario && currentUserId && op.idUsuario === currentUserId) {
+          const message =
+            'Sin membresía vigente sobre el rancho. Tus cambios locales permanecen resguardados en este dispositivo hasta que recuperes permisos o decidas descartarlos.';
+          await OutboxRepository.markInterventionRequired({
+            idOperacion: op.idOperacion,
+            categoriaError: 'FORBIDDEN',
+            codigoHttp: 403,
+            mensaje: message
+          });
+          await SyncMetadataRepository.recordError(op.entidad, {
+            phase: 'push',
+            message,
+            code: 403,
+            category: 'FORBIDDEN',
+            idOperacion: op.idOperacion,
+            ranchId: resolvedRanchId
+          });
+          return 'FORBIDDEN';
+        }
         await db.outbox.update(op.idOperacion, {
           estado: 'pending',
           proximoIntento: null
