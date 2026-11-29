@@ -115,14 +115,6 @@ export interface RevalidateSessionResponseDto {
   fechaServidorUtc: string;
 }
 
-export interface CreateUsuarioRequestDto {
-  nombre: string;
-  correo: string;
-  contrasena: string;
-  estado: string;
-  idUsuario?: string;
-}
-
 export interface UsuarioResponseDto {
   idUsuario: string;
   nombre: string;

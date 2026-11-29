@@ -24,7 +24,7 @@ namespace FarmBovi.Tests;
 
 /// <summary>
 /// Levanta la API real (pipeline completo: autenticación JWT, política global, filtros por rancho)
-/// sobre una base en memoria para comprobar respuestas HTTP reales.
+/// sobre una base en memoria o una base relacional aislada para comprobar respuestas HTTP reales.
 /// </summary>
 public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
 {
@@ -32,14 +32,19 @@ public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
     public const string Issuer = "FarmBovi.Api";
     public const string Audience = "FarmBovi.Clients";
     private readonly string _databaseName = "api-" + Guid.NewGuid().ToString("N");
+    private readonly string? _connectionString;
     private readonly string _tempStorageRoot = Path.Combine(
         Path.GetTempPath(),
         "farmbovi-test-media-" + Guid.NewGuid().ToString("N"));
 
+    public FarmBoviApiFactory() { }
+
+    internal FarmBoviApiFactory(string connectionString) => _connectionString = connectionString;
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:FarmBovi", "Server=localhost;Database=no_usada;User ID=x;Password=x;");
+        builder.UseSetting("ConnectionStrings:GanaBivi", _connectionString ?? "Server=localhost;Database=no_usada;User ID=x;Password=x;");
         builder.UseSetting("Jwt:SigningKey", SigningKey);
         builder.UseSetting("Jwt:Issuer", Issuer);
         builder.UseSetting("Jwt:Audience", Audience);
@@ -48,21 +53,25 @@ public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("MediaStorage:PrivateRootPath", Path.Combine(_tempStorageRoot, "private-media"));
         builder.ConfigureTestServices(services =>
         {
-            var toRemove = services.Where(d =>
-                d.ServiceType == typeof(DbContextOptions<FarmDbContext>) ||
-                d.ServiceType == typeof(DbContextOptions) ||
-                d.ServiceType == typeof(FarmDbContext) ||
-                d.ServiceType == typeof(ProfilePhotoStorageService) ||
-                (d.ServiceType.IsGenericType &&
-                 d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration"))).ToList();
-            foreach (var descriptor in toRemove)
-                services.Remove(descriptor);
+            if (_connectionString is null)
+            {
+                var dbServices = services.Where(d =>
+                    d.ServiceType == typeof(DbContextOptions<FarmDbContext>) ||
+                    d.ServiceType == typeof(DbContextOptions) ||
+                    d.ServiceType == typeof(FarmDbContext) ||
+                    (d.ServiceType.IsGenericType &&
+                     d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration"))).ToList();
+                foreach (var descriptor in dbServices)
+                    services.Remove(descriptor);
 
-            services.AddDbContext<FarmDbContext>(options => options
-                .UseInMemoryDatabase(_databaseName)
-                .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+                services.AddDbContext<FarmDbContext>(options => options
+                    .UseInMemoryDatabase(_databaseName)
+                    .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+            }
 
             // Aisla los archivos de prueba en un directorio temporal para no ensuciar BackEnd/public/imagenes
+            var photoService = services.Single(d => d.ServiceType == typeof(ProfilePhotoStorageService));
+            services.Remove(photoService);
             services.AddSingleton(new ProfilePhotoStorageService(_tempStorageRoot));
         });
     }
@@ -325,11 +334,14 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, (await otherAdmin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
             new { nombre = "X", correo = "workera@farmbovi.test", estado = "Inactivo" })).StatusCode);
 
-        // El administrador de A puede restablecer la contraseña de su trabajador.
-        Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
+        // Administrar un rancho conserva la lectura de miembros y no concede mutaciones de cuentas.
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync("/api/usuarios",
+            new { nombre = "Nuevo", correo = "nuevo@farmbovi.test", contrasena = Password, estado = "Activo" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
             new { nombre = "WorkerA", correo = "workera@farmbovi.test", contrasena = "NuevaClave123", estado = "Activo" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Client().PostAsJsonAsync("/api/auth/login",
-            new { correo = "workera@farmbovi.test", contrasena = "NuevaClave123" })).StatusCode);
+            new { correo = "workera@farmbovi.test", contrasena = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.DeleteAsync($"/api/usuarios/{_workerA}")).StatusCode);
 
         // Nadie puede eliminarse a sí mismo.
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.DeleteAsync($"/api/usuarios/{_adminA}")).StatusCode);

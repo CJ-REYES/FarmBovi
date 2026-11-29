@@ -46,7 +46,6 @@ import type {
   BackendRanchoPayload,
   ChangePasswordRequestDto,
   CreateUsuarioRanchoPayload,
-  CreateUsuarioRequestDto,
   DeviceSessionSummaryDto,
   LoginRequestDto,
   LoginResponseDto,
@@ -932,20 +931,6 @@ export const usuariosApi = {
   async deleteMyPhoto(): Promise<UsuarioResponseDto> {
     const res = await apiRequest<UsuarioResponseDto>(`${BACKEND_ROUTES.USUARIOS}/me/foto`, {
       method: 'DELETE'
-    });
-    return res.data;
-  },
-
-  async create(input: CreateUsuarioRequestDto): Promise<UsuarioResponseDto> {
-    const res = await apiRequest<UsuarioResponseDto>(BACKEND_ROUTES.USUARIOS, {
-      method: 'POST',
-      body: {
-        idUsuario: input.idUsuario,
-        nombre: input.nombre.trim(),
-        correo: input.correo.trim().toLowerCase(),
-        contrasena: input.contrasena,
-        estado: input.estado.trim() || 'Activo'
-      }
     });
     return res.data;
   },

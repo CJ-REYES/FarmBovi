@@ -1,6 +1,8 @@
+using System.Data;
 using System.Security.Claims;
 using FarmBovi.Api.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace FarmBovi.Api.Services;
 
@@ -101,8 +103,36 @@ public sealed class RanchAccessService(FarmDbContext db)
     public Task<bool> IsAdminAsync(Guid userId, Guid ranchId, CancellationToken ct) =>
         AdminRanchIds(userId).AnyAsync(id => id == ranchId, ct);
 
-    public Task<bool> IsAdminOfAnyAsync(Guid userId, CancellationToken ct) =>
-        AdminRanchIds(userId).AnyAsync(ct);
+    public async Task<IDbContextTransaction?> BeginMembershipMutationAsync(
+        Guid ranchId, Guid actorId, Guid memberId, CancellationToken ct)
+    {
+        if (!db.Database.IsRelational()) return null;
+
+        var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        try
+        {
+            // Todas las mutaciones toman primero las cuentas en el mismo orden. Así se estabilizan
+            // los permisos del actor y las membresías del destinatario también entre ranchos.
+            foreach (var userId in new[] { actorId, memberId }.Distinct().Order())
+            {
+                await db.Database.SqlQuery<Guid>(
+                    $"SELECT `IdUsuario` AS `Value` FROM `Usuario` WHERE `IdUsuario` = {userId.ToString("D")} FOR UPDATE")
+                    .ToListAsync(ct);
+            }
+
+            // El bloqueo de la fila del rancho protege el conteo entre instancias.
+            await db.Database.SqlQuery<Guid>(
+                $"SELECT `IdRancho` AS `Value` FROM `Rancho` WHERE `IdRancho` = {ranchId.ToString("D")} FOR UPDATE")
+                .ToListAsync(ct);
+
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
 
     /// <summary>
     /// Los traslados de animales o lotes entre ranchos modifican la propiedad multi-tenant del hato,
@@ -190,25 +220,10 @@ public sealed class RanchAccessService(FarmDbContext db)
               ur.Estado.ToLower() == "activo" && r.EliminadoEn == null
         select ur.IdRancho;
 
-    /// <summary>
-    /// El usuario <paramref name="adminId"/> puede administrar a <paramref name="targetId"/> únicamente
-    /// cuando el objetivo pertenece al menos a un rancho activo y <paramref name="adminId"/> es
-    /// administrador de todos los ranchos donde el objetivo tiene membresía.
-    /// </summary>
-    public async Task<bool> CanManageUserAsync(Guid adminId, Guid targetId, CancellationToken ct)
-    {
-        var adminRanchIds = await AdminRanchIds(adminId).Distinct().ToListAsync(ct);
-        if (adminRanchIds.Count == 0) return false;
-        var targetRanchIds = await MembershipRanchIds(targetId).Distinct().ToListAsync(ct);
-        if (targetRanchIds.Count == 0) return false;
-        return targetRanchIds.All(adminRanchIds.Contains);
-    }
-
     /// <summary>Puede ver a otro usuario si comparte al menos un rancho donde el solicitante es administrador.</summary>
     public async Task<bool> CanViewUserAsync(Guid requesterId, Guid targetId, CancellationToken ct)
     {
         if (requesterId == targetId) return true;
-        if (await CanManageUserAsync(requesterId, targetId, ct)) return true;
         var adminRanchIds = AdminRanchIds(requesterId);
         return await MembershipRanchIds(targetId).AnyAsync(id => adminRanchIds.Contains(id), ct);
     }

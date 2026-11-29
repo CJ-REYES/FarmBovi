@@ -61,12 +61,14 @@
 - `PUT /api/usuarios/me/configuracion` → `200 UsuarioResponse`
 - `POST /api/usuarios/me/foto` → `200 UsuarioResponse` (multipart `archivo`)
 - `DELETE /api/usuarios/me/foto` → `200 UsuarioResponse`
-- `GET /api/usuarios`, `GET /api/usuarios/{id:guid}`, `POST /api/usuarios`, `PUT /api/usuarios/{id:guid}`, `DELETE /api/usuarios/{id:guid}` (administración por alcance de rancho).
+- `GET /api/usuarios` y `GET /api/usuarios/{id:guid}` permiten consultar el perfil propio o el de un miembro dentro del alcance administrativo del rancho.
+- `PUT /api/usuarios/{id:guid}` admite solo al titular activo, conserva su estado y exige `contrasenaActual` para cambiar la contraseña. Devuelve `403` para cuentas ajenas.
+- Las rutas de compatibilidad `POST /api/usuarios` y `DELETE /api/usuarios/{id:guid}` devuelven `403` con autenticación válida. El titular puede registrar su cuenta con `POST /api/auth/register`.
 
 ### 3.3 Gestión Ganadera Multi-Rancho (CRUD REST)
 
 - **Ranchos:** `/api/ranchos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
-- **Membresías Usuario-Rancho:** `/api/usuario-ranchos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Membresías Usuario-Rancho.** `/api/usuario-ranchos` admite consulta y, para administradores del rancho, `POST`, `PUT /{id:guid}` y `DELETE /{id:guid}`. POST y PUT aplican la misma regla al reactivar una membresía histórica. Ambas rutas comprueban el alcance del actor sobre las membresías activas del usuario. Un POST repetido con contenido coincidente devuelve la membresía previa. La baja es lógica y las mutaciones concurrentes preservan al último administrador efectivo del rancho mediante una transacción en la base de datos.
 - **Animales:** `/api/animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`) — catálogo estricto de `procedencia` + `procedenciaDetalle`.
 - **Lotes / Potreros:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Movimientos:** `/api/movimientos-animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`, traslados entre ranchos)

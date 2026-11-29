@@ -23,7 +23,7 @@ En desarrollo la API aplica migraciones al arrancar. En producción aplica `dotn
 
 Todos los endpoints de la API están protegidos por una política global de autorización JWT (`FallbackPolicy`). Las únicas rutas públicas (`[AllowAnonymous]`) son `POST /api/auth/login` y `GET /health`.
 
-Además del token JWT válido, todos los controladores de dominio aplican aislamiento por rancho mediante `RanchAccessService` y `[RanchScope]`: cada usuario solo puede consultar o modificar registros pertenecientes a ranchos donde tenga una membresía activa (`UsuarioRancho` activo y sin `FechaBaja`). Las operaciones administrativas sobre `api/ranchos` (`PUT`/`DELETE`), `api/usuario-ranchos` y la gestión de otros usuarios en `api/usuarios` requieren rol administrador (`Admin`, `Administrador` o `Propietario`).
+Además del token JWT válido, los controladores de dominio aplican aislamiento por rancho mediante `RanchAccessService` y `[RanchScope]`. Los permisos se evalúan sobre la membresía activa (`UsuarioRancho` activo y sin `FechaBaja`) y el rol del usuario. Administrar un rancho (`PUT`/`DELETE` de `/api/ranchos`) o sus membresías requiere rol `Admin`, `Administrador` o `Propietario` en ese rancho. El alcance administrativo permite consultar miembros y gestionar sus membresías. Los cambios de perfil y contraseña y la revocación de sesiones globales corresponden a los flujos de autoservicio del titular.
 
 | Modelo | Ruta | Clave |
 | --- | --- | --- |

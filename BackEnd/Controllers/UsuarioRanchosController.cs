@@ -12,7 +12,7 @@ namespace FarmBovi.Api.Controllers;
 [RanchScope(RanchResource.UsuarioRancho, AdminForCreate = true, AdminForUpdateDelete = true)]
 public sealed class UsuarioRanchosController(
     FarmDbContext db,
-    IDeviceSessionService? sessionService = null) : ControllerBase
+    IDeviceSessionService sessionService) : ControllerBase
 {
     [HttpGet]
     [ProducesResponseType(typeof(List<UsuarioRanchoResponseDto>), StatusCodes.Status200OK)]
@@ -41,7 +41,7 @@ public sealed class UsuarioRanchosController(
         Guid id,
         CancellationToken ct)
     {
-        var item = await db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
+        var item = await FindMembershipAsync(id, ct);
         if (item is null)
             return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
 
@@ -71,8 +71,11 @@ public sealed class UsuarioRanchosController(
         if (actorId is null)
             return this.UnauthorizedProblem();
 
-        // Verificar privilegios de administrador en el rancho destino ANTES de validar existencia de entidades
-        // para impedir enumeración de ranchos o usuarios ajenos mediante diferencias 400 vs 403.
+        // Comprobar el alcance antes de tomar candados y volver a comprobarlo dentro de la transacción.
+        if (!await access.IsAdminAsync(actorId.Value, dto.IdRancho, ct))
+            return this.ForbiddenProblem("No tienes permisos de administrador sobre el rancho indicado.");
+
+        await using var transaction = await access.BeginMembershipMutationAsync(dto.IdRancho, actorId.Value, dto.IdUsuario, ct);
         if (!await access.IsAdminAsync(actorId.Value, dto.IdRancho, ct))
             return this.ForbiddenProblem("No tienes permisos de administrador sobre el rancho indicado.");
 
@@ -95,15 +98,20 @@ public sealed class UsuarioRanchosController(
 
         var id = dto.IdUsuarioRancho ?? Guid.NewGuid();
 
-        var existingById = await db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
+        var existingById = await FindMembershipAsync(id, ct);
         if (existingById is not null)
         {
             if (existingById.IdUsuario != actorId.Value && !await access.IsAdminAsync(actorId.Value, existingById.IdRancho, ct))
                 return this.ForbiddenProblem("No tienes permisos sobre el recurso solicitado.");
 
-            return MatchesUsuarioRancho(existingById, dto)
-                ? Ok(ToResponseDto(existingById))
-                : this.ConflictProblem("Ya existe una asignación con el identificador proporcionado y contenido diferente.");
+            if (MatchesUsuarioRancho(existingById, dto))
+                return Ok(ToResponseDto(existingById));
+
+            if (existingById.IdUsuario != dto.IdUsuario || existingById.IdRancho != dto.IdRancho ||
+                IsActiveMembership(existingById) || !IsActiveMembership(canonicalStatus, dto.FechaBaja))
+            {
+                return this.ConflictProblem("Ya existe una asignación con el identificador proporcionado y contenido diferente.");
+            }
         }
 
         // Protección anti-BOLA cross-tenant: impedir vinculación unilateral de usuarios externos o inexistentes
@@ -119,10 +127,11 @@ public sealed class UsuarioRanchosController(
             .FirstOrDefaultAsync(ur => ur.IdUsuario == dto.IdUsuario && ur.IdRancho == dto.IdRancho, ct);
         if (existingPair is not null)
         {
-            var isExistingActive = IsActiveMembership(existingPair);
-            if (isExistingActive)
+            if (IsActiveMembership(existingPair))
             {
-                return this.ConflictProblem("El usuario ya cuenta con una membresía activa en este rancho.");
+                return MatchesUsuarioRancho(existingPair, dto)
+                    ? Ok(ToResponseDto(existingPair))
+                    : this.ConflictProblem("El usuario ya cuenta con una membresía activa en este rancho.");
             }
 
             // Reincorporación explícita de un ex-miembro inactivo del propio rancho (conservando historial único por par).
@@ -135,7 +144,20 @@ public sealed class UsuarioRanchosController(
                 : ApiProblemResults.EnsureUtc(dto.FechaBaja ?? now);
             existingPair.VersionRegistro += 1;
 
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                if (IsActiveMembership(existingPair))
+                    await LogMembershipChangeAsync(existingPair, "RANCH_PERMISSION_CHANGED", "Membresía reactivada", ct);
+                else
+                    await db.SaveChangesAsync(ct);
+
+                if (transaction is not null) await transaction.CommitAsync(ct);
+            }
+            catch (DbUpdateException)
+            {
+                return this.ConflictProblem("No se pudo reactivar la membresía por un conflicto con un registro existente.");
+            }
+
             return CreatedAtAction(nameof(Get), new { id = existingPair.IdUsuarioRancho }, ToResponseDto(existingPair));
         }
 
@@ -154,9 +176,11 @@ public sealed class UsuarioRanchosController(
         try
         {
             await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
+            if (transaction is not null) await transaction.RollbackAsync(ct);
             var collision = await db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
             if (collision is not null)
             {
@@ -193,9 +217,12 @@ public sealed class UsuarioRanchosController(
         if (actorId is null)
             return this.UnauthorizedProblem();
 
+        var membership = await FindMembershipAsync(id, ct);
+        if (membership is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
+
+        await using var transaction = await access.BeginMembershipMutationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
         var item = await db.UsuarioRanchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
-
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Solo un administrador del rancho puede modificar membresías.");
 
@@ -222,53 +249,53 @@ public sealed class UsuarioRanchosController(
         var canonicalRole = RanchAccessService.NormalizeRole(dto.Rol);
         var canonicalStatus = NormalizeMembershipStatus(dto.Estado);
 
-        var previousRole = item.Rol;
         var wasActive = IsActiveMembership(item);
-        var wasActiveAdmin = wasActive && RanchAccessService.IsAdminRole(previousRole);
-        var willBeActive = string.Equals(canonicalStatus, "Activo", StringComparison.OrdinalIgnoreCase) &&
-                           dto.FechaBaja is null;
+        var willBeActive = IsActiveMembership(canonicalStatus, dto.FechaBaja);
+        if (!wasActive && willBeActive &&
+            !await access.CanAssignUserToRanchAsync(actorId.Value, item.IdUsuario, item.IdRancho, ct))
+        {
+            return this.ForbiddenProblem("No tienes autorización para reactivar esta membresía.");
+        }
+
         var willRemainActiveAdmin = willBeActive && RanchAccessService.IsAdminRole(canonicalRole);
 
         // Protección del último administrador activo del rancho
-        if (wasActiveAdmin && !willRemainActiveAdmin &&
-            !await access.HasAnotherActiveAdminAsync(item.IdRancho, item.IdUsuarioRancho, ct))
+        if (!willRemainActiveAdmin && await RemovesLastAdminAsync(access, item, ct))
         {
             return this.ConflictProblem(
                 "No se puede degradar ni desactivar al último administrador activo del rancho.");
         }
 
+        var roleChanged = !string.Equals(item.Rol, canonicalRole, StringComparison.OrdinalIgnoreCase);
+        var fechaAlta = dto.FechaAlta is { } alta ? ApiProblemResults.EnsureUtc(alta) : item.FechaAlta;
+        var fechaBaja = ApiProblemResults.EnsureUtc(dto.FechaBaja);
+        if (item.Rol == canonicalRole && item.Estado == canonicalStatus &&
+            ApiProblemResults.SameUtcInstant(item.FechaAlta, fechaAlta) &&
+            ApiProblemResults.SameUtcInstant(item.FechaBaja, fechaBaja))
+        {
+            return NoContent();
+        }
+
         item.Rol = canonicalRole;
         item.Estado = canonicalStatus;
-        if (dto.FechaAlta.HasValue) item.FechaAlta = ApiProblemResults.EnsureUtc(dto.FechaAlta.Value);
-        item.FechaBaja = ApiProblemResults.EnsureUtc(dto.FechaBaja);
+        item.FechaAlta = fechaAlta;
+        item.FechaBaja = fechaBaja;
         item.VersionRegistro += 1;
 
         try
         {
-            await db.SaveChangesAsync(ct);
+            if (wasActive && !willBeActive)
+                await LogMembershipChangeAsync(item, "RANCH_PERMISSION_REVOKED", "Membresía revocada", ct);
+            else if (roleChanged || wasActive != willBeActive)
+                await LogMembershipChangeAsync(item, "RANCH_PERMISSION_CHANGED", "Permisos actualizados", ct);
+            else
+                await db.SaveChangesAsync(ct);
+
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
             return this.ConflictProblem("No se pudo actualizar la membresía por un conflicto con un registro existente.");
-        }
-
-        var isNowActive = IsActiveMembership(item);
-        var roleChanged = !string.Equals(previousRole, item.Rol, StringComparison.OrdinalIgnoreCase);
-
-        if (sessionService is not null && ((wasActive && !isNowActive) || roleChanged))
-        {
-            var exceptSession = actorId.Value == item.IdUsuario
-                ? DeviceSessionService.GetSessionId(User)
-                : null;
-            await sessionService.RevokeAllUserSessionsAsync(
-                item.IdUsuario,
-                exceptSessionId: exceptSession,
-                reason: !isNowActive
-                    ? $"Permisos revocados sobre el rancho {item.IdRancho}; se exige reautenticación."
-                    : $"Rol actualizado en el rancho {item.IdRancho}; se exige revalidación de sesión.",
-                eventType: "RANCH_PERMISSION_REVOKED",
-                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
-                ct: ct);
         }
 
         return NoContent();
@@ -289,21 +316,23 @@ public sealed class UsuarioRanchosController(
         if (actorId is null)
             return this.UnauthorizedProblem();
 
+        var membership = await FindMembershipAsync(id, ct);
+        if (membership is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
+
+        await using var transaction = await access.BeginMembershipMutationAsync(membership.IdRancho, actorId.Value, membership.IdUsuario, ct);
         var item = await db.UsuarioRanchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
-
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Solo un administrador del rancho puede revocar membresías.");
 
-        var isActiveAdmin = IsActiveMembership(item) && RanchAccessService.IsAdminRole(item.Rol);
-        if (isActiveAdmin && !await access.HasAnotherActiveAdminAsync(item.IdRancho, item.IdUsuarioRancho, ct))
+        if (await RemovesLastAdminAsync(access, item, ct))
         {
             return this.ConflictProblem(
                 "No se puede revocar ni eliminar al último administrador activo del rancho.");
         }
 
-        var affectedUserId = item.IdUsuario;
-        var affectedRanchId = item.IdRancho;
+        if (item.Estado == "Inactivo" && item.FechaBaja is not null)
+            return NoContent();
 
         // Baja lógica con FechaBaja para preservar trazabilidad histórica del rancho y evitar re-vinculación anónima.
         var now = DateTime.UtcNow;
@@ -312,32 +341,40 @@ public sealed class UsuarioRanchosController(
         item.VersionRegistro += 1;
         try
         {
-            await db.SaveChangesAsync(ct);
+            await LogMembershipChangeAsync(item, "RANCH_PERMISSION_REVOKED", "Membresía revocada", ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
             return this.ConflictProblem("No se pudo revocar la asignación usuario-rancho por una restricción de integridad.");
         }
 
-        if (sessionService is not null)
-        {
-            var exceptSession = actorId.Value == affectedUserId
-                ? DeviceSessionService.GetSessionId(User)
-                : null;
-            await sessionService.RevokeAllUserSessionsAsync(
-                affectedUserId,
-                exceptSessionId: exceptSession,
-                reason: $"Membresía revocada del rancho {affectedRanchId}; sesiones invalidadas.",
-                eventType: "RANCH_PERMISSION_REVOKED",
-                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
-                ct: ct);
-        }
-
         return NoContent();
     }
 
+    private Task<UsuarioRancho?> FindMembershipAsync(Guid id, CancellationToken ct) =>
+        db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
+
+    private static async Task<bool> RemovesLastAdminAsync(RanchAccessService access, UsuarioRancho item, CancellationToken ct) =>
+        IsActiveMembership(item) && await access.IsAdminAsync(item.IdUsuario, item.IdRancho, ct) &&
+        !await access.HasAnotherActiveAdminAsync(item.IdRancho, item.IdUsuarioRancho, ct);
+
+    // El servicio comparte el DbContext. Registra la bitácora y la membresía en el mismo guardado.
+    private Task LogMembershipChangeAsync(UsuarioRancho item, string eventType, string detail, CancellationToken ct) =>
+        sessionService.LogSecurityEventAsync(
+            userId: item.IdUsuario,
+            sessionId: null,
+            deviceId: null,
+            eventType: eventType,
+            detail: $"{detail} en el rancho {item.IdRancho}.",
+            ipOrigen: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ct: ct);
+
     private static bool IsActiveMembership(UsuarioRancho ur) =>
-        string.Equals(ur.Estado, "Activo", StringComparison.OrdinalIgnoreCase) && ur.FechaBaja is null;
+        IsActiveMembership(ur.Estado, ur.FechaBaja);
+
+    private static bool IsActiveMembership(string status, DateTime? fechaBaja) =>
+        string.Equals(status, "Activo", StringComparison.OrdinalIgnoreCase) && fechaBaja is null;
 
     private static bool IsValidMembershipStatus(string? status) =>
         !string.IsNullOrWhiteSpace(status) &&
