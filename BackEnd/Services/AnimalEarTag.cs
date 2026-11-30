@@ -18,6 +18,15 @@ internal static class AnimalEarTag
 
     public static bool ExceedsMaxLength(string tag) => tag.EnumerateRunes().Count() > MaxLength;
 
+    public static bool MatchesCreateReplay(string stored, string submitted)
+    {
+        var normalized = Normalize(stored);
+        // Antes de 559d407 las altas quitaban todo espacio Unicode. Solo el reenvío
+        // permite comparar con esa forma histórica. Las escrituras usan Normalize.
+        return string.Equals(normalized, submitted, StringComparison.Ordinal) ||
+            string.Equals(normalized, submitted.Trim(), StringComparison.Ordinal);
+    }
+
     public static async Task<bool> IsUnavailableAsync(
         FarmDbContext db, string normalizedTag, Guid animalId, CancellationToken ct)
     {

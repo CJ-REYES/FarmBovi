@@ -5,6 +5,7 @@ using System.Text.Json;
 using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
+using FarmBovi.Api.Migrations;
 using FarmBovi.Api.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -185,6 +186,8 @@ public sealed class TenantIsolationIntegrationTests
             Assert.Contains("Historial del índice global recuperado", recovered.Output);
             Assert.Equal(applied, await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(0, await db.Animales.CountAsync());
+            Assert.Equal(0, await db.Usuarios.CountAsync());
+            Assert.Equal(0, await db.Ranchos.CountAsync());
             Assert.Equal(0, (await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM AreteReservado").ToListAsync()).Single());
         }
         finally
@@ -285,6 +288,124 @@ public sealed class TenantIsolationIntegrationTests
             Assert.Contains("índice global de aretes tiene una definición incompatible", rejected.Output);
             Assert.Contains(ReservedEarTags, await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(2, await db.Animales.CountAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task Preflight_RechazaPermisosParcialesAunqueElCatalogoOculteLasTablas()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            var database = db.Database.GetDbConnection().Database;
+            var account = $"ear_reader_{Guid.NewGuid():N}"[..28];
+            var target = $"`{account}`@`%`";
+            var create = $"CREATE USER {target} IDENTIFIED BY '{Password}'";
+            await db.Database.ExecuteSqlRawAsync(create);
+            try
+            {
+                await db.Database.ExecuteSqlRawAsync("INSERT INTO AreteReservado (Arete) VALUES ('TEN-A')");
+                var connection = new MySqlConnectionStringBuilder(db.Database.GetConnectionString())
+                {
+                    UserID = account, Password = Password, Pooling = false
+                };
+                var grant = $"GRANT SELECT ON `{database}`.Rancho TO {target}";
+                await db.Database.ExecuteSqlRawAsync(grant);
+                await using var limited = MySqlTestHelper.CreateContext(connection.ConnectionString);
+                Assert.Equal(1, (await RunMigrationCommandAsync(limited, "--preflight-ear-tags")).ExitCode);
+
+                grant = $"GRANT SELECT ON `{database}`.Animal TO {target}";
+                await db.Database.ExecuteSqlRawAsync(grant);
+                Assert.Equal(1, (await RunMigrationCommandAsync(limited, "--preflight-ear-tags")).ExitCode);
+
+                grant = $"GRANT SELECT ON `{database}`.AreteReservado TO {target}";
+                await db.Database.ExecuteSqlRawAsync(grant);
+                var (exitCode, output) = await RunMigrationCommandAsync(limited, "--preflight-ear-tags");
+                Assert.Equal(2, exitCode);
+                Assert.Contains("coincidencias con reservas=1", output);
+                Assert.Equal(2, await db.Animales.CountAsync());
+            }
+            finally
+            {
+                var drop = $"DROP USER {target}";
+                await db.Database.ExecuteSqlRawAsync(drop);
+            }
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task Migrador_NoRegistraUnTriggerInoperanteConElCuerpoEsperado()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            var database = db.Database.GetDbConnection().Database;
+            var account = $"ear_definer_{Guid.NewGuid():N}"[..28];
+            var target = $"`{account}`@`%`";
+            var create = $"CREATE USER {target} IDENTIFIED BY '{Password}'";
+            await db.Database.ExecuteSqlRawAsync(create);
+            try
+            {
+                var grant = $"GRANT TRIGGER, SELECT ON `{database}`.Animal TO {target}";
+                await db.Database.ExecuteSqlRawAsync(grant);
+                await db.Database.ExecuteSqlRawAsync("INSERT INTO AreteReservado (Arete) VALUES ('KEEP-000')");
+                await db.Database.ExecuteSqlRawAsync("DROP TRIGGER TR_Animal_AreteReservado_Update");
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM `__EFMigrationsHistory` WHERE MigrationId = {ReservedEarTags}");
+                var trigger = ReservePurgedAnimalEarTags.CreateAnimalGuard(
+                    ReservePurgedAnimalEarTags.UpdateTrigger, "UPDATE")
+                    .Replace("CREATE TRIGGER", $"CREATE DEFINER={target} TRIGGER", StringComparison.Ordinal);
+                await db.Database.ExecuteSqlRawAsync(trigger);
+
+                var before = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+                var (exitCode, output) = await RunMigrationCommandAsync(db, "--migrate-database");
+                Assert.Equal(1, exitCode);
+                Assert.Contains("Falló la prueba operativa", output);
+                Assert.Equal(before, await db.Database.GetAppliedMigrationsAsync());
+                Assert.Equal(new[] { "KEEP-000" }, await db.Database.SqlQueryRaw<string>(
+                    "SELECT Arete AS Value FROM AreteReservado").ToListAsync());
+                Assert.Equal(2, await db.Animales.CountAsync());
+                Assert.Equal(4, await db.Usuarios.CountAsync());
+                Assert.Equal(2, await db.Ranchos.CountAsync());
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlRawAsync("DROP TRIGGER IF EXISTS TR_Animal_AreteReservado_Update");
+                var drop = $"DROP USER {target}";
+                await db.Database.ExecuteSqlRawAsync(drop);
+            }
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task AreteGlobal_ReconoceReenviosRestEscritosConLaNormalizacionAnterior()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var owner = await world.LoginAsync(world.OwnerA, "legacy-ear-replay");
+            var seed = world.AnimalA;
+            var payload = new AnimalCreateDto
+            {
+                IdAnimal = seed.IdAnimal,
+                IdRancho = seed.IdRancho,
+                Arete = "\tTEN-A\u00a0",
+                Raza = seed.Raza,
+                Sexo = seed.Sexo,
+                FechaIngreso = seed.FechaIngreso,
+                Procedencia = seed.Procedencia,
+                Estado = seed.Estado
+            };
+            // El SHA anterior almacenaba TEN-A al recibir esta misma solicitud.
+            using var replay = await owner.PostAsJsonAsync("/api/animales", payload);
+            Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+            payload.Arete = "\tOTHER\u00a0";
+            using var mismatch = await owner.PostAsJsonAsync("/api/animales", payload);
+            Assert.Equal(HttpStatusCode.Conflict, mismatch.StatusCode);
+
+            var saved = await world.Db.Animales.AsNoTracking().SingleAsync(animal => animal.IdAnimal == seed.IdAnimal);
+            Assert.Equal("TEN-A", saved.Arete);
+            Assert.Equal(1, saved.VersionRegistro);
+            Assert.Equal(2, await world.Db.Animales.CountAsync());
         });
     }
 

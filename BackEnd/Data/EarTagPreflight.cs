@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using MySql.Data.MySqlClient;
 
 namespace FarmBovi.Api.Data;
 
@@ -23,15 +24,13 @@ internal sealed record EarTagPreflight(long DuplicateGroups, long DuplicateAnima
     public static async Task<EarTagPreflight> RunAsync(
         FarmDbContext db, TextWriter output, bool details, CancellationToken ct)
     {
-        var tables = await db.Database.SqlQueryRaw<string>("""
-            SELECT LOWER(TABLE_NAME) AS Value FROM information_schema.TABLES
-            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('Animal', 'AreteReservado')
-            """).ToListAsync(ct);
-        if (!tables.Contains("animal"))
+        var hasAnimals = await CanReadTableAsync(db, "SELECT Arete AS Value FROM Animal LIMIT 0", ct);
+        var hasReservations = await CanReadTableAsync(db, "SELECT Arete AS Value FROM AreteReservado LIMIT 0", ct);
+        if (!hasAnimals)
         {
-            if (tables.Contains("aretereservado"))
-                throw new InvalidOperationException("AreteReservado existe sin la tabla Animal.");
-            await output.WriteLineAsync("Preflight de aretes: esquema vacío.");
+            if (hasReservations)
+                throw new MigrationStateException("AreteReservado existe sin la tabla Animal.");
+            await output.WriteLineAsync("Preflight de aretes: no existen las tablas Animal ni AreteReservado.");
             return new EarTagPreflight(0, 0, 0);
         }
 
@@ -39,7 +38,6 @@ internal sealed record EarTagPreflight(long DuplicateGroups, long DuplicateAnima
         var groups = (await db.Database.SqlQueryRaw<DuplicateSummary>(groupQuery +
             "SELECT COUNT(*) AS DuplicateGroups, CAST(COALESCE(SUM(Affected), 0) AS SIGNED) AS DuplicateAnimals FROM Duplicates")
             .ToListAsync(ct)).Single();
-        var hasReservations = tables.Contains("aretereservado");
         const string reservationQuery = "WITH Normalized AS (" + Animals + "), Conflicts AS (" + ReservedMatches + ") ";
         var reserved = hasReservations
             ? (await db.Database.SqlQueryRaw<long>(reservationQuery + "SELECT COUNT(*) AS Value FROM Conflicts")
@@ -72,6 +70,20 @@ internal sealed record EarTagPreflight(long DuplicateGroups, long DuplicateAnima
         }
 
         return result;
+    }
+
+    private static async Task<bool> CanReadTableAsync(FarmDbContext db, string query, CancellationToken ct)
+    {
+        try
+        {
+            await db.Database.SqlQueryRaw<string>(query).ToListAsync(ct);
+            return true;
+        }
+        catch (MySqlException ex) when (ex.Number == 1146)
+        {
+            // Una denegación de permisos debe propagarse. El catálogo puede ocultar tablas existentes.
+            return false;
+        }
     }
 
     private sealed record DuplicateSummary(long DuplicateGroups, long DuplicateAnimals);

@@ -18,7 +18,15 @@ var builder = WebApplication.CreateBuilder(migrationCommand ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("GanaBivi")
     ?? builder.Configuration.GetConnectionString("FarmBovi");
 if (string.IsNullOrWhiteSpace(connectionString))
-    throw new InvalidOperationException("Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.");
+{
+    const string configurationError = "Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.";
+    if (!migrationCommand)
+        throw new InvalidOperationException(configurationError);
+
+    await Console.Error.WriteLineAsync(configurationError);
+    Environment.ExitCode = 1;
+    return;
+}
 
 void ConfigureDatabase(DbContextOptionsBuilder options) => options.UseMySQL(connectionString)
     .ReplaceService<IHistoryRepository, MariaDbCompatibleHistoryRepository>();

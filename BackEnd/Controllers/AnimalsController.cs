@@ -300,7 +300,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
     private static bool MatchesAnimal(Animal existing, AnimalCreateDto dto) =>
         existing.IdRancho == dto.IdRancho &&
         existing.IdLote == dto.IdLote &&
-        string.Equals(AnimalEarTag.Normalize(existing.Arete), dto.Arete, StringComparison.Ordinal) &&
+        AnimalEarTag.MatchesCreateReplay(existing.Arete, dto.Arete) &&
         ApiProblemResults.SameText(existing.Raza, dto.Raza) &&
         ApiProblemResults.SameText(existing.Sexo, dto.Sexo) &&
         ApiProblemResults.SameUtcDate(existing.FechaNacimiento, dto.FechaNacimiento) &&

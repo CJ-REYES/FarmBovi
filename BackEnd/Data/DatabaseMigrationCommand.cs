@@ -67,13 +67,8 @@ internal static class DatabaseMigrationCommand
             if ((await EarTagPreflight.RunAsync(db, output, details: false, ct)).HasConflicts)
                 return Conflict;
 
-            if (schema.HasGlobalIndex && !applied.Contains(EnforceGlobalAnimalEarTag.MigrationId))
-            {
-                await RecordVerifiedMigrationAsync(db, history, EnforceGlobalAnimalEarTag.MigrationId, ct);
-                await output.WriteLineAsync("Historial del índice global recuperado tras verificar su definición.");
-            }
-
-            if (schema.HasReservationTable && !applied.Contains(ReservePurgedAnimalEarTags.MigrationId))
+            var recoverReservations = schema.HasReservationTable && !applied.Contains(ReservePurgedAnimalEarTags.MigrationId);
+            if (recoverReservations)
             {
                 if (!schema.HasInsertTrigger)
                     await db.Database.ExecuteSqlRawAsync(ReservePurgedAnimalEarTags.CreateAnimalGuard(
@@ -85,6 +80,19 @@ internal static class DatabaseMigrationCommand
                 var recovered = await EarTagMigrationSchema.InspectAsync(db, ct);
                 Require(recovered.HasGlobalIndex && recovered.HasReservationGuards,
                     "La migración de reservas sigue incompleta. No se actualizó su historial.");
+            }
+
+            if (schema.HasReservationTable)
+                await EarTagMigrationProbe.VerifyAsync(db, ct);
+
+            if (schema.HasGlobalIndex && !applied.Contains(EnforceGlobalAnimalEarTag.MigrationId))
+            {
+                await RecordVerifiedMigrationAsync(db, history, EnforceGlobalAnimalEarTag.MigrationId, ct);
+                await output.WriteLineAsync("Historial del índice global recuperado tras verificar su definición.");
+            }
+
+            if (recoverReservations)
+            {
                 await RecordVerifiedMigrationAsync(db, history, ReservePurgedAnimalEarTags.MigrationId, ct);
                 await output.WriteLineAsync("Migración de reservas recuperada. Tabla y reservas existentes conservadas.");
             }
@@ -95,6 +103,8 @@ internal static class DatabaseMigrationCommand
             Require(finalHistory.Length == db.Database.GetMigrations().Count() &&
                 finalSchema.HasGlobalIndex && finalSchema.HasReservationGuards,
                 "La verificación posterior no pudo confirmar el historial y los objetos de aretes.");
+            if (!schema.HasReservationTable)
+                await EarTagMigrationProbe.VerifyAsync(db, ct);
             await output.WriteLineAsync("Migraciones verificadas: índice global, tabla de reservas, triggers e historial.");
             return 0;
         }
