@@ -109,8 +109,8 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     ]);
 
     SyncHttpClient.configureEndpoints({
-      pushEndpoint: 'http://localhost:5000/api/sync/operaciones',
-      pullEndpoint: 'http://localhost:5000/api/sync/cambios'
+      pushEndpoint: '/api/sync/operaciones',
+      pullEndpoint: '/api/sync/cambios'
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({

@@ -329,6 +329,26 @@ export function buildApiUrl(path: string): string {
   return `${API_BASE_URL}${normalizedPath}`;
 }
 
+function isConfiguredApiOrigin(url: string): boolean {
+  const appOrigin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin;
+  try {
+    const target = new URL(url, appOrigin);
+    const api = new URL(API_BASE_URL, appOrigin);
+    return (target.protocol === 'https:' || target.protocol === 'http:') &&
+      !target.username && !target.password && target.origin === api.origin;
+  } catch {
+    return false;
+  }
+}
+
+function requireConfiguredApiUrl(path: string): string {
+  const url = buildApiUrl(path);
+  if (!isConfiguredApiOrigin(url)) {
+    throw new TypeError('El origen de la solicitud difiere del origen configurado para la API de GanaBivi.');
+  }
+  return url;
+}
+
 /**
  * Resuelve la URL pública de una imagen devuelta por el Backend (ej. `/api/media/uploads/...`)
  * para renderizarla directamente en etiquetas `<img src="..." />` tanto con proxy local como con
@@ -448,7 +468,7 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<{ status: number; data: T; headers: Headers }> {
-  const url = buildApiUrl(path);
+  const url = requireConfiguredApiUrl(path);
   const method = options.method || 'GET';
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
 
@@ -487,6 +507,7 @@ export async function apiRequest<T>(
       headers,
       credentials: getApiCredentialsMode(),
       cache: 'no-store',
+      redirect: 'error',
       body:
         options.body === undefined
           ? undefined
@@ -605,61 +626,66 @@ export async function apiRequest<T>(
 }
 
 /**
- * Cliente unificado para descargar contenido binario protegido (fotos privadas de animales,
- * imágenes incrustadas en reportes PDF, etc.) adjuntando siempre `Authorization: Bearer`
- * y respetando el modo de credenciales de la PWA (`credentials: 'include'`).
+ * Descarga binarios protegidos del backend configurado o recursos públicos externos.
+ * Solo el backend recibe credenciales de la PWA.
  */
 export async function apiFetchBlob(
   urlOrPath: string,
   options: ApiBlobRequestOptions = {}
 ): Promise<Blob> {
   const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
-  const activeToken = AuthTokenStore.getAccessToken();
+  const isApiResource = isConfiguredApiOrigin(targetUrl);
+  const activeToken = isApiResource ? AuthTokenStore.getAccessToken() : null;
   if (activeToken && isTokenOrExpiryExpired(activeToken)) {
-    if (options.triggerUnauthorizedOn401 !== false) {
-      triggerUnauthorizedOnce('expired');
+    const refreshed = await attemptSingleFlightTokenRefresh();
+    if (!refreshed) {
+      if (options.triggerUnauthorizedOn401 !== false) triggerUnauthorizedOnce('expired');
+      throw new ApiError(
+        'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+        401, null, null, undefined, 'AUTH_TOKEN_EXPIRED'
+      );
     }
-    throw new ApiError(
-      'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
-      401,
-      null,
-      null,
-      undefined,
-      'AUTH_TOKEN_EXPIRED'
-    );
   }
 
-  const headers = buildSafeHeaders({
-    Accept: 'image/*, application/octet-stream',
-    ...options.headers
-  });
+  const accept = 'image/*, application/octet-stream';
+  const headers = isApiResource
+    ? buildSafeHeaders({ Accept: accept, ...options.headers })
+    : { Accept: new Headers(options.headers).get('Accept') ?? accept };
 
-  let response: Response;
-  try {
-    response = await fetch(targetUrl, {
-      method: 'GET',
-      headers,
-      credentials: getApiCredentialsMode(),
-      cache: 'no-store',
-      signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal)
-    });
-  } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-    throw new ApiError(
-      isTimeout
-        ? 'Tiempo de espera agotado al descargar el recurso.'
-        : 'No fue posible establecer conexión con el servidor.',
-      0,
-      null,
-      null,
-      err,
-      isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
-    );
+  const download = async (requestHeaders: HeadersInit): Promise<Response> => {
+    try {
+      return await fetch(targetUrl, {
+        method: 'GET',
+        headers: requestHeaders,
+        credentials: isApiResource ? getApiCredentialsMode() : 'omit',
+        cache: 'no-store',
+        redirect: isApiResource ? 'error' : 'follow',
+        signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal)
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      throw new ApiError(
+        isTimeout
+          ? 'Tiempo de espera agotado al descargar el recurso.'
+          : 'No fue posible establecer conexión con el servidor.',
+        0, null, null, err, isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
+      );
+    }
+  };
+
+  let response = await download(headers);
+  if (isApiResource && response.status === 401 && AuthTokenStore.getRefreshToken() &&
+      await attemptSingleFlightTokenRefresh()) {
+    const renewedHeaders = new Headers(headers);
+    renewedHeaders.delete('Authorization');
+    const token = AuthTokenStore.getAccessToken();
+    if (token) renewedHeaders.set('Authorization', `Bearer ${token}`);
+    response = await download(renewedHeaders);
   }
 
   if (!response.ok) {
     if (
-      response.status === 401 &&
+      isApiResource && response.status === 401 &&
       options.triggerUnauthorizedOn401 !== false &&
       (Boolean(headers.Authorization) || hasActiveAuthSession())
     ) {
@@ -667,7 +693,12 @@ export async function apiFetchBlob(
         detectUnauthorizedReason(null, response.headers.get('WWW-Authenticate'))
       );
     }
-    throw new ApiError(`Error HTTP ${response.status} al descargar el recurso.`, response.status);
+    throw new ApiError(
+      `Error HTTP ${response.status} al descargar el recurso.`,
+      response.status,
+      null,
+      parseRetryAfterHeader(response.headers.get('Retry-After'))
+    );
   }
 
   return await response.blob();
@@ -681,12 +712,13 @@ export async function apiProbeEndpoint(
   urlOrPath: string,
   timeoutMs = 5000
 ): Promise<Response> {
-  const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
+  const targetUrl = requireConfiguredApiUrl(urlOrPath);
   return await fetch(targetUrl, {
     method: 'GET',
     headers: buildSafeHeaders(),
     credentials: getApiCredentialsMode(),
     cache: 'no-store',
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs)
   });
 }

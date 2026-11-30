@@ -466,8 +466,8 @@ describe('Reconciliación transaccional de operaciones de sincronización (Escen
     seedAuthSession();
     await seedRanch();
     SyncHttpClient.configureEndpoints({
-      pushEndpoint: 'http://localhost:5000/api/sync/operaciones',
-      pullEndpoint: 'http://localhost:5000/api/sync/cambios'
+      pushEndpoint: '/api/sync/operaciones',
+      pullEndpoint: '/api/sync/cambios'
     });
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
       isOnline: navigator.onLine,

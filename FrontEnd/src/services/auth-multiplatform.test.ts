@@ -3,6 +3,7 @@ import {
   ApiError,
   PERSISTED_SESSION_META_KEY,
   apiFetchBlob,
+  apiProbeEndpoint,
   apiRequest,
   hasActiveAuthSession,
   notifyAuthenticatedSessionEstablished,
@@ -67,6 +68,71 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
       configurable: true,
       value: originalUserAgent
     });
+  });
+
+  it('reserva credenciales para la API configurada y descarga imágenes públicas sin identidad', async () => {
+    const jwt = buildUnsignedTestJwt(3600);
+    AuthTokenStore.setAccessToken(jwt);
+    const onUnauthorized = vi.fn();
+    registerUnauthorizedHandler(onUnauthorized);
+    const external = 'https://imagenes.example/ganado.png';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(new Blob(['foto'], { type: 'image/png' })))
+      .mockResolvedValueOnce(new Response('[]', { headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    await expect(apiRequest(external)).rejects.toThrow(/origen/);
+    await expect(apiProbeEndpoint(external)).rejects.toThrow(/origen/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const blob = await apiFetchBlob(external, {
+      headers: { 'authorization': 'Bearer credencial-de-prueba', Accept: 'image/*' }
+    });
+    expect(blob.size).toBeGreaterThan(0);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, external, expect.objectContaining({
+      credentials: 'omit', redirect: 'follow', headers: { Accept: 'image/*' }
+    }));
+
+    await apiRequest('/animales');
+    expect(fetchSpy).toHaveBeenNthCalledWith(2, '/api/animales', expect.objectContaining({
+      credentials: 'include', redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${jwt}` })
+    }));
+    await expect(apiFetchBlob(external)).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('renueva una sola vez la descarga protegida rechazada con 401', async () => {
+    const original = buildUnsignedTestJwt(1800);
+    const renewed = buildUnsignedTestJwt(3600);
+    AuthTokenStore.setAccessToken(original);
+    AuthTokenStore.setRefreshToken('refresh-simulado-descarga');
+    const protectedUrl = '/api/media/archivos/12345/contenido';
+    const authHeadersSeen: Array<string | null> = [];
+    let refreshRequests = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/auth/refresh')) {
+        refreshRequests++;
+        return new Response(JSON.stringify({
+          token: renewed,
+          refreshToken: 'refresh-simulado-descarga-rotado',
+          expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+          idUsuario: USER_ID,
+          nombre: 'Productor Demo',
+          ranchos: []
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      expect(input).toBe(protectedUrl);
+      const authorization = new Headers(init?.headers).get('Authorization');
+      authHeadersSeen.push(authorization);
+      return authorization === `Bearer ${renewed}`
+        ? new Response('foto', { headers: { 'Content-Type': 'image/png' } })
+        : new Response(null, { status: 401 });
+    });
+
+    const blob = await apiFetchBlob(protectedUrl);
+    expect(blob.type).toBe('image/png');
+    expect(refreshRequests).toBe(1);
+    expect(authHeadersSeen).toEqual([`Bearer ${original}`, `Bearer ${renewed}`]);
   });
 
   it('conserva el refresh token tras un 429, coordina solicitudes concurrentes y respeta Retry-After', async () => {
