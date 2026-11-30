@@ -32,7 +32,21 @@ export interface MediaSyncOptions {
 }
 
 const inFlightMediaIds = new Set<string>();
-let activeMediaSyncPromise: Promise<MediaSyncSummary> | null = null;
+let activeMediaSync: { isCurrent: () => boolean; task: Promise<MediaSyncSummary> } | null = null;
+
+function mediaFlightKey(id: string): string {
+  return `${DatabaseManager.getActiveDatabaseName()}:${id}`;
+}
+
+function appendMediaIdentity(form: FormData, item: LocalMedia, ranchId: string | null): void {
+  form.append('idArchivo', item.id);
+  if (ranchId) form.append('idRancho', ranchId);
+  if (item.cattleId) form.append('idAnimal', item.cattleId);
+  form.append('entidadRelacionada', item.entidadRelacionada || 'cattle');
+  if (item.idEntidadRelacionada) form.append('idEntidadRelacionada', item.idEntidadRelacionada);
+  form.append('tipo', item.tipo);
+  if (item.checksumSha256) form.append('checksumSha256', item.checksumSha256);
+}
 
 function normalizeMediaType(raw: string): LocalMedia['tipo'] {
   const norm = raw.trim().toLowerCase();
@@ -186,10 +200,11 @@ async function uploadLocalMediaItem(
   allowedRanchSet: ReadonlySet<string> | null
 ): Promise<UploadOutcome> {
   const isCurrent = DatabaseManager.captureContext();
+  const flightKey = mediaFlightKey(item.id);
   if (!isCurrent() || item.deletedAt) {
     return 'duplicate_skipped';
   }
-  if (inFlightMediaIds.has(item.id)) {
+  if (inFlightMediaIds.has(flightKey)) {
     return 'duplicate_skipped';
   }
 
@@ -226,6 +241,8 @@ async function uploadLocalMediaItem(
       const now = new Date().toISOString();
       if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
+        const current = await db.media.get(item.id);
+        if (!current || current.deletedAt) return;
         await db.media.update(item.id, {
           remoteId: alreadySyncedSibling.remoteId ?? alreadySyncedSibling.id,
           ranchId: alreadySyncedSibling.ranchId ?? resolvedRanchId ?? item.ranchId,
@@ -319,12 +336,15 @@ async function uploadLocalMediaItem(
     }
   }
 
-  inFlightMediaIds.add(item.id);
+  if (!isCurrent() || inFlightMediaIds.has(flightKey)) return 'duplicate_skipped';
+  inFlightMediaIds.add(flightKey);
 
   try {
     const now = new Date().toISOString();
     if (!isCurrent()) return 'duplicate_skipped';
-    await db.transaction('rw', [db.media, db.outbox], async () => {
+    const claimed = await db.transaction('rw', [db.media, db.outbox], async () => {
+      const current = await db.media.get(item.id);
+      if (!current || current.deletedAt || current.estadoArchivo === 'subido') return false;
       await db.media.update(item.id, {
         estadoArchivo: 'subiendo',
         updatedAt: now
@@ -333,7 +353,7 @@ async function uploadLocalMediaItem(
       for (const op of ops) {
         if (
           op.tipoOperacion === 'CREATE' &&
-          (op.estado === 'pending' || op.estado === 'retryable')
+          ['pending', 'retryable', 'unknown_result'].includes(op.estado)
         ) {
           await db.outbox.update(op.idOperacion, {
             estado: 'processing',
@@ -341,21 +361,17 @@ async function uploadLocalMediaItem(
           });
         }
       }
+      return true;
     });
+    if (!claimed) return 'duplicate_skipped';
 
     const fileExtension = (item.mimeType.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
     const fileName = item.nombreArchivo || `${item.tipo.toLowerCase()}_${item.id}.${fileExtension}`;
     const uploadBlob = await ensureUploadableBlob(item.blobData, item.mimeType);
     const formData = new FormData();
     formData.append('archivo', uploadBlob, fileName);
-    formData.append('idArchivo', item.id);
-    if (resolvedRanchId) formData.append('idRancho', resolvedRanchId);
-    if (item.cattleId) formData.append('idAnimal', item.cattleId);
-    formData.append('entidadRelacionada', item.entidadRelacionada || 'cattle');
-    if (item.idEntidadRelacionada) formData.append('idEntidadRelacionada', item.idEntidadRelacionada);
-    formData.append('tipo', item.tipo);
+    appendMediaIdentity(formData, item, resolvedRanchId);
     formData.append('nombreArchivo', fileName);
-    if (item.checksumSha256) formData.append('checksumSha256', item.checksumSha256);
     if (item.fechaCaptura) formData.append('fechaCaptura', item.fechaCaptura);
 
     if (!isCurrent()) return 'duplicate_skipped';
@@ -364,7 +380,7 @@ async function uploadLocalMediaItem(
       if (!isCurrent()) return 'duplicate_skipped';
       const confirmedUrl = resolveRemoteContentUrl(uploaded);
 
-      if (!uploaded?.idArchivo || !confirmedUrl) {
+      if (uploaded?.idArchivo !== item.id || !confirmedUrl) {
         throw new ApiError(
           'El servidor no devolvió confirmación completa de metadatos multimedia.',
           502
@@ -376,6 +392,8 @@ async function uploadLocalMediaItem(
       // solo tras recibir confirmación válida se asocian los metadatos remotos y se confirma el outbox.
       if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
+        const current = await db.media.get(item.id);
+        if (!current || (current.deletedAt && current.estadoRemoto === 'Eliminado')) return;
         await db.media.update(item.id, {
           remoteId: uploaded.idArchivo,
           ranchId: uploaded.idRancho || resolvedRanchId || item.ranchId,
@@ -388,7 +406,7 @@ async function uploadLocalMediaItem(
           checksumSha256: uploaded.checksumSha256 ?? item.checksumSha256 ?? null,
           tamanoBytes: uploaded.tamanoBytes || item.tamanoBytes,
           estadoArchivo: 'subido',
-          syncStatus: 'synced',
+          syncStatus: current.deletedAt ? 'pending' : 'synced',
           serverVersion: uploaded.versionRegistro ?? 1,
           ultimoErrorSubida: null,
           proximoIntentoSubida: null,
@@ -420,6 +438,8 @@ async function uploadLocalMediaItem(
         const nowRevert = new Date().toISOString();
         if (!isCurrent()) return 'duplicate_skipped';
         await db.transaction('rw', [db.media, db.outbox], async () => {
+          const current = await db.media.get(item.id);
+          if (!current || (current.deletedAt && current.estadoRemoto === 'Eliminado')) return;
           await db.media.update(item.id, {
             estadoArchivo: 'pendiente_subida',
             ultimoErrorSubida: revertMessage,
@@ -432,7 +452,7 @@ async function uploadLocalMediaItem(
           for (const op of ops) {
             if (op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed') {
               await db.outbox.update(op.idOperacion, {
-                estado: 'pending',
+                estado: isOfflineDrop ? 'unknown_result' : 'pending',
                 ultimoError: revertMessage,
                 proximoIntento: null
               });
@@ -470,6 +490,8 @@ async function uploadLocalMediaItem(
 
       if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
+        const current = await db.media.get(item.id);
+        if (!current || (current.deletedAt && current.estadoRemoto === 'Eliminado')) return;
         await db.media.update(item.id, {
           estadoArchivo: 'error_subida',
           intentosSubida: nextAttempt,
@@ -502,46 +524,28 @@ async function uploadLocalMediaItem(
       return 'error';
     }
   } finally {
-    inFlightMediaIds.delete(item.id);
+    inFlightMediaIds.delete(flightKey);
   }
 }
 
 export const MediaSyncEngine = {
+  isUploadInFlight(mediaId: string): boolean {
+    return inFlightMediaIds.has(mediaFlightKey(mediaId));
+  },
   /**
    * Recupera fotografías y operaciones en outbox que quedaron en curso tras un cierre
    * o reinicio inesperado de la aplicación/navegador, conservando intacto el Blob local.
    */
   async recoverInterruptedUploads(): Promise<number> {
-    const stuckMedia = await db.media.where('estadoArchivo').equals('subiendo').toArray();
-    const stuckOps = await db.outbox
-      .where('entidad')
-      .equals('media')
-      .filter((op) => op.estado === 'processing')
-      .toArray();
-
-    let recovered = 0;
-    const now = new Date().toISOString();
-
-    for (const item of stuckMedia) {
-      if (!inFlightMediaIds.has(item.id) && !item.deletedAt) {
-        await db.media.update(item.id, {
-          estadoArchivo: 'pendiente_subida',
-          proximoIntentoSubida: null,
-          updatedAt: now
-        });
-        recovered++;
-      }
-    }
-
-    for (const op of stuckOps) {
-      if (!inFlightMediaIds.has(op.idEntidad)) {
-        await db.outbox.update(op.idOperacion, {
-          estado: 'pending'
-        });
-      }
-    }
-
-    return recovered;
+    return await db.transaction('rw', [db.media, db.outbox], async () => {
+      const recovered = await db.media.where('estadoArchivo').equals('subiendo')
+        .filter((item) => !item.deletedAt && !inFlightMediaIds.has(mediaFlightKey(item.id)))
+        .modify({ estadoArchivo: 'pendiente_subida', proximoIntentoSubida: null, updatedAt: new Date().toISOString() });
+      await db.outbox.where('[entidad+estado]').equals(['media', 'processing'])
+        .filter((op) => !inFlightMediaIds.has(mediaFlightKey(op.idEntidad)))
+        .modify((op) => { op.estado = op.ultimoEnvioEn ? 'unknown_result' : 'pending'; });
+      return recovered;
+    });
   },
 
   async syncSingleMedia(mediaId: string): Promise<{ synced: boolean; error?: string }> {
@@ -567,7 +571,8 @@ export const MediaSyncEngine = {
     if (!isCurrent()) return { synced: false };
     const refreshed = await db.media.get(mediaId);
     return {
-      synced: outcome === 'uploaded' || outcome === 'duplicate_skipped',
+      synced: isCurrent() && !refreshed?.deletedAt && refreshed?.estadoArchivo === 'subido' &&
+        (outcome === 'uploaded' || outcome === 'duplicate_skipped'),
       error: refreshed?.ultimoErrorSubida ?? undefined
     };
   },
@@ -780,12 +785,12 @@ export const MediaSyncEngine = {
   },
 
   async syncPendingMedia(options?: MediaSyncOptions): Promise<MediaSyncSummary> {
-    if (activeMediaSyncPromise) {
-      return await activeMediaSyncPromise;
+    if (activeMediaSync?.isCurrent()) {
+      return await activeMediaSync.task;
     }
 
-    activeMediaSyncPromise = (async (): Promise<MediaSyncSummary> => {
-      const isCurrent = DatabaseManager.captureContext();
+    const isCurrent = DatabaseManager.captureContext();
+    const task = (async (): Promise<MediaSyncSummary> => {
       const summary: MediaSyncSummary = {
         uploadedCount: 0,
         deletedCount: 0,
@@ -863,10 +868,12 @@ export const MediaSyncEngine = {
       }
 
       // 3. Sincronizar bajas autorizadas de archivos multimedia en cola
+      if (!isCurrent()) return summary;
       const mediaDeleteOps = await db.outbox
         .where('entidad')
         .equals('media')
-        .filter((op) => op.tipoOperacion === 'DELETE' && op.estado !== 'confirmed' && op.estado !== 'failed')
+        .filter((op) => op.tipoOperacion === 'DELETE' && op.estado !== 'confirmed' && op.estado !== 'failed' &&
+          (!op.proximoIntento || op.proximoIntento <= nowIso))
         .toArray();
 
       for (const op of mediaDeleteOps) {
@@ -876,6 +883,7 @@ export const MediaSyncEngine = {
         }
 
         if (!isCurrent()) return summary;
+        if (inFlightMediaIds.has(mediaFlightKey(op.idEntidad))) continue;
         const local = await db.media.get(op.idEntidad);
         if (!isCurrent()) return summary;
         const targetRanchId = op.idRancho || local?.ranchId || null;
@@ -897,14 +905,34 @@ export const MediaSyncEngine = {
         }
 
         try {
-          await mediaApi.remove(remoteId);
+          const pendingCreate = local && !local.remoteId;
+          let deletedVersion: number | undefined;
+          if (pendingCreate) {
+            const form = new FormData();
+            appendMediaIdentity(form, local, targetRanchId);
+            form.append('confirmarBaja', 'true');
+            const deleted = await mediaApi.upload(form);
+            if (deleted?.idArchivo !== local.id || deleted.estado !== 'Eliminado' || !deleted.eliminadoEn) {
+              throw new ApiError('El servidor no confirmó la baja de la fotografía.', 502);
+            }
+            deletedVersion = deleted.versionRegistro;
+          } else {
+            await mediaApi.remove(remoteId);
+          }
           if (!isCurrent()) return summary;
           await db.transaction('rw', [db.media, db.outbox], async () => {
             await markMediaOutboxConfirmed(op.idEntidad, 'DELETE');
+            const creates = await OutboxRepository.getByEntity('media', op.idEntidad);
+            await db.outbox.bulkDelete(creates.filter((candidate) =>
+              candidate.tipoOperacion === 'CREATE' && candidate.estado !== 'confirmed'
+            ).map((candidate) => candidate.idOperacion));
             if (local) {
               await db.media.update(local.id, {
                 estadoRemoto: 'Eliminado',
                 blobData: undefined,
+                serverVersion: deletedVersion ?? local.serverVersion,
+                ultimoErrorSubida: null,
+                proximoIntentoSubida: null,
                 syncStatus: 'synced',
                 updatedAt: new Date().toISOString()
               });
@@ -915,27 +943,14 @@ export const MediaSyncEngine = {
           if (!isCurrent()) return summary;
           const status = err instanceof ApiError ? err.status : null;
 
-          if (status === 404) {
-            await db.transaction('rw', [db.media, db.outbox], async () => {
-              await markMediaOutboxConfirmed(op.idEntidad, 'DELETE');
-              if (local) {
-                await db.media.update(local.id, {
-                  estadoRemoto: 'Eliminado',
-                  blobData: undefined,
-                  syncStatus: 'synced',
-                  updatedAt: new Date().toISOString()
-                });
-              }
-            });
-            summary.deletedCount++;
-          } else if (status === 401) {
+          if (status === 401) {
             summary.authRequired = true;
             return summary;
           } else if (status === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
             summary.offlineInterrupted = true;
             return summary;
-          } else if (status === 403) {
-            const msg = 'No tienes permisos en el rancho para eliminar esta fotografía del servidor.';
+          } else if (status === 403 || status === 404 || status === 409 || status === 400) {
+            const msg = 'El servidor rechazó la baja o la fotografía no está disponible para esta cuenta.';
             await db.outbox.update(op.idOperacion, {
               estado: 'failed',
               intentos: op.intentos + 1,
@@ -945,7 +960,7 @@ export const MediaSyncEngine = {
             await SyncMetadataRepository.recordError('media', {
               phase: 'media',
               message: msg,
-              code: 403,
+              code: status,
               ranchId: targetRanchId
             });
             summary.errorCount++;
@@ -976,9 +991,10 @@ export const MediaSyncEngine = {
 
       return summary;
     })().finally(() => {
-      activeMediaSyncPromise = null;
+      if (activeMediaSync?.task === task) activeMediaSync = null;
     });
 
-    return await activeMediaSyncPromise;
+    activeMediaSync = { isCurrent, task };
+    return await task;
   }
 };

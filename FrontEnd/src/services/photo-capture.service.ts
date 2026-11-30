@@ -454,11 +454,15 @@ export const PhotoCaptureService = {
   },
 
   async deletePhoto(mediaId: string): Promise<{ synced: boolean; syncMessage: string }> {
+    const isCurrent = DatabaseManager.captureContext();
     await MediaRepository.softDeleteMedia(mediaId);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
-    if (isOnline && hasActiveAuthSession()) {
+    if (isOnline && hasActiveAuthSession() && !MediaSyncEngine.isUploadInFlight(mediaId)) {
       await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const ops = await OutboxRepository.getByEntity('media', mediaId);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const deleteOp = [...ops].reverse().find((op) => op.tipoOperacion === 'DELETE');
       if (!deleteOp || deleteOp.estado === 'confirmed') {
         return {

@@ -190,6 +190,7 @@ export async function readUserIndexedDb(
   dbName: string;
   cattle: Array<Record<string, unknown>>;
   lots: Array<Record<string, unknown>>;
+  media: Array<Record<string, unknown>>;
   weighings: Array<Record<string, unknown>>;
   alerts: Array<Record<string, unknown>>;
   outbox: Array<Record<string, unknown>>;
@@ -225,15 +226,19 @@ export async function readUserIndexedDb(
 
     const db = await openDb();
     try {
-      const [cattle, lots, weighings, alerts, outbox, syncConflicts] = await Promise.all([
+      const [cattle, lots, media, weighings, alerts, outbox, syncConflicts] = await Promise.all([
         readStore(db, 'cattle'),
         readStore(db, 'lots'),
+        readStore(db, 'media'),
         readStore(db, 'weighings'),
         readStore(db, 'alerts'),
         readStore(db, 'outbox'),
         readStore(db, 'syncConflicts')
       ]);
-      return { dbName: targetDbName, cattle, lots, weighings, alerts, outbox, syncConflicts };
+      const storedMedia = media.map(({ blobData, ...row }) => ({
+        ...row, blobBytes: blobData instanceof Blob ? blobData.size : null
+      }));
+      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, outbox, syncConflicts };
     } finally {
       db.close();
     }

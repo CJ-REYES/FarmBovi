@@ -93,6 +93,8 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 - **Multimedia:** `/api/media/archivos` (subida, listado, metadata, contenido protegido con autorización y borrado) + `/api/media/{**ruta}` (únicamente avatares públicos de perfil).
 - **BoviScale:** `POST /api/boviscale/estimaciones` y `GET /api/boviscale/estimaciones/{idSolicitud:guid}`.
 
+Para confirmar la baja de una subida con resultado incierto, `POST /api/media/archivos` admite el formulario multipart `confirmarBaja=true` con `idArchivo` y las referencias originales de rancho, animal y entidad, sin parte `archivo`. La API exige los mismos permisos de escritura de la subida. Devuelve `200` con el mismo UUID, `estado: Eliminado` y `eliminadoEn`. Si la subida ya se guardó, retira su binario. Si sigue en curso, la baja registrada impide que una subida tardía vuelva a publicar la foto. Repetir el formulario conserva la versión de la baja. Una colisión fuera del ámbito autorizado conserva el error genérico del identificador.
+
 ---
 
 ## 4. Contrato Oficial Unificado de Sincronización (`/api/sync` — `SincronizacionController`)

@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace FarmBovi.Tests;
@@ -50,9 +51,11 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     private readonly Guid _animalA2 = Guid.NewGuid();
     private readonly Guid _animalB1 = Guid.NewGuid();
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => SeedAsync(_factory);
+
+    private async Task SeedAsync(FarmBoviApiFactory api)
     {
-        await _factory.SeedAsync(db =>
+        await api.SeedAsync(db =>
         {
             var uA = NewUser(_userA, "Ganadero A", "ganadero.a@farmbovi.test", "Activo");
             var uB = NewUser(_userB, "Ganadero B", "ganadero.b@farmbovi.test", "Activo");
@@ -617,6 +620,126 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         var deleteRes = await clientA.DeleteAsync($"/api/media/archivos/{mediaId}");
         Assert.Equal(HttpStatusCode.NoContent, deleteRes.StatusCode);
         Assert.False(await fakeCloud.ExistsAsync(dto.RutaArchivo));
+    }
+
+    [MySqlIntegrationFact]
+    public Task BajaDeSubidaIncierta_LlegaAntesDePersistirMetadatos() => VerifyPendingDeletionAsync(false);
+
+    [MySqlIntegrationFact]
+    public Task BajaDeSubidaIncierta_LlegaDespuesDePersistirMetadatos() => VerifyPendingDeletionAsync(true);
+
+    private async Task VerifyPendingDeletionAsync(bool uploadCommitted)
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("media_delete");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            using var api = new FarmBoviApiFactory(connection);
+            await SeedAsync(api);
+            await VerifyPendingDeletionAsync(api, uploadCommitted);
+        }
+        finally { await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database); }
+    }
+
+    private async Task VerifyPendingDeletionAsync(FarmBoviApiFactory api, bool uploadCommitted)
+    {
+        var realStorage = api.Services.GetRequiredService<IMediaStorageProvider>();
+        var storage = new PausedMediaStorageProvider(realStorage, !uploadCommitted);
+        using var factory = api.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMediaStorageProvider>();
+            services.AddSingleton<IMediaStorageProvider>(storage);
+        }));
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userA));
+        var id = Guid.NewGuid();
+        var checksum = Sha256Hex(ValidPngBytes);
+        using var upload = BuildUploadForm(ValidPngBytes, "baja.png", "image/png", _animalA1, _ranchA, id, checksumSha256: checksum);
+        var posting = client.PostAsync("/api/media/archivos", upload);
+        var stored = await storage.Saved.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.NotNull(stored.StorageLocation);
+        Assert.True(await realStorage.ExistsAsync(stored.StorageLocation));
+
+        try
+        {
+            if (uploadCommitted) Assert.Equal(HttpStatusCode.Created, (await posting).StatusCode);
+            async Task<ArchivoMultimediaDto> ConfirmAsync()
+            {
+                using var cancel = new MultipartFormDataContent();
+                cancel.Add(new StringContent(id.ToString()), "idArchivo");
+                cancel.Add(new StringContent(_animalA1.ToString()), "idAnimal");
+                cancel.Add(new StringContent(_ranchA.ToString()), "idRancho");
+                cancel.Add(new StringContent(checksum), "checksumSha256");
+                cancel.Add(new StringContent("true"), "confirmarBaja");
+                using var result = await client.PostAsync("/api/media/archivos", cancel);
+                Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+                return (await result.Content.ReadFromJsonAsync<ArchivoMultimediaDto>())!;
+            }
+
+            var first = await ConfirmAsync();
+            Assert.Equal(id, first.IdArchivo);
+            Assert.Equal(EstadosArchivoMultimedia.Eliminado, first.Estado);
+            Assert.NotNull(first.EliminadoEn);
+            if (!uploadCommitted)
+            {
+                storage.Release.TrySetResult();
+                using var late = await posting;
+                Assert.True(late.StatusCode == HttpStatusCode.Conflict, await late.Content.ReadAsStringAsync());
+            }
+            var replay = await ConfirmAsync();
+            Assert.Equal(first.VersionRegistro, replay.VersionRegistro);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(replay.UrlContenido)).StatusCode);
+            Assert.False(await realStorage.ExistsAsync(stored.StorageLocation));
+
+            if (uploadCommitted)
+            {
+                using var foreignClient = factory.CreateClient();
+                foreignClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userB));
+                using var foreign = new MultipartFormDataContent();
+                foreign.Add(new StringContent(id.ToString()), "idArchivo");
+                foreign.Add(new StringContent(_animalB1.ToString()), "idAnimal");
+                foreign.Add(new StringContent(_ranchB.ToString()), "idRancho");
+                foreign.Add(new StringContent("true"), "confirmarBaja");
+                using var rejected = await foreignClient.PostAsync("/api/media/archivos", foreign);
+                Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+                var problem = await rejected.Content.ReadAsStringAsync();
+                Assert.DoesNotContain(_animalA1.ToString(), problem, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(_ranchA.ToString(), problem, StringComparison.OrdinalIgnoreCase);
+            }
+
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+            var persisted = await db.ArchivosMultimedia.AsNoTracking().SingleAsync(item => item.IdArchivo == id);
+            Assert.Equal(_animalA1, persisted.IdAnimal);
+            Assert.Equal(_ranchA, persisted.IdRancho);
+            Assert.Equal(checksum, persisted.ChecksumSha256);
+            Assert.Equal(EstadosArchivoMultimedia.Eliminado, persisted.Estado);
+            Assert.Equal(replay.VersionRegistro, persisted.VersionRegistro);
+        }
+        finally { storage.Release.TrySetResult(); }
+    }
+
+    private sealed class PausedMediaStorageProvider(IMediaStorageProvider inner, bool pause) : IMediaStorageProvider
+    {
+        public TaskCompletionSource<MediaStoreResult> Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string ProviderName => inner.ProviderName;
+
+        public async Task<MediaStoreResult> SaveAsync(MediaStoreRequest request, CancellationToken ct = default)
+        {
+            var result = await inner.SaveAsync(request, ct);
+            Saved.TrySetResult(result);
+            if (pause) await Release.Task.WaitAsync(ct);
+            return result;
+        }
+
+        public Task<MediaReadResult?> OpenReadAsync(string location, string contentType, CancellationToken ct = default) =>
+            inner.OpenReadAsync(location, contentType, ct);
+
+        public Task<bool> DeleteAsync(string location, CancellationToken ct = default) => inner.DeleteAsync(location, ct);
+
+        public Task<bool> ExistsAsync(string location, CancellationToken ct = default) => inner.ExistsAsync(location, ct);
     }
 
     private sealed class InMemoryCloudMediaStorageProvider(string providerName) : IMediaStorageProvider

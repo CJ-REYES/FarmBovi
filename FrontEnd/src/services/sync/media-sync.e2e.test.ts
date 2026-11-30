@@ -2,8 +2,8 @@ import { render, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BlobImage from '../../components/shared/BlobImage';
-import { PERSISTED_SESSION_META_KEY } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { ApiError, mediaApi, PERSISTED_SESSION_META_KEY } from '../../lib/api';
+import { DatabaseManager, FarmBoviLocalDB, db } from '../../lib/database/db';
 import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import type { LocalCattle, LocalMedia, LocalRanch } from '../../lib/database/schema';
@@ -34,6 +34,12 @@ function setOnline(online: boolean): void {
     configurable: true,
     value: online
   });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((finish) => { resolve = finish; });
+  return { promise, resolve };
 }
 
 function seedSession(params: { userId: string; ranchIds: string[]; token?: string }): void {
@@ -193,6 +199,120 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     SyncCrossTabLock.forceReleaseLocalLease();
     vi.restoreAllMocks();
     setOnline(true);
+    DatabaseManager.resetToDefaultDatabase();
+  });
+
+  it('cancela una fotografía eliminada antes de que se reclame su envío', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    const { media } = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }), tipo: 'FotoPerfil', ranchId: RANCH_A
+    });
+    const upload = vi.spyOn(mediaApi, 'upload');
+    const remove = vi.spyOn(mediaApi, 'remove');
+    await MediaRepository.softDeleteMedia(media.id);
+    await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(await db.media.get(media.id)).toMatchObject({ deletedAt: expect.any(String) });
+    expect(await OutboxRepository.getByEntity('media', media.id)).toEqual([]);
+  });
+
+  it.each(['recepción tardía', 'respuesta perdida'] as const)(
+    'conserva la baja durante la subida con %s y confirma el UUID original', async (timing) => {
+      seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+      await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-CANCEL');
+      const { media } = await MediaRepository.saveCapture({
+        fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }), tipo: 'FotoPerfil', ranchId: RANCH_A,
+        cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+      });
+      const original = makeServerDto({ idArchivo: media.id });
+      const storedBlob = (await db.media.get(media.id))?.blobData;
+      expect(storedBlob).toBeDefined();
+      const received = deferred<void>();
+      const uploading = deferred<void>();
+      const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(async (form) => {
+        expect(form.get('idArchivo')).toBe(media.id);
+        expect(form.get('idAnimal')).toBe(ANIMAL_A);
+        if (form.get('confirmarBaja') === 'true') {
+          expect(form.has('archivo')).toBe(false);
+          return { ...original, estado: 'Eliminado', eliminadoEn: new Date().toISOString() };
+        }
+        received.resolve();
+        await uploading.promise;
+        if (timing === 'respuesta perdida') throw new ApiError('Respuesta perdida', 0);
+        return original;
+      });
+      const remove = vi.spyOn(mediaApi, 'remove').mockResolvedValue(undefined);
+
+      const uploadTask = MediaSyncEngine.syncSingleMedia(media.id);
+      await received.promise;
+      expect((await PhotoCaptureService.deletePhoto(media.id)).synced).toBe(false);
+      expect(remove).not.toHaveBeenCalled();
+      const pending = await OutboxRepository.getByEntity('media', media.id);
+      expect(pending).toEqual(expect.arrayContaining([
+        expect.objectContaining({ idOperacion: media.idOperacionSubida, estado: 'processing' }),
+        expect.objectContaining({ tipoOperacion: 'DELETE', estado: 'pending', idEntidad: media.id })
+      ]));
+      expect((await db.media.get(media.id))?.blobData).toEqual(storedBlob);
+
+      uploading.resolve();
+      expect((await uploadTask).synced).toBe(false);
+      expect(await MediaRepository.getById(media.id)).toBeUndefined();
+      expect(await db.media.get(media.id)).toMatchObject({ deletedAt: expect.any(String), syncStatus: 'pending' });
+      expect((await MediaSyncEngine.syncPendingMedia({ skipPull: true })).deletedCount).toBe(1);
+      expect(await db.media.get(media.id)).toMatchObject({ id: media.id, estadoRemoto: 'Eliminado', syncStatus: 'synced' });
+      expect((await db.media.get(media.id))?.blobData).toBeUndefined();
+      expect((await OutboxRepository.getByEntity('media', media.id)).every((op) => op.estado === 'confirmed')).toBe(true);
+      if (timing === 'recepción tardía') {
+        expect(upload).toHaveBeenCalledOnce();
+        expect(remove).toHaveBeenCalledWith(media.id);
+      } else {
+        expect(upload).toHaveBeenCalledTimes(2);
+        expect(remove).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it('descarta el recibo de una subida al cambiar de cuenta y recupera la baja al volver', async () => {
+    const previous = DatabaseManager.activateForUser(USER_A);
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-CLOSE');
+    const { media } = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }), tipo: 'FotoPerfil', ranchId: RANCH_A,
+      cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+    });
+    const received = deferred<void>();
+    const reply = deferred<BackendArchivoMultimediaDto>();
+    const upload = vi.spyOn(mediaApi, 'upload').mockImplementationOnce(() => {
+      received.resolve();
+      return reply.promise;
+    });
+    const task = MediaSyncEngine.syncSingleMedia(media.id);
+    await received.promise;
+    await MediaRepository.softDeleteMedia(media.id);
+    DatabaseManager.activateForUser(USER_B);
+    seedSession({ userId: USER_B, ranchIds: [RANCH_A] });
+    const other = { ...media, nombreArchivo: 'foto-de-b.png' };
+    await db.media.put(other);
+    const storedOther = await db.media.get(media.id);
+    reply.resolve(makeServerDto({ idArchivo: media.id }));
+    expect((await task).synced).toBe(false);
+    expect(await db.media.get(media.id)).toEqual(storedOther);
+    expect(await db.outbox.count()).toBe(0);
+
+    const recovered = DatabaseManager.activateForUser(USER_A);
+    expect(recovered).not.toBe(previous);
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await MediaSyncEngine.recoverInterruptedUploads();
+    expect((await db.outbox.get(media.idOperacionSubida!))?.estado).toBe('unknown_result');
+    upload.mockResolvedValueOnce(makeServerDto({ idArchivo: media.id, estado: 'Eliminado', eliminadoEn: new Date().toISOString() }));
+    expect((await MediaSyncEngine.syncPendingMedia({ skipPull: true })).deletedCount).toBe(1);
+    expect(await db.media.get(media.id)).toMatchObject({ deletedAt: expect.any(String), estadoRemoto: 'Eliminado' });
+    DatabaseManager.resetToDefaultDatabase();
+    for (const userId of [USER_A, USER_B]) {
+      await new FarmBoviLocalDB(DatabaseManager.getDatabaseNameForUser(userId)).delete();
+    }
   });
 
   it('1. Captura offline + recuperación de conexión integrada en SyncEngine: sube animal primero, luego fotografía y conserva Blob local', async () => {

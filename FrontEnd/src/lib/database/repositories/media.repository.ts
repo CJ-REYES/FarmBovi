@@ -458,12 +458,13 @@ export const MediaRepository = {
         .where('[entidad+idEntidad]')
         .equals(['media', mediaId])
         .toArray();
-      const hasUploadedToServer =
+      const mayHaveUploaded =
         Boolean(existing.remoteId) ||
-        existing.estadoArchivo === 'subido' ||
-        existingOps.some((op) => op.estado === 'confirmed' || op.estado === 'unknown_result');
+        existing.estadoArchivo === 'subido' || existing.estadoArchivo === 'subiendo' ||
+        existingOps.some((op) => op.tipoOperacion === 'CREATE' &&
+          (op.ultimoEnvioEn || ['confirmed', 'processing', 'unknown_result'].includes(op.estado)));
 
-      if (!hasUploadedToServer) {
+      if (!mayHaveUploaded) {
         const unconfirmedIds = existingOps
           .filter((op) => op.estado !== 'confirmed')
           .map((op) => op.idOperacion);

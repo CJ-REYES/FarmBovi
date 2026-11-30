@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import {
+  E2E_API_URL,
   fetchServerAnimals,
   loginViaUi,
   provisionIsolatedAccount,
@@ -8,6 +9,73 @@ import {
   triggerManualSyncUi,
   waitForZeroPendingOutbox
 } from './support/e2e-helpers';
+
+test('confirma la baja de una foto cuya respuesta de subida se pierde tras el guardado', async ({ page, context, request }) => {
+  const account = await provisionIsolatedAccount(request, { prefix: 'media-delete' });
+  await loginViaUi(page, account.correo, account.contrasena);
+  await page.goto('/cattle/new');
+  const arete = `FOTO-${Date.now()}`;
+  await page.locator('#cattle-arete').fill(arete);
+  await page.locator('#cattle-sexo').selectOption('Hembra');
+  await page.locator('#cattle-raza-select').selectOption('Angus');
+  await page.getByRole('button', { name: /Registrar Animal/i }).click();
+  await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+  const idAnimal = new URL(page.url()).pathname.split('/').at(-1);
+  await waitForZeroPendingOutbox(page, account.idUsuario);
+
+  await page.goto(`/boviscale?animal=${idAnimal}&tipo=FotoPerfil`);
+  await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(arete);
+  await setNetworkOnlineState(context, [page], false);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await page.locator('#boviscale-file-input').setInputFiles({ name: 'registro.png', mimeType: 'image/png', buffer: png });
+  await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
+  const remove = page.getByRole('button', { name: 'Eliminar fotografía registro.png' });
+  await expect(remove).toBeVisible();
+  const snapshot = () => readUserIndexedDb(page, account.idUsuario);
+  const before = (await snapshot()).media.find((item) => item.nombreArchivo === 'registro.png');
+  expect(before).toMatchObject({ cattleId: idAnimal, blobBytes: png.byteLength, syncStatus: 'pending' });
+  const mediaId = String(before?.id);
+  const readRemote = () => request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}`, {
+    headers: { Authorization: `Bearer ${account.token}` }
+  });
+
+  let release!: () => void;
+  const responseHeld = new Promise<void>((resolve) => { release = resolve; });
+  let accepted!: (status: number) => void;
+  const serverAccepted = new Promise<number>((resolve) => { accepted = resolve; });
+  let heldOnce = false;
+  await page.route('**/api/media/archivos', async (route) => {
+    if (route.request().method() !== 'POST' || heldOnce) { await route.continue(); return; }
+    heldOnce = true;
+    const response = await route.fetch();
+    accepted(response.status());
+    await responseHeld;
+    await route.abort('failed');
+  });
+
+  try {
+    await setNetworkOnlineState(context, [page], true);
+    expect(await serverAccepted).toBe(201);
+    expect(await (await readRemote()).json()).toMatchObject({ idArchivo: mediaId, idAnimal, estado: 'Disponible' });
+    await remove.click();
+    await page.getByRole('button', { name: 'Confirmar Eliminación' }).click();
+    await expect(remove).toHaveCount(0);
+    const deleting = await snapshot();
+    expect(deleting.media.find((item) => item.id === mediaId)).toMatchObject({ deletedAt: expect.any(String), blobBytes: png.byteLength });
+    expect(deleting.outbox).toContainEqual(expect.objectContaining({ idEntidad: mediaId, tipoOperacion: 'DELETE', estado: 'pending' }));
+  } finally { release(); }
+
+  await expect.poll(async () => (await snapshot()).outbox.find((op) => op.idOperacion === before?.idOperacionSubida)?.estado)
+    .toBe('unknown_result');
+  await triggerManualSyncUi(page);
+  await expect.poll(async () => (await (await readRemote()).json()).estado).toBe('Eliminado');
+  await expect.poll(async () => (await snapshot()).media.find((item) => item.id === mediaId))
+    .toMatchObject({ id: mediaId, estadoRemoto: 'Eliminado', blobBytes: null, syncStatus: 'synced' });
+  await waitForZeroPendingOutbox(page, account.idUsuario);
+  expect((await request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}/contenido`, {
+    headers: { Authorization: `Bearer ${account.token}` }
+  })).status()).toBe(404);
+});
 
 test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Respuesta y Cierre Abrupto', () => {
   test('E y F: recupera pérdida de red antes de llegar al servidor (E) y pérdida de respuesta tras guardado en servidor sin duplicar (F)', async ({

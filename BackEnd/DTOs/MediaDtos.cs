@@ -29,6 +29,7 @@ public sealed class UploadArchivoMultimediaForm
 {
     public IFormFile? Archivo { get; set; }
     public Guid? IdArchivo { get; set; }
+    public bool ConfirmarBaja { get; set; }
     public Guid? IdRancho { get; set; }
     public Guid? IdAnimal { get; set; }
 

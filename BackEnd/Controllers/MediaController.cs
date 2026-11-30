@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using MySql.Data.MySqlClient;
 
 namespace FarmBovi.Api.Controllers;
 
@@ -199,6 +200,8 @@ public sealed class MediaController(
 
         if (form.IdArchivo is { } rawMediaId && rawMediaId == Guid.Empty)
             return this.ValidationError("El identificador del archivo (idArchivo) no es válido.", nameof(form.IdArchivo));
+        if (form.ConfirmarBaja && (!form.IdArchivo.HasValue || form.Archivo is not null))
+            return this.ValidationError("La confirmación de baja requiere el identificador original y no admite un binario.", nameof(form.IdArchivo));
         if (form.IdRancho is { } rawRanchoId && rawRanchoId == Guid.Empty)
             return this.ValidationError("El identificador del rancho (idRancho) no es válido.", nameof(form.IdRancho));
         if (form.IdAnimal is { } rawAnimalId && rawAnimalId == Guid.Empty)
@@ -283,6 +286,10 @@ public sealed class MediaController(
                 nameof(form.Tipo));
         }
 
+        if (form.ConfirmarBaja)
+            return await ConfirmPendingDeletionAsync(form, userId.Value, mediaId, resolvedRanchId,
+                resolvedAnimalId, entityType, relatedId, tipoNormalizado, ct);
+
         var existing = await VisibleMedia(userId.Value).AsNoTracking()
             .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
         if (existing is not null)
@@ -346,7 +353,7 @@ public sealed class MediaController(
             var clientSha = form.ChecksumSha256.Trim().ToLowerInvariant();
             if (!string.Equals(clientSha, stored.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                await mediaStorage.DeleteAsync(stored.StorageLocation, ct);
+                await mediaStorage.DeleteAsync(stored.StorageLocation, CancellationToken.None);
                 return this.ValidationError(
                     "El checksum SHA-256 proporcionado no coincide con el contenido real del archivo.",
                     nameof(form.ChecksumSha256));
@@ -385,12 +392,13 @@ public sealed class MediaController(
         db.ArchivosMultimedia.Add(entity);
         try
         {
-            await db.SaveChangesAsync(ct);
+            // Una vez persistido el binario, terminar el alta o compensarla aunque se cierre el cliente.
+            await db.SaveChangesAsync(CancellationToken.None);
         }
         catch (DbUpdateException)
         {
             // Compensación: evitar archivos huérfanos en el almacenamiento físico
-            await mediaStorage.DeleteAsync(stored.StorageLocation, ct);
+            await mediaStorage.DeleteAsync(stored.StorageLocation, CancellationToken.None);
 
             var concurrent = await VisibleMedia(userId.Value).AsNoTracking()
                 .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
@@ -401,6 +409,47 @@ public sealed class MediaController(
         }
 
         return CreatedAtAction(nameof(GetArchivo), new { id = entity.IdArchivo }, ToDto(entity));
+    }
+
+    private async Task<ActionResult<ArchivoMultimediaDto>> ConfirmPendingDeletionAsync(
+        UploadArchivoMultimediaForm form, Guid userId, Guid mediaId, Guid ranchId,
+        Guid? animalId, string entityType, Guid? relatedId, string type, CancellationToken ct)
+    {
+        var checksum = form.ChecksumSha256?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(checksum) && (checksum.Length != 64 || !checksum.All(Uri.IsHexDigit)))
+            return this.ValidationError("El checksum debe ser un SHA-256 hexadecimal.", nameof(form.ChecksumSha256));
+
+        var visible = VisibleMedia(userId).AsTracking().Where(m => m.IdArchivo == mediaId && m.IdRancho == ranchId);
+        var existing = await visible.FirstOrDefaultAsync(ct);
+        if (existing is null)
+        {
+            var now = DateTime.UtcNow;
+            var tombstone = new ArchivoMultimedia
+            {
+                IdArchivo = mediaId, IdRancho = ranchId, IdAnimal = animalId,
+                EntidadRelacionada = entityType, IdEntidadRelacionada = relatedId, Tipo = type,
+                IdAutor = userId, Estado = EstadosArchivoMultimedia.Eliminado, EliminadoEn = now,
+                CreadoEn = now, FechaCaptura = now, FechaCarga = now, ChecksumSha256 = checksum
+            };
+            db.ArchivosMultimedia.Add(tombstone);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                return Ok(ToDto(tombstone));
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is MySqlException { Number: 1062 })
+            {
+                db.Entry(tombstone).State = EntityState.Detached;
+                existing = await visible.FirstOrDefaultAsync(ct);
+                if (existing is null) return this.IdentifierUnavailable();
+            }
+        }
+
+        if (!MatchesUploadTarget(existing, animalId, entityType, relatedId, type, checksum))
+            return this.IdentifierUnavailable();
+
+        await MarkMediaDeletedAsync(existing, ct);
+        return Ok(ToDto(existing));
     }
 
     /// <summary>
@@ -426,7 +475,12 @@ public sealed class MediaController(
         if (!await access.CanWriteAsync(userId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para eliminar archivos.");
 
-        var storageLocation = item.RutaArchivo;
+        await MarkMediaDeletedAsync(item, ct);
+        return NoContent();
+    }
+
+    private async Task MarkMediaDeletedAsync(ArchivoMultimedia item, CancellationToken ct)
+    {
         if (item.EliminadoEn is null ||
             !string.Equals(item.Estado, EstadosArchivoMultimedia.Eliminado, StringComparison.OrdinalIgnoreCase))
         {
@@ -436,8 +490,12 @@ public sealed class MediaController(
             await db.SaveChangesAsync(ct);
         }
 
-        await mediaStorage.DeleteAsync(storageLocation, ct);
-        return NoContent();
+        if (!string.IsNullOrEmpty(item.RutaArchivo))
+        {
+            await mediaStorage.DeleteAsync(item.RutaArchivo, CancellationToken.None);
+            if (await mediaStorage.ExistsAsync(item.RutaArchivo, CancellationToken.None))
+                throw new IOException("No se pudo retirar el archivo multimedia del almacenamiento privado.");
+        }
     }
 
     /// <summary>
@@ -476,6 +534,10 @@ public sealed class MediaController(
     private static bool MatchesUpload(
         ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum) =>
         existing.EliminadoEn is null && existing.Estado == EstadosArchivoMultimedia.Disponible &&
+        MatchesUploadTarget(existing, animalId, entityType, relatedId, type, checksum);
+
+    private static bool MatchesUploadTarget(
+        ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum) =>
         existing.IdAnimal == animalId && existing.IdEntidadRelacionada == relatedId &&
         ApiProblemResults.SameText(existing.EntidadRelacionada, entityType) &&
         ApiProblemResults.SameText(existing.Tipo, type) &&
