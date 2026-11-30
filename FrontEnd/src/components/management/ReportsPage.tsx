@@ -251,7 +251,7 @@ export default function ReportsPage() {
                 role="status"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-status-warning/20 border border-status-warning/40 text-amber-900 font-semibold"
               >
-                <WifiOff size={13} /> Modo offline · Indicadores calculados desde IndexedDB
+                <WifiOff size={13} /> Sin conexión · Datos de este dispositivo
               </span>
             ) : dataset?.dataSource === 'server' ? (
               <span
@@ -265,7 +265,7 @@ export default function ReportsPage() {
                 role="status"
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-secondary border border-border-light text-brand-slate font-semibold"
               >
-                <Database size={13} className="text-brand-primary" /> Caché local IndexedDB activo
+                <Database size={13} className="text-brand-primary" /> Datos guardados en este dispositivo
               </span>
             )}
             {dataset && (
@@ -924,9 +924,6 @@ export default function ReportsPage() {
               <h2 className="font-bold text-[16px] text-brand-slate flex items-center gap-2">
                 <Scale size={18} className="text-brand-primary" /> Evolución de Peso Real (Báscula)
               </h2>
-              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-900">
-                IndexedDB local · Endpoint /api/pesajes pendiente en Backend
-              </span>
             </div>
             <div className="p-5 space-y-4">
               {reports.evolucionPeso.totalWeighings > 0 && (
@@ -1105,10 +1102,6 @@ export default function ReportsPage() {
                 </span>
               </div>
               <div className="p-5 flex-1 space-y-3">
-                <p className="text-[11px] text-amber-900 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
-                  Respaldo local IndexedDB · Endpoint <code>/api/eventos-reproductivos</code> aún no
-                  disponible en Backend.
-                </p>
                 <HorizontalBarChart
                   items={reports.reproduccionPorTipo}
                   emptyTitle="Sin eventos reproductivos"

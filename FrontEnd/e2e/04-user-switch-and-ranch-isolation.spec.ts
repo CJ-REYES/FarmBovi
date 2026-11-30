@@ -9,6 +9,33 @@ import {
   waitForZeroPendingOutbox
 } from './support/e2e-helpers';
 
+test('la PWA instalada abre el inicio de sesión y muestra una confirmación temporal al sincronizar', async ({ page, request }) => {
+  await page.addInitScript(() => {
+    const original = window.matchMedia.bind(window);
+    window.matchMedia = (query) => {
+      const result = original(query);
+      if (query === '(display-mode: standalone)') Object.defineProperty(result, 'matches', { value: true });
+      return result;
+    };
+  });
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByLabel(/Correo electrónico/i)).toBeVisible();
+  await expect(page.getByText('Volver al inicio')).toHaveCount(0);
+
+  const account = await provisionIsolatedAccount(request, { prefix: 'pwa-start' });
+  await loginViaUi(page, account.correo, account.contrasena);
+  await expect(page.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'synced');
+  await expect(page.getByTestId('sync-status-badge')).toHaveCount(0);
+  await expect(page.getByTestId('dashboard-sync-summary')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sincronizar datos' }).click();
+  await expect(page.getByText('Sincronización completada', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Cerrar aviso de sincronización' }).click();
+  await expect(page.getByText('Sincronización completada', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: /Centro de sincronización/ }).click();
+  await expect(page.getByRole('button', { name: 'Cerrar panel de sincronización' })).toBeVisible();
+});
+
 test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la PWA', async ({ context, page, request }) => {
   const user = await provisionIsolatedAccount(request, { prefix: 'cookie-reopen' });
   await loginViaUi(page, user.correo, user.contrasena);
@@ -63,7 +90,7 @@ test.describe('WebAuthn virtual en un dominio localhost', () => {
         await expect(page.getByRole('button', { name: 'Desactivar Passkey' })).toBeVisible();
         const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
         expect(credentials).toHaveLength(1);
-        await expect(page.getByText(hasPrf ? /respaldo criptográfico PRF/ : /para descifrar los datos offline usa tu PIN/i)).toBeVisible();
+      await expect(page.getByText(hasPrf ? /Llave de acceso lista/ : /usa tu PIN local/i)).toBeVisible();
         await page.getByRole('button', { name: 'Bloquear ahora' }).click();
         await expect(page).toHaveURL(/\/unlock$/);
         await page.getByRole('button', { name: /Usar.*(?:Passkey|biometría)/i }).click();

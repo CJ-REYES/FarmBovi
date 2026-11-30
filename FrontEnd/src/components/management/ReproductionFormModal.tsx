@@ -208,7 +208,7 @@ export default function ReproductionFormModal({
             <div className="p-3 rounded-lg bg-status-warning/15 border border-status-warning/40 text-brand-dark text-[12px] flex items-center gap-2">
               <WifiOff size={15} className="text-status-warning shrink-0" />
               <span>
-                Modo sin conexión: el evento reproductivo se almacenará en IndexedDB y se
+                Modo sin conexión: el evento reproductivo se almacenará en este dispositivo y se
                 sincronizará automáticamente al recuperar Internet.
               </span>
             </div>

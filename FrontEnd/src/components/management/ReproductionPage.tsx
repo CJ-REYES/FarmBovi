@@ -513,7 +513,7 @@ export default function ReproductionPage() {
         >
           <WifiOff size={16} className="text-status-warning shrink-0" />
           <span>
-            Modo sin conexión activo: los eventos reproductivos se guardan localmente en IndexedDB y
+            Modo sin conexión activo: los eventos reproductivos se guardan localmente en este dispositivo y
             se sincronizarán con el servidor al recuperar Internet.
           </span>
         </div>

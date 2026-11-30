@@ -7,6 +7,7 @@ import AuthPage from './components/auth/AuthPage';
 import { ProtectedRoute, PublicOnlyRoute } from './components/auth/RouteGuards';
 import { CattleProvider } from './context/CattleContext';
 import { useAuth } from './hooks/useAuth';
+import { isRunningAsInstalledPwa } from './platform/runtime';
 
 // Rutas secundarias y módulos operativos cargados bajo demanda (code splitting por ruta)
 const InstallPage = lazy(() => import('./components/public/InstallPage'));
@@ -65,9 +66,16 @@ function AccountShell() {
   ) : null;
 }
 
+function HomeRoute() {
+  const { isAuthenticated } = useAuth();
+  if (!isRunningAsInstalledPwa()) return <LandingPage />;
+  const destination = isAuthenticated || !navigator.onLine ? '/dashboard' : '/login';
+  return <Navigate to={destination} replace />;
+}
+
 export const APP_ROUTES: RouteObject[] = [
   // Ruta pública informativa y centro oficial de instalación PWA
-  { path: '/', element: <LandingPage /> },
+  { path: '/', element: <HomeRoute /> },
   { path: '/install', element: withRouteSuspense(InstallPage) },
   { path: '/instalar', element: <Navigate to="/install" replace /> },
   { path: '/download', element: <Navigate to="/install" replace /> },

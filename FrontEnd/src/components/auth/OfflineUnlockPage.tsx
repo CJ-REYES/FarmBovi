@@ -190,7 +190,7 @@ export default function OfflineUnlockPage() {
             <GanaBiviLogo variant="symbol" tone="white" size={42} />
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-widest text-[#E8B24D]">
-                Desbloqueo local PWA
+                Acceso sin conexión
               </p>
               <h1 className="text-xl font-bold text-white font-condensed truncate">
                 Desbloquear GanaBivi
@@ -219,9 +219,6 @@ export default function OfflineUnlockPage() {
               </span>
             </div>
             <div className="text-[11px] text-[#163B4D]/75 flex flex-wrap gap-x-3 gap-y-1 pt-1 border-t border-border-light/60">
-              <span>
-                Cifrado: <strong>AES-256-GCM (v{activeAccount.keyVersion})</strong>
-              </span>
               <span>
                 Vigencia local: <strong>{formatRemainingWindow(activeAccount.remainingOfflineMs)}</strong>
               </span>
@@ -334,8 +331,7 @@ export default function OfflineUnlockPage() {
                   : 'Acceso offline expirado o bloqueado: requiere revalidación online'}
               </p>
               <p>
-                Tus operaciones locales pendientes en Outbox permanecen aisladas y seguras en este
-                navegador. Inicia sesión con Internet para revalidar tu cuenta y sincronizar.
+                Tus cambios pendientes se conservan. Inicia sesión con Internet para sincronizarlos.
               </p>
             </div>
           )}
@@ -364,8 +360,7 @@ export default function OfflineUnlockPage() {
               Iniciar sesión con Internet / Recuperar acceso
             </button>
             <p className="text-[11px] text-center text-[#163B4D]/65 leading-snug">
-              El desbloqueo local PWA nunca emite un JWT ni sustituye la verificación del backend;
-              los cambios offline se encolan en Outbox hasta reconectar.
+              Con Internet puedes iniciar sesión y sincronizar tus cambios.
             </p>
           </div>
         </div>

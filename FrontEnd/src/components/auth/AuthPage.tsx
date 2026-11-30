@@ -11,12 +11,12 @@ import {
   Loader2,
   Lock,
   Mail,
-  ShieldCheck,
   User,
   UserPlus,
   WifiOff
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { isRunningAsInstalledPwa } from '../../platform/runtime';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { AuthService } from '../../services/auth.service';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
@@ -29,6 +29,7 @@ interface AuthPageProps {
 }
 
 export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
+  const installed = isRunningAsInstalledPwa();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectState = (location.state as RedirectLocationState | null) ?? null;
@@ -165,51 +166,27 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
 
         <div className="relative space-y-8">
           <div className="flex items-center justify-between gap-2">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-2 text-white/85 hover:text-white text-[13px] font-semibold"
-            >
-              <ArrowLeft size={16} />
-              <span>Volver al inicio</span>
-            </Link>
+            {!installed && (
+              <Link to="/" className="inline-flex items-center gap-2 text-white/85 hover:text-white text-[13px] font-semibold">
+                <ArrowLeft size={16} />
+                <span>Volver al inicio</span>
+              </Link>
+            )}
             <GanaBiviLogo variant="horizontal" tone="white" size={36} />
           </div>
 
           <div className="space-y-4 pt-2 fb-anim-fade-up">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold uppercase tracking-wider text-brand-yellow">
-              <ShieldCheck size={13} /> Autenticación centralizada en Backend
-            </span>
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-condensed font-bold leading-tight">
-              Tu hato organizado en campo y sincronizado en el servidor.
+              Administra tu rancho con GanaBivi.
             </h1>
             <p className="text-[14px] text-white/80 leading-relaxed max-w-md">
               Inicia sesión o crea tu cuenta para administrar tus ranchos, potreros, expedientes
-              individuales, pesajes, sanidad y reportes con soporte offline-first.
+              individuales, pesajes, sanidad y reportes.
             </p>
           </div>
 
-          <div className="hidden lg:grid grid-cols-1 gap-3 pt-2 fb-anim-fade-up fb-anim-delay-2">
-            <div className="p-3.5 rounded-xl bg-white/10 border border-white/15 backdrop-blur-xs">
-              <p className="text-[12px] font-bold text-brand-yellow">Acceso rápido y seguro</p>
-              <p className="text-[12px] text-white/80 mt-0.5">
-                Validación directa con el Backend (`POST /api/auth/login`) y sesión protegida con
-                JWT.
-              </p>
-            </div>
-            <div className="p-3.5 rounded-xl bg-white/10 border border-white/15 backdrop-blur-xs">
-              <p className="text-[12px] font-bold text-brand-yellow">Gestión multi-rancho</p>
-              <p className="text-[12px] text-white/80 mt-0.5">
-                Al entrar podrás registrar y administrar todos los ranchos que necesites desde la
-                sección Ranchos.
-              </p>
-            </div>
-          </div>
         </div>
 
-        <div className="relative pt-8 mt-8 border-t border-white/15 flex items-center justify-between text-[12px] text-white/75">
-          <span>PWA Offline-First · v0.1.0</span>
-          <span className="font-semibold text-brand-yellow">Acceso protegido · Sesión JWT</span>
-        </div>
       </aside>
 
       {/* Panel Derecho: Login y Crear Cuenta */}

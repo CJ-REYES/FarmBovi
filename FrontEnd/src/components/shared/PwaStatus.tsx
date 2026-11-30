@@ -19,10 +19,12 @@ import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 
 const OFFLINE_TOAST_DURATION_MS = 5500;
 const RECONNECTED_TOAST_DURATION_MS = 5500;
+const SYNC_TOAST_DURATION_MS = 4500;
 
 export default function PwaStatus() {
-  const { isOnline, state, counts, totalPendingWork } = useSyncStatus();
-  const { updateAvailable, swVersion, pendingApplyAfterSync, applyUpdate } = usePwaUpdate();
+  const { isOnline, state, counts, totalPendingWork, syncState, lastTrigger, lastCycleResult,
+    lastCompletedSyncAt } = useSyncStatus();
+  const { updateAvailable, pendingApplyAfterSync, applyUpdate } = usePwaUpdate();
   const { canInstall, isInstalled, promptInstall } = useInstallPrompt();
 
   const [showInstallBanner, setShowInstallBanner] = useState<boolean>(true);
@@ -34,6 +36,9 @@ export default function PwaStatus() {
     visible: boolean;
     pendingAtReconnect: number;
   }>({ visible: false, pendingAtReconnect: 0 });
+  const [showSyncNotice, setShowSyncNotice] = useState(false);
+  const lastObservedConfirmation = useRef(lastCompletedSyncAt);
+  const syncNoticeTimers = useRef<{ show: number; hide: number } | null>(null);
 
   const previousOnlineRef = useRef<boolean>(isOnline);
   const pendingCountRef = useRef<number>(counts.pendingOperationsCount);
@@ -44,6 +49,29 @@ export default function PwaStatus() {
     pendingFilesRef.current = counts.pendingFilesCount;
   }, [counts.pendingOperationsCount, counts.pendingFilesCount]);
 
+  useEffect(() => () => {
+    if (syncNoticeTimers.current) {
+      window.clearTimeout(syncNoticeTimers.current.show);
+      window.clearTimeout(syncNoticeTimers.current.hide);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!lastCompletedSyncAt || lastCompletedSyncAt === lastObservedConfirmation.current) return;
+    lastObservedConfirmation.current = lastCompletedSyncAt;
+    if (syncState !== 'synced' || lastCycleResult?.finishedAt !== lastCompletedSyncAt ||
+        (!lastCycleResult.hasDataChanges && lastTrigger !== 'manual')) return;
+
+    if (syncNoticeTimers.current) {
+      window.clearTimeout(syncNoticeTimers.current.show);
+      window.clearTimeout(syncNoticeTimers.current.hide);
+    }
+    syncNoticeTimers.current = {
+      show: window.setTimeout(() => setShowSyncNotice(true), 0),
+      hide: window.setTimeout(() => setShowSyncNotice(false), SYNC_TOAST_DURATION_MS)
+    };
+  }, [lastCompletedSyncAt, lastCycleResult, lastTrigger, syncState]);
+
   // Si se entra al proyecto sin conexión, mostrar notificación emergente unos segundos y registrarla en Alertas del Sistema
   useEffect(() => {
     if (isOnline) return undefined;
@@ -52,7 +80,7 @@ export default function PwaStatus() {
       codigo: 'offline-entry',
       titulo: 'Modo Offline Activo',
       descripcion:
-        'Ingresaste sin conexión a Internet. Los cambios se guardan localmente en IndexedDB y se sincronizarán al reconectar.',
+        'Ingresaste sin conexión a Internet. Los cambios se guardan localmente en este dispositivo y se sincronizarán al reconectar.',
       categoria: 'offline',
       severidad: 'warning'
     });
@@ -78,7 +106,7 @@ export default function PwaStatus() {
         codigo: 'offline-lost',
         titulo: 'Conexión perdida · Modo Offline Activo',
         descripcion:
-          'Se perdió la conexión a Internet. Tus cambios se seguirán guardando localmente en IndexedDB hasta reconectar.',
+          'Se perdió la conexión a Internet. Tus cambios se seguirán guardando localmente en este dispositivo hasta reconectar.',
         categoria: 'offline',
         severidad: 'warning'
       });
@@ -141,6 +169,17 @@ export default function PwaStatus() {
 
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-md w-full px-4 pointer-events-none">
+      {showSyncNotice && syncState === 'synced' && (
+        <div role="status" aria-live="polite"
+          className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-status-success/25 bg-surface-white p-3.5 text-[13px] font-semibold text-brand-forest shadow-lg">
+          <CheckCircle size={18} className="shrink-0 text-status-success" aria-hidden="true" />
+          <p className="flex-1">Sincronización completada</p>
+          <button type="button" aria-label="Cerrar aviso de sincronización" onClick={() => setShowSyncNotice(false)}
+            className="cursor-pointer rounded p-1 text-brand-slate/75 hover:bg-surface-secondary">
+            <X size={16} />
+          </button>
+        </div>
+      )}
       {/* Notificación emergente temporal de Modo Offline (se oculta automáticamente y queda en Alertas del Sistema) */}
       {!isOnline && offlineToast.visible && (
         <div
@@ -157,7 +196,7 @@ export default function PwaStatus() {
                   : 'Modo Offline Activo'}
               </p>
               <p className="text-[11px] text-white/75 mt-0.5">
-                Los cambios se guardan localmente en IndexedDB y se sincronizarán al reconectar.
+                Los cambios se guardan localmente en este dispositivo y se sincronizarán al reconectar.
               </p>
               <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                 <span className="text-[10px] bg-brand-yellow/20 text-brand-yellow px-2 py-0.5 rounded font-bold uppercase">
@@ -254,8 +293,7 @@ export default function PwaStatus() {
             <div>
               <p className="text-[13px] font-bold">Nueva versión disponible</p>
               <p className="text-[11px] text-brand-slate/65">
-                Actualiza la aplicación para aplicar mejoras sin perder tus datos locales
-                {swVersion ? ` (${swVersion})` : ''}.
+                Actualiza la aplicación. Tus datos locales se conservan.
               </p>
             </div>
           </div>

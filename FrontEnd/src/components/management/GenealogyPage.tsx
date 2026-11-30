@@ -611,7 +611,7 @@ export default function GenealogyPage() {
           <p className="text-2xl font-condensed font-bold text-brand-slate mt-1">
             {stats.pendingSync}
           </p>
-          <p className="text-[11px] text-brand-slate/60 mt-0.5">Almacenados en IndexedDB</p>
+          <p className="text-[11px] text-brand-slate/60 mt-0.5">Almacenados en este dispositivo</p>
         </div>
       </div>
 
@@ -816,7 +816,7 @@ export default function GenealogyPage() {
               </strong>
               ? {isOnline
                 ? 'Se aplicará baja lógica en el servidor y en la copia local.'
-                : 'Se aplicará baja lógica local en IndexedDB y quedará pendiente de sincronización.'}
+                : 'Se aplicará baja lógica local en este dispositivo y quedará pendiente de sincronización.'}
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button

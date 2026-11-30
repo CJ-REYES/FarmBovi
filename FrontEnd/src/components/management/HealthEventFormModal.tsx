@@ -176,7 +176,7 @@ export default function HealthEventFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el evento sanitario se guardará en IndexedDB y se sincronizará al reconectar.
+                Modo sin conexión: el evento sanitario se guardará en este dispositivo y se sincronizará al reconectar.
               </span>
             </div>
           )}

@@ -182,7 +182,7 @@ export default function RanchesPage() {
         >
           <WifiOff size={16} className="text-status-warning shrink-0" />
           <span>
-            Modo sin conexión: los ranchos que registres se guardan en IndexedDB y se sincronizarán
+            Modo sin conexión: los ranchos que registres se guardan en este dispositivo y se sincronizarán
             con el servidor al recuperar red.
           </span>
         </div>

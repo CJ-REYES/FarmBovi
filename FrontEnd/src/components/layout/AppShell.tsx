@@ -5,7 +5,6 @@ import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import NativeStatusBanners from '../native/NativeStatusBanners';
 import PwaStatus from '../shared/PwaStatus';
-import SyncStatusBadge from '../shared/SyncStatusBadge';
 
 const SyncStatusPanel = lazy(() => import('../shared/SyncStatusPanel'));
 
@@ -40,7 +39,7 @@ export default function AppShell() {
           >
             <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-surface-white border-b border-border-light">
               <span className="text-[13px] font-bold text-brand-slate">
-                Estado de Sincronización Offline-First
+                Centro de sincronización
               </span>
               <button
                 type="button"
@@ -84,9 +83,6 @@ export default function AppShell() {
           <div className="mx-auto max-w-7xl animate-in fade-in duration-300">
             <NativeStatusBanners onOpenSyncPanel={handleOpenSyncPanel} />
 
-            <div className="flex justify-end mb-4">
-              <SyncStatusBadge onOpenPanel={handleOpenSyncPanel} />
-            </div>
             {/* React Router inyecta las pantallas aquí */}
             <Outlet />
           </div>

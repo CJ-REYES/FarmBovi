@@ -292,13 +292,11 @@ describe('Consistencia unificada de estados de sincronización (Topbar, Dashboar
     // Todos los indicadores comparten los mismos atributos reales y conteo unificado (4 pend + 1 fail + 1 conf = 6)
     expect(screen.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'conflict');
     expect(screen.getByTestId('sync-status-badge')).toHaveAttribute('data-sync-state', 'conflict');
-    expect(screen.getByTestId('dashboard-sync-summary')).toHaveAttribute('data-sync-state', 'conflict');
     expect(screen.getByTestId('sync-status-panel')).toHaveAttribute('data-sync-state', 'conflict');
+    expect(screen.queryByRole('region', { name: 'Estado de sincronización del rancho' })).not.toBeInTheDocument();
 
     expect(screen.getByTestId('topbar-sync-count')).toHaveTextContent('6');
     expect(screen.getByTestId('mobile-nav-sync-count')).toHaveTextContent('6');
-    expect(screen.getByTestId('dashboard-sync-pending')).toHaveTextContent('Pendientes: 4');
-    expect(screen.getByTestId('dashboard-sync-attention')).toHaveTextContent('Requieren atención: 2');
 
     expect(screen.getByTestId('panel-confirmed-ops')).toHaveTextContent('1');
     expect(screen.getByTestId('panel-failed-ops')).toHaveTextContent('1');
@@ -358,13 +356,11 @@ describe('Consistencia unificada de estados de sincronización (Topbar, Dashboar
     await waitFor(() => {
       expect(screen.getByTestId('topbar-sync-status')).toHaveAttribute('data-connectivity-state', 'offline');
       expect(screen.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'error');
-      expect(screen.getByTestId('dashboard-sync-summary')).toHaveAttribute('data-connectivity-state', 'offline');
-      expect(screen.getByTestId('dashboard-sync-summary')).toHaveAttribute('data-sync-state', 'error');
       expect(screen.getByTestId('sync-status-badge')).toHaveAttribute('data-connectivity-state', 'offline');
       expect(screen.getByTestId('sync-status-badge')).toHaveAttribute('data-sync-state', 'error');
     });
     expect(
-      screen.getByText(/Error de sincronización \(tus datos locales siguen seguros en Outbox\)/i)
+      screen.getByText(/No se pudieron sincronizar algunos cambios/i)
     ).toBeInTheDocument();
 
     // Fase B: el servidor ya tenía los datos -> la operación pasa a `unknown_result` y se reconcilia como APPLIED al volver red
@@ -402,12 +398,11 @@ describe('Consistencia unificada de estados de sincronización (Topbar, Dashboar
     await waitFor(() => {
       expect(screen.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'synced');
       expect(screen.getByTestId('sync-status-badge')).toHaveAttribute('data-sync-state', 'synced');
-      expect(screen.getByTestId('dashboard-sync-summary')).toHaveAttribute('data-sync-state', 'synced');
       expect(screen.getByTestId('sync-status-panel')).toHaveAttribute('data-sync-state', 'synced');
     });
 
     expect(
-      screen.queryByText(/Error de sincronización \(tus datos locales siguen seguros en Outbox\)/i)
+      screen.queryByText(/No se pudieron sincronizar algunos cambios/i)
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId('topbar-sync-count')).not.toBeInTheDocument();
     expect(screen.queryByTestId('mobile-nav-sync-count')).not.toBeInTheDocument();
@@ -469,7 +464,6 @@ describe('Consistencia unificada de estados de sincronización (Topbar, Dashboar
     await waitFor(
       () => {
         expect(screen.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'synced');
-        expect(screen.getByTestId('dashboard-sync-summary')).toHaveAttribute('data-sync-state', 'synced');
         expect(screen.getByTestId('sync-status-badge')).toHaveAttribute('data-sync-state', 'synced');
         expect(screen.getByTestId('sync-status-panel')).toHaveAttribute('data-sync-state', 'synced');
       },

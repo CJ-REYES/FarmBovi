@@ -1,10 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import { useAuth } from '../../hooks/useAuth';
 import { useSharedCattle } from '../../hooks/useCattle';
-import { useSyncStatus } from '../../hooks/useSyncStatus';
-import { formatLastConfirmedSync } from '../../services/sync/sync-status-presenter';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 import { FeedingRepository } from '../../lib/database/repositories/feeding.repository';
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
@@ -32,106 +30,8 @@ import PwaInstallCard from '../pwa/PwaInstallCard';
 import WeightEvolutionChart from '../management/WeightEvolutionChart';
 import {
   Beef, Scale, Activity, AlertTriangle, TrendingUp, ChevronRight,
-  Map as MapIcon, PieChart, Wheat, ClipboardList, Stethoscope, Plus,
-  Wifi, WifiOff, RefreshCw, CloudCheck, AlertOctagon
+  Map as MapIcon, PieChart, Wheat, ClipboardList, Stethoscope, Plus
 } from 'lucide-react';
-
-/**
- * Aísla la suscripción reactiva a `useSyncStatus()` dentro del banner de sincronización
- * para que las actualizaciones de estado de red/sincronización no re-rendericen
- * los KPIs, gráficas SVG ni listados del Dashboard.
- */
-const DashboardSyncBanner = memo(function DashboardSyncBanner({
-  onOpenSyncCenter
-}: {
-  onOpenSyncCenter: () => void;
-}) {
-  const sync = useSyncStatus();
-
-  return (
-    <section
-      aria-label="Estado de sincronización del rancho"
-      data-testid="dashboard-sync-summary"
-      data-connectivity-state={sync.connectivityState}
-      data-sync-state={sync.syncState}
-      className="bg-surface-white border border-border-light rounded-xl px-4 py-3.5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3"
-    >
-      <div className="space-y-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-              sync.isOnline
-                ? 'bg-status-success/10 text-status-success border-status-success/25'
-                : 'bg-status-warning/20 text-amber-900 border-status-warning/40'
-            }`}
-          >
-            {sync.isOnline ? (
-              <Wifi size={12} aria-hidden="true" />
-            ) : (
-              <WifiOff size={12} aria-hidden="true" />
-            )}
-            Red: {sync.connectivityLabel}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-              sync.syncState === 'synced'
-                ? 'bg-status-success/10 text-status-success border-status-success/25'
-                : sync.syncState === 'conflict'
-                  ? 'bg-purple-500/10 text-purple-700 border-purple-500/30'
-                  : sync.hasActionableIssue
-                    ? 'bg-status-error/10 text-status-error border-status-error/30'
-                    : sync.isSyncing
-                      ? 'bg-brand-primary/10 text-brand-primary border-brand-primary/30'
-                      : 'bg-status-warning/15 text-amber-800 border-amber-500/30'
-            }`}
-          >
-            {sync.isSyncing ? (
-              <RefreshCw size={12} className="animate-spin" aria-hidden="true" />
-            ) : sync.syncState === 'synced' ? (
-              <CloudCheck size={12} aria-hidden="true" />
-            ) : sync.syncState === 'conflict' ? (
-              <AlertOctagon size={12} aria-hidden="true" />
-            ) : (
-              <AlertTriangle size={12} aria-hidden="true" />
-            )}
-            {sync.isSyncing ? 'Sincronizando…' : sync.syncStateLabel}
-          </span>
-          <span className="text-[11px] font-semibold text-brand-slate/75" data-testid="dashboard-sync-pending">
-            Pendientes: {sync.totalPendingWork}
-          </span>
-          {sync.totalAttentionCount > 0 && (
-            <span className="text-[11px] font-bold text-status-error" data-testid="dashboard-sync-attention">
-              · Requieren atención: {sync.totalAttentionCount}
-            </span>
-          )}
-        </div>
-        <p className="text-[12px] text-brand-slate/75">{sync.statusDetail}</p>
-        <p className="text-[11px] text-brand-slate/55">
-          Última sincronización confirmada: {formatLastConfirmedSync(sync.lastCompletedSyncAt)}
-        </p>
-      </div>
-
-      <div className="flex items-center gap-2 shrink-0 flex-wrap">
-        <button
-          type="button"
-          onClick={onOpenSyncCenter}
-          className="px-3 min-h-[36px] rounded-lg border border-border-light bg-surface-white hover:bg-surface-secondary text-[12px] font-semibold text-brand-slate cursor-pointer"
-        >
-          {sync.hasActionableIssue ? 'Ver errores y detalle' : 'Centro de sincronización'}
-        </button>
-        <button
-          type="button"
-          disabled={sync.isSyncing || !sync.isOnline}
-          onClick={() => void sync.triggerManualSync()}
-          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[12px] font-semibold disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw size={13} className={sync.isSyncing ? 'animate-spin' : ''} />
-          {sync.isSyncing ? 'Sincronizando…' : 'Sincronizar'}
-        </button>
-      </div>
-    </section>
-  );
-});
 
 export function DashboardPage() {
   const navigate = useNavigate();
@@ -417,10 +317,6 @@ export function DashboardPage() {
       .slice(0, 4);
   }, [scopedCattle]);
 
-  const handleOpenSyncCenter = useCallback(
-    () => navigate('/settings?tab=sincronizacion'),
-    [navigate]
-  );
   const handleGoToWeighing = useCallback(() => navigate('/weighing'), [navigate]);
 
   return (
@@ -460,7 +356,6 @@ export function DashboardPage() {
       <PwaInstallCard variant="banner" hideWhenInstalled />
 
       {/* Resumen unificado de sincronización (fuente única: useSyncStatus, aislado para evitar re-renders) */}
-      <DashboardSyncBanner onOpenSyncCenter={handleOpenSyncCenter} />
 
       {(dashboardError || cattleError) && (
         <div

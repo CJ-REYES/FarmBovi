@@ -218,7 +218,7 @@ export default function GenealogyFormModal({
             <div className="p-3 rounded-lg bg-status-warning/15 border border-status-warning/40 text-brand-dark text-[12px] flex items-center gap-2">
               <WifiOff size={15} className="text-status-warning shrink-0" />
               <span>
-                Modo sin conexión: el parentesco se guardará localmente en IndexedDB y quedará en
+                Modo sin conexión: el parentesco se guardará localmente en este dispositivo y quedará en
                 cola pendiente hasta recuperar conectividad.
               </span>
             </div>

@@ -387,6 +387,31 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     clock.mockRestore();
   });
 
+  it('mantiene el desbloqueo por PIN durante la instancia instalada hasta un bloqueo explícito', async () => {
+    const response = {
+      token: buildJwt(USER_A, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario: USER_A, nombre: 'Usuario A', correo: 'a@farmbovi.test', ranchos: []
+    };
+    vi.spyOn(authApi, 'login').mockResolvedValue(response);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(response.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913', { inactivityTimeoutMinutes: 1 });
+    await AuthService.lockNativeSession();
+    setOnline(false);
+    expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(display-mode: standalone)' }));
+    try {
+      expect(await InactivityLockService.checkInactivity(Date.now() + 3_600_000)).toBe(false);
+      expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_A);
+      expect(DatabaseManager.isLocked()).toBe(false);
+      await AuthService.lockNativeSession();
+      expect(DatabaseManager.isLocked()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('3. Reapertura offline rechaza cuentas no autorizadas y aplica caducidad de credenciales offline', async () => {
     // Cuenta nunca enrolada en este dispositivo -> rechazada
     setOnline(false);

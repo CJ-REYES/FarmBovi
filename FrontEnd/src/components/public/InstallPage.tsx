@@ -27,7 +27,7 @@ export default function InstallPage() {
   const { isAuthenticated, isOnlineAuthenticated, isOfflineUnlocked, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
   const { isInstalled, isSecureContext } = useInstallPrompt();
-  const { swState, swVersion, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
+  const { swState, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
     usePwaUpdate();
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -48,10 +48,10 @@ export default function InstallPage() {
       label: 'Aplicación disponible offline',
       active: offlineReady || swState === 'registered' || swState === 'update_available',
       detail: offlineReady
-        ? `Service Worker activo (${swVersion ?? 'precargado'}). La interfaz abre sin red.`
+        ? 'La aplicación puede abrir sin conexión.'
         : isSecureContext
-          ? 'Se activa automáticamente en producción HTTPS tras la primera carga.'
-          : 'Requiere HTTPS (o localhost) para registrar el Service Worker.'
+          ? 'Disponible después de abrir la aplicación por primera vez.'
+          : 'Abre GanaBivi con una conexión segura para instalarla.'
     },
     {
       id: 'data-offline',
@@ -59,15 +59,15 @@ export default function InstallPage() {
       label: 'Datos disponibles offline',
       active: typeof indexedDB !== 'undefined',
       detail:
-        'IndexedDB (Dexie) conserva ganado, pesajes, salud, fotos Blob y cola Outbox sin borrarse al actualizar.'
+        'Tus registros y fotos quedan disponibles en este dispositivo.'
     },
     {
       id: 'user-auth',
       icon: ShieldCheck,
-      label: 'Usuario autenticado (Online JWT)',
+      label: 'Sesión iniciada',
       active: isOnlineAuthenticated,
       detail: isOnlineAuthenticated
-        ? 'Sesión validada con el backend mediante JWT/cookie.'
+        ? 'Tu sesión está activa.'
         : 'Inicia sesión con Internet para sincronizar con el servidor.'
     },
     {
@@ -76,7 +76,7 @@ export default function InstallPage() {
       label: 'Sesión local desbloqueada (Offline)',
       active: isOfflineUnlocked,
       detail: isOfflineUnlocked
-        ? 'Desbloqueada localmente con Passkey/PIN (sin emitir JWT).'
+        ? 'Tienes acceso a los datos de este dispositivo.'
         : offlineSnapshot.hasEnrolledAccount
           ? 'Cuenta vinculada en bóveda local (Passkey/PIN listo para uso offline).'
           : 'Configura tu PIN local y Passkey en Perfil o Configuración tras iniciar sesión.'
@@ -84,11 +84,11 @@ export default function InstallPage() {
     {
       id: 'backend-available',
       icon: isOnline ? Wifi : WifiOff,
-      label: 'Conectividad / Backend',
+      label: 'Conexión a Internet',
       active: isOnline,
       detail: isOnline
         ? 'Red disponible para sincronización Push/Pull y validación con ASP.NET Core.'
-        : 'Sin conexión a Internet; operando localmente con cola Outbox.'
+        : 'Sin Internet. Tus cambios quedan pendientes de sincronizar.'
     }
   ];
 
@@ -145,8 +145,7 @@ export default function InstallPage() {
           </h1>
           <p className="text-sm sm:text-base text-white/85 max-w-3xl leading-relaxed">
             Una sola aplicación multiplataforma para Windows, Linux, macOS, Android e iOS/iPadOS: se
-            instala en segundos desde el navegador, funciona sin conexión en el campo con IndexedDB
-            y desbloqueo local seguro (Passkeys WebAuthn + PIN cifrado con AES-256-GCM) y se
+            instala desde el navegador, funciona sin conexión y se
             actualiza automáticamente sin perder tus registros.
           </p>
         </div>
@@ -218,7 +217,7 @@ export default function InstallPage() {
                 </li>
                 <li>
                   <strong>Firefox escritorio:</strong> utiliza la versión web completa con
-                  persistencia offline e IndexedDB sin necesidad de instalación.
+                  acceso sin conexión sin necesidad de instalación.
                 </li>
               </ol>
             </article>
@@ -305,8 +304,7 @@ export default function InstallPage() {
                   {isSecureContext ? 'Seguro (HTTPS / localhost)' : 'HTTP no seguro'}
                 </p>
                 <p className="text-white/80">
-                  Tus datos en IndexedDB y operaciones pendientes en Outbox nunca se borran al
-                  actualizar la PWA mediante Service Worker.
+                  Tus datos y cambios pendientes se conservan al actualizar la aplicación.
                 </p>
               </div>
             </div>

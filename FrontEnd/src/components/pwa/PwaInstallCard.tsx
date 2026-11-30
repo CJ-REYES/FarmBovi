@@ -323,9 +323,7 @@ export default function PwaInstallCard({
           <div className="space-y-1">
             <p className="font-bold">Conexión HTTP no segura detectada</p>
             <p className="leading-relaxed">
-              Los navegadores bloquean la instalación de PWAs, el Service Worker y Passkeys/WebAuthn
-              en direcciones HTTP por IP local. Para instalar GanaBivi accede mediante{' '}
-              <strong>HTTPS</strong> (o <code>http://localhost</code> en desarrollo).
+              Abre GanaBivi mediante una conexión segura para instalar la aplicación.
             </p>
           </div>
         </div>

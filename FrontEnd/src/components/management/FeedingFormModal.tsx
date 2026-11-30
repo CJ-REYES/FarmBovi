@@ -200,7 +200,7 @@ export default function FeedingFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el registro se guardará localmente en IndexedDB y se sincronizará al reconectar.
+                Modo sin conexión: el registro se guardará localmente en este dispositivo y se sincronizará al reconectar.
               </span>
             </div>
           )}

@@ -145,7 +145,7 @@ export default function LotFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el potrero se guardará en IndexedDB con UUID estable y se sincronizará al reconectar.
+                Modo sin conexión: el potrero se guardará en este dispositivo y se sincronizará al reconectar.
               </span>
             </div>
           )}

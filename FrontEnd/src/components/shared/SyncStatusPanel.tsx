@@ -78,7 +78,7 @@ export default function SyncStatusPanel() {
     refreshStatus
   } = useSyncStatus();
 
-  const { updateAvailable, offlineReady, swVersion, applyUpdate } = usePwaUpdate();
+  const { updateAvailable, offlineReady, applyUpdate } = usePwaUpdate();
 
   const [pendingOps, setPendingOps] = useState<LocalOutboxQueue[]>([]);
   const [checkpoints, setCheckpoints] = useState<LocalSyncCheckpoint[]>([]);
@@ -424,11 +424,11 @@ export default function SyncStatusPanel() {
                 }`}
               >
                 <ShieldCheck size={11} />
-                {inventory.isStoragePersisted ? 'Persistencia protegida' : 'IndexedDB activo'}
+                {inventory.isStoragePersisted ? 'Almacenamiento protegido' : 'Almacenamiento disponible'}
               </span>
               {offlineReady && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-primary/10 text-brand-primary">
-                  App lista offline{swVersion ? ` · ${swVersion}` : ''}
+                  Aplicación disponible sin conexión
                 </span>
               )}
               {updateAvailable && (
@@ -492,7 +492,7 @@ export default function SyncStatusPanel() {
               : !availability.pushDisponible
                 ? 'Push'
                 : 'Pull'}
-            ). Los cambios locales y archivos multimedia se conservan de forma segura en IndexedDB sin marcarse como sincronizados hasta recibir confirmación real.
+            ). Los cambios locales y archivos multimedia se conservan en este dispositivo sin marcarse como sincronizados hasta recibir confirmación real.
           </span>
         </div>
       )}

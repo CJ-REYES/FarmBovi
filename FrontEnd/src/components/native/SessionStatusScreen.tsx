@@ -73,7 +73,7 @@ export default function SessionStatusScreen({
       if (!check.isOnline) {
         setNetFeedback({
           kind: 'offline',
-          message: 'Tu dispositivo sigue sin conexión a Internet. Tus datos locales en Outbox permanecen seguros.'
+          message: 'Tu dispositivo sigue sin conexión a Internet. Tus cambios pendientes se conservan.'
         });
       } else if (!check.backendReachable) {
         setNetFeedback({
@@ -173,7 +173,7 @@ export default function SessionStatusScreen({
             <ShieldCheck size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               <strong>Tus datos locales están protegidos:</strong> las operaciones pendientes en
-              Outbox no se eliminan al expirar o revocar la sesión; se sincronizarán una vez que
+              este dispositivo se conservan y se sincronizarán cuando
               revalides tu cuenta online.
             </span>
           </div>

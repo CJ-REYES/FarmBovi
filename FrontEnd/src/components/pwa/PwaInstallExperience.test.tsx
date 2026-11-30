@@ -110,8 +110,8 @@ describe('Experiencia de instalación PWA-First de GanaBivi', () => {
     expect(screen.getByText(/Conexión HTTP no segura detectada/i)).toBeInTheDocument();
     expect(screen.getByText(/Aplicación disponible offline/i)).toBeInTheDocument();
     expect(screen.getByText(/Datos disponibles offline/i)).toBeInTheDocument();
-    expect(screen.getByText(/Usuario autenticado \(Online JWT\)/i)).toBeInTheDocument();
+    expect(screen.getByText('Sesión iniciada')).toBeInTheDocument();
     expect(screen.getByText(/Sesión local desbloqueada \(Offline\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Conectividad \/ Backend/i)).toBeInTheDocument();
+    expect(screen.getByText('Conexión a Internet')).toBeInTheDocument();
   });
 });

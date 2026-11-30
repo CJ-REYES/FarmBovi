@@ -57,6 +57,8 @@ La recuperación tras una interrupción selecciona y actualiza las operaciones e
 
 El bloqueo cierra el contexto local, descarta las claves en memoria y guarda el estado de bloqueo en la bóveda IndexedDB. La PWA consulta ese estado antes de restaurar una sesión online. El inicio de sesión explícito o un desbloqueo local válido permite abrir de nuevo la cuenta. El temporizador conserva la última interacción de esa cuenta durante recargas de la pestaña y comprueba el plazo al volver al primer plano. Cambiar el foco no cuenta como interacción.
 
+La PWA instalada mantiene el acceso local en memoria mientras la instancia siga abierta. Cerrar o recargar la ventana requiere un nuevo desbloqueo local si la cuenta carece de una sesión online válida. El bloqueo manual, la revocación y el vencimiento de la autorización local se siguen aplicando. El navegador en modo pestaña conserva el bloqueo por inactividad. La aplicación instalada inicia con una pantalla de carga y dirige al usuario al inicio de sesión o al desbloqueo aplicable. Los JWT nuevos tienen cuatro horas de vigencia predeterminada.
+
 Una Passkey desbloquea el perfil cifrado cuando el autenticador entrega PRF y la bóveda puede abrir el sobre de la clave de datos. Si falta esa capacidad, la PWA exige el PIN. Los respaldos históricos en claro quedan conservados para una migración autorizada. Una sesión online sin la clave local conserva el vencimiento anterior del perfil cifrado. Para renovar el acceso en ese caso, el usuario puede actualizar el PIN en Perfil tras iniciar sesión online.
 
 ### Inventario previo al cifrado integral

@@ -274,7 +274,7 @@ export default function MovementFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el movimiento se guardará localmente en IndexedDB y se encolará para sincronizarse al reconectar.
+                Modo sin conexión: el movimiento se guardará localmente en este dispositivo y se encolará para sincronizarse al reconectar.
               </span>
             </div>
           )}

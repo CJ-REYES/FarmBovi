@@ -1,5 +1,6 @@
 import { AuthService } from './auth.service';
 import { OfflineUnlockService } from './offline-unlock.service';
+import { isRunningAsInstalledPwa } from '../platform/runtime';
 
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
 const CHECK_INTERVAL_MS = 15_000;
@@ -54,7 +55,7 @@ export const InactivityLockService = {
   },
 
   async checkInactivity(nowMs: number = Date.now()): Promise<boolean> {
-    if (lockInFlight) {
+    if (lockInFlight || isRunningAsInstalledPwa()) {
       return false;
     }
     const session = AuthService.getSnapshot();
@@ -90,7 +91,7 @@ export const InactivityLockService = {
   },
 
   start(): () => void {
-    if (started || typeof window === 'undefined') {
+    if (started || typeof window === 'undefined' || isRunningAsInstalledPwa()) {
       return () => undefined;
     }
 

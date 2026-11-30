@@ -241,7 +241,7 @@ export default function WeighingFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el pesaje se almacenará en IndexedDB y quedará encolado para sincronización posterior.
+                Modo sin conexión: el pesaje se almacenará en este dispositivo y quedará encolado para sincronización posterior.
               </span>
             </div>
           )}

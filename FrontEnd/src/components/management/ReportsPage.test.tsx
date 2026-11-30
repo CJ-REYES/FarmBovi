@@ -287,7 +287,7 @@ describe('ReportsPage — Indicadores reales, filtros, modo offline, estado vac�
     expect(screen.getByTestId('kpi-movimientos')).toHaveTextContent('1');
 
     // Verificar indicador offline visible y documentación de dependencias Backend
-    expect(screen.getByText(/Modo offline · Indicadores calculados desde IndexedDB/i)).toBeInTheDocument();
+    expect(screen.getByText('Sin conexión · Datos de este dispositivo')).toBeInTheDocument();
     expect(
       screen.getByText(/Transparencia de Fuentes y Dependencias Pendientes del Backend/i)
     ).toBeInTheDocument();

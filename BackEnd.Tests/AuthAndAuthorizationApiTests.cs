@@ -192,6 +192,8 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var token = body.RootElement.GetProperty("token").GetString();
         Assert.False(string.IsNullOrWhiteSpace(token));
+        var issued = new JwtSecurityTokenHandler().ReadJwtToken(token);
+        Assert.Equal(TimeSpan.FromHours(4), issued.ValidTo - issued.IssuedAt);
         Assert.Equal(_ranchA, body.RootElement.GetProperty("ranchos")[0].GetProperty("idRancho").GetGuid());
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);

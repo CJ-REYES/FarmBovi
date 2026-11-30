@@ -354,7 +354,7 @@ export default function PermissionsAndCapabilitiesPanel() {
             <div className="flex items-center gap-2 flex-wrap">
               <HardDrive size={16} className="text-brand-primary" />
               <span className="font-bold text-[13px] text-brand-slate">
-                Almacenamiento local (IndexedDB)
+                Almacenamiento en este dispositivo
               </span>
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${

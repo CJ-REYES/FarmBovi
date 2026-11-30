@@ -170,7 +170,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
 
       <div className="flex items-center gap-2 md:gap-3 shrink-0">
         {/* Indicador real de conectividad y sincronización (fuente única: useSyncStatus) */}
-        <div className="hidden lg:flex items-center gap-2 text-[12px] font-medium">
+        <div className="flex items-center gap-2 text-[12px] font-medium">
           <button
             type="button"
             data-testid="topbar-sync-status"
@@ -181,10 +181,11 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
             }
             className="cursor-pointer"
             title={formatSyncTooltip(sync)}
+            aria-label={`Centro de sincronización. ${connectivityLabel}, ${syncStateLabel}`}
           >
             <span
               role="status"
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold border ${
+              className={`flex min-h-8 items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full font-semibold border ${
                 !isOnline
                   ? 'text-amber-900 bg-status-warning/20 border-status-warning/40'
                   : syncState === 'conflict'
@@ -209,9 +210,9 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
               ) : (
                 <Wifi size={14} aria-hidden="true" />
               )}
-              <span>{connectivityLabel}</span>
-              <span className="opacity-50">·</span>
-              <span>{isSyncing ? 'Sincronizando' : syncStateLabel}</span>
+              <span className="hidden lg:inline">{connectivityLabel}</span>
+              <span className="hidden opacity-50 lg:inline">·</span>
+              <span className="sr-only sm:not-sr-only">{isSyncing ? 'Sincronizando' : syncStateLabel}</span>
             </span>
           </button>
 
@@ -235,7 +236,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
               ? 'Ver cola pendiente y estado offline'
               : hasActionableIssue
                 ? 'Revisar errores o conflictos de sincronización'
-                : 'Sincronizar cambios locales con el servidor (Push y Pull)'
+                : 'Sincronizar cambios pendientes'
           }
           className={`flex items-center gap-1.5 px-3 h-[38px] rounded-md font-semibold text-[12px] md:text-[13px] transition-colors border cursor-pointer disabled:opacity-60 ${
             hasActionableIssue

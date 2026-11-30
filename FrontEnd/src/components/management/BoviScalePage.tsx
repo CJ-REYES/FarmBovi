@@ -308,7 +308,7 @@ export default function BoviScalePage() {
       setGalleryError(
         err instanceof Error
           ? err.message
-          : 'No se pudieron recuperar las fotografías guardadas en IndexedDB.'
+          : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
       );
     } finally {
       setLoadingGallery(false);
@@ -332,7 +332,7 @@ export default function BoviScalePage() {
         setGalleryError(
           err instanceof Error
             ? err.message
-            : 'No se pudieron recuperar las fotografías guardadas en IndexedDB.'
+            : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
         );
       } finally {
         if (active) {
@@ -590,7 +590,7 @@ export default function BoviScalePage() {
       await loadGallery(galleryAnimalFilter);
     } catch (err) {
       setCaptureError(
-        err instanceof Error ? err.message : 'No se pudo guardar la fotografía en IndexedDB.'
+        err instanceof Error ? err.message : 'No se pudo guardar la fotografía en este dispositivo.'
       );
     } finally {
       saveLockRef.current = false;
@@ -850,7 +850,7 @@ export default function BoviScalePage() {
           <p className="text-2xl font-condensed font-bold text-brand-forest mt-1">
             {storage.totalPhotos}
           </p>
-          <p className="text-[11px] text-brand-slate/60 mt-0.5">Persistidas en IndexedDB (Blob)</p>
+          <p className="text-[11px] text-brand-slate/60 mt-0.5">Guardadas en este dispositivo</p>
         </div>
 
         <div className="bg-surface-white border border-border-light rounded-xl p-4 shadow-sm">
@@ -1141,7 +1141,7 @@ export default function BoviScalePage() {
                   >
                     {isSaving ? (
                       <>
-                        <Loader2 size={16} className="animate-spin" /> Guardando en IndexedDB...
+                        <Loader2 size={16} className="animate-spin" /> Guardando fotografía…
                       </>
                     ) : (
                       <>
@@ -1334,7 +1334,7 @@ export default function BoviScalePage() {
 
             {loadingGallery ? (
               <div className="py-10 text-center text-[13px] text-brand-slate/60">
-                Recuperando fotografías de IndexedDB...
+                Cargando fotografías…
               </div>
             ) : photos.length === 0 ? (
               <EmptyState

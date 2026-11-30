@@ -16,7 +16,7 @@ namespace FarmBovi.Api.Services;
 public sealed class JwtAuthOptions
 {
     public const string SectionName = "Jwt";
-    public const int DefaultTokenMinutes = 60;
+    public const int DefaultTokenMinutes = 240;
     public const int MinTokenMinutes = 5;
     public const int MaxTokenMinutes = 1440;
     private const string DevelopmentSigningKey = "FarmBovi-local-development-key-only-2026-change-before-deploy";
