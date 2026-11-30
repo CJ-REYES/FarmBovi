@@ -98,6 +98,28 @@ function extractRanchIdFromPayload(payload: unknown): string | null {
   return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : null;
 }
 
+function prepareManualRetry(op: LocalOutboxQueue): void {
+  const definitivelyRejected = op.categoriaError === 'VALIDATION_ERROR' ||
+    op.categoriaError === 'FORBIDDEN' || op.categoriaError === 'NOT_FOUND' ||
+    /^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '');
+  const mustReconcile = !definitivelyRejected &&
+    (Boolean(op.ultimoEnvioEn) || op.estado === 'unknown_result' ||
+      op.reintentosAgotados === true || op.estado === 'failed');
+
+  Object.assign(op, {
+    estado: mustReconcile ? 'unknown_result' : 'pending',
+    intentos: 0,
+    intentosReconciliacion: 0,
+    ultimoError: null,
+    proximoIntento: null,
+    categoriaError: null,
+    ultimoCodigoHttp: null,
+    erroresValidacion: null,
+    requiereIntervencion: false,
+    reintentosAgotados: false
+  } satisfies Partial<LocalOutboxQueue>);
+}
+
 function getEntityTable(entidad: SyncEntityName): Table<BaseLocalEntity, string> | null {
   switch (entidad) {
     case 'ranches':
@@ -267,25 +289,19 @@ export const OutboxRepository = {
    * para consultar primero al servidor (`GET /api/sync/operaciones/{idOperacion}`) antes de reenviar.
    */
   async recoverInterruptedOperations(activeInFlightIds: ReadonlySet<string>): Promise<number> {
-    const stuckOps = await db.outbox.where('estado').equals('processing').toArray();
-    let recovered = 0;
-
-    for (const op of stuckOps) {
-      if (!activeInFlightIds.has(op.idOperacion)) {
-        const mayHaveBeenSent = Boolean(op.ultimoEnvioEn) || op.intentos > 0;
-        await db.outbox.update(op.idOperacion, {
-          estado: mayHaveBeenSent ? 'unknown_result' : 'pending',
-          proximoIntento: null,
-          ultimoError: mayHaveBeenSent
-            ? op.ultimoError ||
-              'La aplicación se cerró tras iniciar el envío. Pendiente de verificación idempotente con el servidor.'
-            : op.ultimoError
+    const outbox = db.outbox;
+    return await db.transaction('rw', [outbox], async () => {
+      return await outbox.where('estado').equals('processing')
+        .filter((op) => !activeInFlightIds.has(op.idOperacion))
+        .modify((op) => {
+          const mayHaveBeenSent = Boolean(op.ultimoEnvioEn) || op.intentos > 0;
+          op.estado = mayHaveBeenSent ? 'unknown_result' : 'pending';
+          op.proximoIntento = null;
+          if (mayHaveBeenSent && !op.ultimoError) {
+            op.ultimoError = 'La aplicación se cerró tras iniciar el envío. Pendiente de verificación idempotente con el servidor.';
+          }
         });
-        recovered++;
-      }
-    }
-
-    return recovered;
+    });
   },
 
   async markInProgress(idOperacion: string): Promise<LocalOutboxQueue | null> {
@@ -325,8 +341,9 @@ export const OutboxRepository = {
     eliminado?: boolean;
     aplicadoEn?: string | null;
   }): Promise<void> {
+    const isCurrent = DatabaseManager.captureContext();
     const existingOp = await db.outbox.get(params.idOperacion);
-    if (!existingOp) return;
+    if (!isCurrent() || !existingOp) return;
 
     const targetTable = getEntityTable(existingOp.entidad);
     const tables = targetTable
@@ -501,8 +518,9 @@ export const OutboxRepository = {
         ? { idOperacion: paramsOrId, mensaje }
         : paramsOrId;
 
+    const isCurrent = DatabaseManager.captureContext();
     const existingOp = await db.outbox.get(params.idOperacion);
-    if (!existingOp) return null;
+    if (!isCurrent() || !existingOp) return null;
 
     const targetTable = getEntityTable(existingOp.entidad);
     const tables = targetTable
@@ -511,7 +529,7 @@ export const OutboxRepository = {
 
     return await db.transaction('rw', tables, async () => {
       const currentOp = await db.outbox.get(params.idOperacion);
-      if (!currentOp) return null;
+      if (!currentOp || currentOp.estado === 'confirmed') return null;
 
       const now = new Date().toISOString();
       const updatedOp: LocalOutboxQueue = {
@@ -573,8 +591,9 @@ export const OutboxRepository = {
     mensaje: string;
     erroresValidacion?: Record<string, string[]> | null;
   }): Promise<void> {
+    const isCurrent = DatabaseManager.captureContext();
     const existingOp = await db.outbox.get(params.idOperacion);
-    if (!existingOp) return;
+    if (!isCurrent() || !existingOp) return;
 
     const targetTable = getEntityTable(existingOp.entidad);
     const tables = targetTable ? [db.outbox, targetTable] : [db.outbox];
@@ -643,8 +662,9 @@ export const OutboxRepository = {
     categoriaError?: SyncErrorCategory | null;
     codigoHttp?: number | null;
   }): Promise<void> {
+    const isCurrent = DatabaseManager.captureContext();
     const existingOp = await db.outbox.get(params.idOperacion);
-    if (!existingOp) return;
+    if (!isCurrent() || !existingOp) return;
 
     const targetTable = getEntityTable(existingOp.entidad);
     const tables = targetTable ? [db.outbox, targetTable] : [db.outbox];
@@ -701,23 +721,18 @@ export const OutboxRepository = {
    * Nunca descarta ni elimina operaciones locales.
    */
   async reconcileExhaustedOperations(): Promise<number> {
-    const exhaustedOps = await db.outbox
-      .filter(
-        (op) =>
-          op.estado !== 'confirmed' &&
-          op.estado !== 'processing' &&
-          (op.reintentosAgotados === true ||
-            (op.estado === 'failed' &&
-              op.categoriaError !== 'VALIDATION_ERROR' &&
-              op.categoriaError !== 'FORBIDDEN' &&
-              op.categoriaError !== 'NOT_FOUND' &&
-              !/^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '') &&
-              op.intentos >= MAX_TRANSIENT_PUSH_RETRIES))
-      )
-      .toArray();
-    if (exhaustedOps.length === 0) return 0;
-
-    await db.transaction('rw', [db.outbox], async () => {
+    return await db.transaction('rw', [db.outbox], async () => {
+      const exhaustedOps = await db.outbox.filter((op) =>
+        op.estado !== 'confirmed' &&
+        op.estado !== 'processing' &&
+        (op.reintentosAgotados === true ||
+          (op.estado === 'failed' &&
+            op.categoriaError !== 'VALIDATION_ERROR' &&
+            op.categoriaError !== 'FORBIDDEN' &&
+            op.categoriaError !== 'NOT_FOUND' &&
+            !/^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '') &&
+            op.intentos >= MAX_TRANSIENT_PUSH_RETRIES))
+      ).toArray();
       for (const op of exhaustedOps) {
         const wasSent = Boolean(op.ultimoEnvioEn) || op.intentos > 0 || op.estado === 'unknown_result';
         await db.outbox.update(op.idOperacion, {
@@ -729,86 +744,21 @@ export const OutboxRepository = {
           requiereIntervencion: false
         });
       }
+      return exhaustedOps.length;
     });
-
-    return exhaustedOps.length;
   },
 
   async resetForManualRetry(idOperacion: string): Promise<void> {
-    const current = await db.outbox.get(idOperacion);
-    if (!current || current.estado === 'confirmed' || current.estado === 'processing') {
-      return;
-    }
-
-    const isNonSentPermanent =
-      current.categoriaError === 'VALIDATION_ERROR' ||
-      current.categoriaError === 'FORBIDDEN' ||
-      current.categoriaError === 'NOT_FOUND' ||
-      /^Validaci[oó]n rechazada:/i.test(current.ultimoError ?? '');
-
-    const wasPreviouslySent =
-      !isNonSentPermanent &&
-      (Boolean(current.ultimoEnvioEn) ||
-        current.estado === 'unknown_result' ||
-        current.reintentosAgotados === true ||
-        current.estado === 'failed');
-
-    await db.outbox.update(idOperacion, {
-      estado: wasPreviouslySent ? 'unknown_result' : 'pending',
-      intentos: 0,
-      intentosReconciliacion: 0,
-      ultimoError: null,
-      proximoIntento: null,
-      categoriaError: null,
-      ultimoCodigoHttp: null,
-      erroresValidacion: null,
-      requiereIntervencion: false,
-      reintentosAgotados: false
-    });
+    await db.outbox.where(':id').equals(idOperacion)
+      .filter((op) => op.estado !== 'confirmed' && op.estado !== 'processing')
+      .modify(prepareManualRetry);
   },
 
   async resetAllFailedForRetry(): Promise<number> {
-    const ops = await db.outbox
-      .filter(
-        (op) =>
-          op.estado === 'failed' ||
-          op.estado === 'retryable' ||
-          op.estado === 'unknown_result'
-      )
-      .toArray();
-    if (ops.length === 0) return 0;
-
-    await db.transaction('rw', [db.outbox], async () => {
-      for (const op of ops) {
-        const isNonSentPermanent =
-          op.categoriaError === 'VALIDATION_ERROR' ||
-          op.categoriaError === 'FORBIDDEN' ||
-          op.categoriaError === 'NOT_FOUND' ||
-          /^Validaci[oó]n rechazada:/i.test(op.ultimoError ?? '');
-
-        const wasPreviouslySent =
-          !isNonSentPermanent &&
-          (Boolean(op.ultimoEnvioEn) ||
-            op.estado === 'unknown_result' ||
-            op.reintentosAgotados === true ||
-            op.estado === 'failed');
-
-        await db.outbox.update(op.idOperacion, {
-          estado: wasPreviouslySent ? 'unknown_result' : 'pending',
-          intentos: 0,
-          intentosReconciliacion: 0,
-          ultimoError: null,
-          proximoIntento: null,
-          categoriaError: null,
-          ultimoCodigoHttp: null,
-          erroresValidacion: null,
-          requiereIntervencion: false,
-          reintentosAgotados: false
-        });
-      }
+    return await db.transaction('rw', [db.outbox], async () => {
+      return await db.outbox.where('estado').anyOf('failed', 'retryable', 'unknown_result')
+        .modify(prepareManualRetry);
     });
-
-    return ops.length;
   },
 
   async scheduleManualRetry(idOperacion: string): Promise<void> {
@@ -821,23 +771,23 @@ export const OutboxRepository = {
    */
   async discardOperation(
     idOperacion: string,
-    options?: { allowInProgress?: boolean }
+    options?: { allowInProgress?: boolean; expectedState?: OutboxOperationState }
   ): Promise<boolean> {
-    const existing = await db.outbox.get(idOperacion);
-    if (
-      !existing ||
-      existing.estado === 'confirmed' ||
-      (!options?.allowInProgress && existing.estado === 'processing')
-    ) {
-      return false;
-    }
+    const isCurrent = DatabaseManager.captureContext();
+    const original = await db.outbox.get(idOperacion);
+    if (!isCurrent() || !original) return false;
 
-    const targetTable = getEntityTable(existing.entidad);
+    const targetTable = getEntityTable(original.entidad);
     const tables = targetTable
       ? [db.outbox, db.syncConflicts, targetTable]
       : [db.outbox, db.syncConflicts];
 
-    await db.transaction('rw', tables, async () => {
+    return await db.transaction('rw', tables, async () => {
+      const existing = await db.outbox.get(idOperacion);
+      if (!existing || existing.estado === 'confirmed' ||
+          (!options?.allowInProgress && existing.estado === 'processing') ||
+          (options?.expectedState && existing.estado !== options.expectedState)) return false;
+
       const entity = targetTable ? await targetTable.get(existing.idEntidad) : undefined;
       const entityOps = await db.outbox
         .where('[entidad+idEntidad]')
@@ -872,7 +822,7 @@ export const OutboxRepository = {
         await db.syncConflicts.bulkDelete(linkedConflicts.map((c) => c.idConflicto));
       }
 
-      if (!targetTable || !entity) return;
+      if (!targetTable || !entity) return true;
 
       const remainingOps = entityOps.filter(
         (op) => !idsToDelete.has(op.idOperacion) && op.estado !== 'confirmed'
@@ -883,18 +833,19 @@ export const OutboxRepository = {
       await targetTable.update(existing.idEntidad, {
         syncStatus: nextSyncStatus
       } as unknown as UpdateSpec<BaseLocalEntity>);
+      return true;
     });
-
-    return true;
   },
 
   async discardAllFailedOperations(): Promise<number> {
+    const isCurrent = DatabaseManager.captureContext();
     const failedOps = await db.outbox.where('estado').equals('failed').toArray();
     if (failedOps.length === 0) return 0;
 
     let discarded = 0;
     for (const op of failedOps) {
-      const removed = await this.discardOperation(op.idOperacion);
+      if (!isCurrent()) break;
+      const removed = await this.discardOperation(op.idOperacion, { expectedState: 'failed' });
       if (removed) discarded++;
     }
     return discarded;
@@ -915,13 +866,10 @@ export const OutboxRepository = {
   },
 
   async updateState(idOperacion: string, estado: OutboxOperationState, errorMsg?: string): Promise<void> {
-    const existing = await db.outbox.get(idOperacion);
-    if (!existing) return;
-
-    await db.outbox.update(idOperacion, {
-      estado,
-      intentos: estado === 'failed' || estado === 'retryable' ? existing.intentos + 1 : existing.intentos,
-      ultimoError: errorMsg ?? existing.ultimoError
+    await db.outbox.where(':id').equals(idOperacion).modify((op) => {
+      op.estado = estado;
+      if (estado === 'failed' || estado === 'retryable') op.intentos++;
+      op.ultimoError = errorMsg ?? op.ultimoError;
     });
   }
 };

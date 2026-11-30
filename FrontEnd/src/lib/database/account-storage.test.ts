@@ -3,6 +3,7 @@ import { apiFetchBlob, apiRequest, authApi, PERSISTED_SESSION_META_KEY, ranchesA
 import { DatabaseManager, DEFAULT_LOCAL_DB_NAME, FarmBoviLocalDB, LocalDatabaseLockedError, db } from './db';
 import { MigrationService } from './migration-service';
 import { MediaRepository } from './repositories/media.repository';
+import { OutboxRepository } from './repositories/outbox.repository';
 import type { LocalOutboxQueue } from './schema';
 import { PushSyncEngine } from '../../services/sync/push-sync.engine';
 import { SyncPullEngine } from '../../services/sync/sync-pull.engine';
@@ -143,6 +144,26 @@ describe('Almacenamiento por cuenta', () => {
     expect(await original.media.count()).toBe(0);
     expect(await original.outbox.count()).toBe(0);
     original.close();
+  });
+
+  it('no aplica a la nueva cuenta un recibo iniciado en la Outbox anterior', async () => {
+    const activeA = DatabaseManager.activateForUser(A);
+    const { operation, lot } = await createHistoricalLot(activeA, A, 'Pendiente en A');
+    const otherOperation = { ...operation, idUsuario: B };
+    const otherLot = { ...lot, nombre: 'Pendiente en B' };
+    const preparedB = new FarmBoviLocalDB(DatabaseManager.getDatabaseNameForUser(B));
+    await preparedB.transaction('rw', [preparedB.outbox, preparedB.lots], async () => {
+      await preparedB.outbox.add(otherOperation);
+      await preparedB.lots.add(otherLot);
+    });
+    preparedB.close();
+
+    vi.spyOn(activeA.outbox, 'get').mockResolvedValueOnce(operation);
+    const receipt = OutboxRepository.markConfirmed({ idOperacion: operation.idOperacion, versionServidor: 7 });
+    const activeB = DatabaseManager.activateForUser(B);
+    await receipt;
+    expect(await activeB.outbox.get(operation.idOperacion)).toEqual(otherOperation);
+    expect(await activeB.lots.get(lot.id)).toEqual(otherLot);
   });
 
   it('aísla Push y Pull activos durante un cambio de cuenta en el mismo rancho', async () => {

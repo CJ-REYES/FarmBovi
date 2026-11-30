@@ -1,6 +1,6 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { generateUuid, isValidUuid } from '../../uuid';
-import { db } from '../db';
+import { DatabaseManager, db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
@@ -16,7 +16,7 @@ export class DuplicateEntityUuidError extends Error {
   readonly entityId: string;
 
   constructor(entityName: SyncEntityName, entityId: string) {
-    super(`Ya existe un registro activo con el UUID ${entityId} en ${entityName}.`);
+    super(`El UUID ${entityId} ya identifica un registro en ${entityName}.`);
     this.name = 'DuplicateEntityUuidError';
     this.entityName = entityName;
     this.entityId = entityId;
@@ -51,7 +51,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   }
 
   protected async resolveNextEntityTimestamp(idEntidad: string): Promise<string> {
-    const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
+    const existingOps = await OutboxRepository.getByEntity(this.entityName, idEntidad);
     const nowMs = Date.now();
     if (existingOps.length === 0) {
       return new Date(nowMs).toISOString();
@@ -71,7 +71,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     tipoOperacion: OutboxOperationType,
     payload: unknown
   ): Promise<boolean> {
-    const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
+    const existingOps = await OutboxRepository.getByEntity(this.entityName, idEntidad);
     const activeOps = existingOps.filter((op) =>
       tipoOperacion === 'CREATE'
         ? op.estado === 'pending' ||
@@ -86,7 +86,6 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     );
     if (activeOps.length === 0) return false;
 
-    activeOps.sort((a, b) => a.fechaCreacion.localeCompare(b.fechaCreacion));
     const latestOp = activeOps[activeOps.length - 1];
 
     if (latestOp.tipoOperacion !== tipoOperacion) return false;
@@ -106,7 +105,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     const preparedOperationId = generateUuid();
 
     const lockTarget = String(data.id ?? canonicalSerialize(payload ?? data));
-    const lockKey = `${this.entityName}:${operation}:${lockTarget}`;
+    const lockKey = `${DatabaseManager.getActiveDatabaseName()}:${this.entityName}:${operation}:${lockTarget}`;
 
     if (inFlightOperationKeys.has(lockKey)) {
       throw new Error('Operación duplicada bloqueada: ya existe una transacción en curso.');
@@ -126,8 +125,8 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           const effectivePayload = payload ?? data;
 
           const existingRecord = await this.table.get(recordId);
-          if (existingRecord && !existingRecord.deletedAt) {
-            const isDup = await this.isDuplicatePendingOperation(
+          if (existingRecord) {
+            const isDup = !existingRecord.deletedAt && await this.isDuplicatePendingOperation(
               recordId,
               'CREATE',
               effectivePayload
@@ -135,7 +134,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             if (isDup) {
               return existingRecord;
             }
-            // Proteger estabilidad de UUID: impedir sobrescribir un registro activo distinto con el mismo UUID
+            // El UUID identifica el mismo expediente aunque ya tenga una baja local.
             throw new DuplicateEntityUuidError(this.entityName, recordId);
           }
 
@@ -225,14 +224,14 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             .where('[entidad+idEntidad]')
             .equals([this.entityName, recordId])
             .toArray();
-          const hasConfirmedServerSync =
+          const mayExistOnServer =
             Boolean(current.remoteId) ||
             (current.serverVersion !== null && current.serverVersion !== undefined) ||
             entityOutboxOps.some(
-              (op) => op.estado === 'confirmed' || op.estado === 'unknown_result'
+              (op) => op.estado === 'confirmed' || op.estado === 'processing' || op.estado === 'unknown_result'
             );
 
-          if (!hasConfirmedServerSync) {
+          if (!mayExistOnServer) {
             const unconfirmedIds = entityOutboxOps
               .filter((op) => op.estado !== 'confirmed')
               .map((op) => op.idOperacion);

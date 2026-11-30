@@ -21,7 +21,7 @@ function setOnline(online: boolean): void {
   });
 }
 
-describe('Integridad de almacenamiento offline (Dexie v8, atomicidad, migraciones, UUID, cuota y limpieza segura)', () => {
+describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, cuota y limpieza segura)', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
     setOnline(false);
@@ -125,6 +125,83 @@ describe('Integridad de almacenamiento offline (Dexie v8, atomicidad, migracione
     // El registro original y su única operación Outbox permanecen intactos
     expect((await db.lots.get(fixedId))?.nombre).toBe('Potrero Original');
     expect(await db.outbox.count()).toBe(1);
+  });
+
+  it('conserva la baja lógica y su UUID cuando se intenta crear otro registro con el mismo identificador', async () => {
+    const id = generateUuid();
+    const lot = await LotRepository.create({ id, ranchId: RANCH_ID, nombre: 'Lote original', capacidad: 12, estado: 'Activo' });
+    await db.lots.update(id, { remoteId: id, serverVersion: 1, syncStatus: 'synced' });
+    await LotRepository.softDelete(id);
+    const tombstone = await db.lots.get(id);
+    const operations = await OutboxRepository.getByEntity('lots', id);
+
+    await expect(LotRepository.create({ ...lot, nombre: 'Alta duplicada' })).rejects.toBeInstanceOf(DuplicateEntityUuidError);
+    expect(await db.lots.get(id)).toEqual(tombstone);
+    expect(tombstone?.deletedAt).toBeTruthy();
+    expect(await OutboxRepository.getByEntity('lots', id)).toEqual(operations);
+    expect(operations.some((operation) => operation.tipoOperacion === 'DELETE')).toBe(true);
+  });
+
+  it('deduplica dentro del tipo de entidad y mantiene cambios de módulos distintos con el mismo UUID', async () => {
+    const id = generateUuid();
+    await LotRepository.create({ id, ranchId: RANCH_ID, nombre: 'Lote inicial', capacidad: 12, estado: 'Activo' });
+    const payload = { id, nombre: 'Nombre actualizado' };
+    const anotherEntity = {
+      ...OutboxRepository.createOperationRecord({
+        entidad: 'ranches', idEntidad: id, tipoOperacion: 'UPDATE', versionBase: 3, payload
+      }),
+      fechaCreacion: new Date(Date.now() + 1_000).toISOString()
+    };
+    await db.outbox.add(anotherEntity);
+
+    await LotRepository.update(id, { nombre: payload.nombre }, payload);
+    expect((await db.lots.get(id))?.nombre).toBe(payload.nombre);
+    expect(await OutboxRepository.getByEntity('ranches', id)).toEqual([anotherEntity]);
+    expect((await OutboxRepository.getByEntity('lots', id)).map((op) => op.tipoOperacion)).toEqual(['CREATE', 'UPDATE']);
+  });
+
+  it('revierte la recuperación de Outbox entera si falla una escritura y conserva cada identidad de operación', async () => {
+    const ops = await Promise.all(['Pendiente A', 'Pendiente B'].map(async (nombre) => {
+      const lot = await LotRepository.create({ ranchId: RANCH_ID, nombre, capacidad: 12, estado: 'Activo' });
+      const [operation] = await OutboxRepository.getByEntity('lots', lot.id);
+      return (await OutboxRepository.markInProgress(operation.idOperacion))!;
+    }));
+    const once = vi.fn(() => {
+      if (once.mock.calls.length === 2) throw new DOMException('Cuota de prueba', 'QuotaExceededError');
+    });
+    const outbox = db.outbox;
+    outbox.hook('updating', once);
+    try {
+      await expect(OutboxRepository.recoverInterruptedOperations(new Set())).rejects.toThrow();
+      expect(await outbox.bulkGet(ops.map((op) => op.idOperacion))).toEqual(ops);
+    } finally {
+      outbox.hook('updating').unsubscribe(once);
+    }
+
+    expect(await OutboxRepository.recoverInterruptedOperations(new Set())).toBe(2);
+    const recovered = await outbox.bulkGet(ops.map((op) => op.idOperacion));
+    expect(recovered).toEqual(ops.map((op) => ({
+      ...op, estado: 'unknown_result', proximoIntento: null, ultimoError: expect.stringContaining('verificación idempotente')
+    })));
+  });
+
+  it('encadena la baja a un alta en curso y conserva ambas hasta confirmar sus recibos', async () => {
+    const lot = await LotRepository.create({ ranchId: RANCH_ID, nombre: 'Alta en curso', capacidad: 12, estado: 'Activo' });
+    const [create] = await OutboxRepository.getByEntity('lots', lot.id);
+    await OutboxRepository.markInProgress(create.idOperacion);
+    await LotRepository.softDelete(lot.id);
+
+    const [inFlight, removal] = await OutboxRepository.getByEntity('lots', lot.id);
+    expect(inFlight).toMatchObject({ idOperacion: create.idOperacion, estado: 'processing' });
+    expect(removal).toMatchObject({ tipoOperacion: 'DELETE', estado: 'pending' });
+    expect(await db.lots.get(lot.id)).toMatchObject({ deletedAt: expect.any(String), syncStatus: 'pending' });
+
+    await OutboxRepository.markConfirmed({ idOperacion: create.idOperacion, remoteId: lot.id, versionServidor: 1 });
+    expect(await db.outbox.get(removal.idOperacion)).toMatchObject({ estado: 'pending', versionBase: 1 });
+    await OutboxRepository.markConfirmed({ idOperacion: removal.idOperacion, versionServidor: 2, eliminado: true });
+    expect(await db.lots.get(lot.id)).toMatchObject({
+      id: lot.id, deletedAt: expect.any(String), serverVersion: 2, syncStatus: 'synced'
+    });
   });
 
   it('3. Actualización y eliminación offline: atómicas con Outbox, sin persistencia alternativa en RanchService y protegidas frente a upsertFromServer', async () => {

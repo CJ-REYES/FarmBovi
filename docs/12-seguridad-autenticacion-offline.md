@@ -49,6 +49,10 @@ El arranque de una cuenta lee `FarmBoviLocalDB` como archivo histórico. Importa
 
 El archivo compartido conserva los grupos ambiguos, sus fotografías y los cursores anteriores. El cliente comienza Pull con los checkpoints de su base personal y vuelve a consultar el servidor cuando carece de cursor. El archivo y la caché histórica en `localStorage` quedan fuera de las consultas normales de la PWA. Conserva el perfil del navegador durante una recuperación. La separación por cuenta protege los flujos de la aplicación y los cambios de identidad. El acceso a las herramientas del navegador o al perfil del sistema permite inspeccionar el almacenamiento de ese origen. El cifrado de registros ganaderos y fotografías corresponde a la protección de datos locales de la fase B.
 
+### Recuperación transaccional de Outbox
+
+La recuperación tras una interrupción selecciona y actualiza las operaciones en una misma transacción. Los envíos iniciados pasan a `unknown_result` conservando el `idOperacion`, para consultar su recibo antes de reintentar. Una baja solicitada mientras se envía el alta de un registro conserva las dos operaciones. El recibo del alta encadena la versión de la baja y el expediente conserva su UUID. La detección de duplicados usa el tipo de entidad y su UUID, y un alta repetida preserva cualquier baja lógica existente.
+
 ---
 
 ## 4. Pérdida de Permisos / Membresía sobre un Rancho
