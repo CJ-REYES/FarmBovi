@@ -4,6 +4,11 @@ import { expect, type BrowserContext, type Page, type APIRequestContext } from '
 export const E2E_APP_URL = 'http://127.0.0.1:4179';
 export const E2E_API_URL = 'http://127.0.0.1:5189';
 
+function syntheticClientAddress(): string {
+  const suffix = crypto.randomBytes(2);
+  return `198.18.${suffix[0]}.${suffix[1]}`;
+}
+
 export interface ProvisionedUser {
   idUsuario: string;
   nombre: string;
@@ -34,15 +39,18 @@ export async function provisionIsolatedAccount(
   const contrasena = `FarmE2E#${unique.slice(-4)}!`;
   const nombre = `Usuario ${unique}`;
   const idDispositivo = `e2e-provision-${unique}`;
+  // The loopback proxy is trusted by the API. Give each synthetic client a separate
+  // rate-limit partition, as real devices have, while retaining production limits.
+  const headers = { Origin: E2E_APP_URL, 'X-Forwarded-For': syntheticClientAddress() };
 
   const regRes = await request.post(`${E2E_API_URL}/api/auth/register`, {
-    headers: { Origin: E2E_APP_URL },
+    headers,
     data: { nombre, correo, contrasena }
   });
   expect(regRes.status(), `POST /api/auth/register failed: ${await regRes.text()}`).toBe(201);
 
   const loginRes = await request.post(`${E2E_API_URL}/api/auth/login`, {
-    headers: { Origin: E2E_APP_URL },
+    headers,
     data: { correo, contrasena, idDispositivo }
   });
   expect(loginRes.status(), `POST /api/auth/login failed: ${await loginRes.text()}`).toBe(200);
@@ -109,6 +117,7 @@ const initializedContexts = new WeakSet<BrowserContext>();
 export async function ensureLoopbackOnlineBridge(context: BrowserContext): Promise<void> {
   if (initializedContexts.has(context)) return;
   initializedContexts.add(context);
+  await context.setExtraHTTPHeaders({ 'X-Forwarded-For': syntheticClientAddress() });
   await context.addInitScript(() => {
     try {
       Object.defineProperty(Navigator.prototype, 'onLine', {
