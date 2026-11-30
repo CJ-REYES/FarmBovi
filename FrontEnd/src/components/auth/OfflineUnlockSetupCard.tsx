@@ -154,7 +154,7 @@ export default function OfflineUnlockSetupCard() {
         setFeedback(
           updated.passkeyPrfBacked
             ? 'Passkey WebAuthn registrada con respaldo criptográfico PRF para descifrar la bóveda offline.'
-            : 'Passkey WebAuthn registrada con verificación de firma pública (ECDSA/RSA). Conserva tu PIN como respaldo.'
+            : 'Este autenticador verifica la firma WebAuthn. Para descifrar los datos offline usa tu PIN local.'
         );
       }
       await refreshEvents();

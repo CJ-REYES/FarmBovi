@@ -54,15 +54,9 @@ export interface VaultAccountRecord {
   pinEnvelope: PinWrappedKeyEnvelope;
   passkeyCredential: StoredPasskeyCredential | null;
   passkeyPrfEnvelope: PrfWrappedKeyEnvelope | null;
-  /**
-   * Copia de respaldo del snapshot público mínimo solo cuando el autenticador WebAuthn
-   * no soporta extensión `prf` para envolver la DEK; el payload completo siempre
-   * permanece cifrado con AES-256-GCM en `encryptedPrivatePayload`.
-   */
   encryptedPrivatePayload: EncryptedBlobPayload;
   /**
-   * Metadatos mínimos de sesión local autorizada cuando una Passkey sin soporte PRF
-   * valida criptográficamente su firma ECDSA/RSA (sin guardar claves ni tokens).
+   * Copia histórica conservada para migración autorizada. El desbloqueo usa el perfil cifrado.
    */
   passkeyFallbackSnapshot: VaultPrivateAccountPayload | null;
 }

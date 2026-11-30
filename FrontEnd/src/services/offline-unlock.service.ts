@@ -226,7 +226,7 @@ function toAccountSummary(
       effectiveState = 'expired';
       revalidationReason =
         revalidationReason ||
-        'La autorización de acceso offline ha caducado. Conéctate a Internet e inicia sesión para renovarla.';
+        'La autorización de acceso offline ha caducado. Inicia sesión online y actualiza tu PIN local en Perfil.';
     } else if (rec.failedAttempts >= rec.maxFailedAttempts) {
       effectiveState = 'locked_out';
       revalidationReason =
@@ -379,6 +379,13 @@ async function inspectClockIntegrity(rec: VaultAccountRecord): Promise<VaultAcco
 
 function localLockKey(userId: string): string {
   return `locked_session:${userId}`;
+}
+
+function captureVaultContext(userId: string): () => boolean {
+  if (DatabaseManager.getActiveUserId() !== userId || DatabaseManager.isLocked()) {
+    throw new LocalDatabaseLockedError();
+  }
+  return DatabaseManager.captureContext();
 }
 
 const pendingLocalLocks = new Set<string>();
@@ -553,10 +560,7 @@ export const OfflineUnlockService = {
     if (pinError) {
       throw new Error(pinError);
     }
-    if (DatabaseManager.getActiveUserId() !== session.idUsuario || DatabaseManager.isLocked()) {
-      throw new LocalDatabaseLockedError();
-    }
-    const isCurrent = DatabaseManager.captureContext();
+    const isCurrent = captureVaultContext(session.idUsuario);
 
     const deviceId = await this.getDeviceId();
     const existing = await securityVaultDb.accounts.get(session.idUsuario);
@@ -629,7 +633,7 @@ export const OfflineUnlockService = {
       // Al cambiar la DEK, cualquier envoltura PRF antigua debe re-vincularse al volver a registrar Passkey
       passkeyPrfEnvelope: null,
       encryptedPrivatePayload,
-      passkeyFallbackSnapshot: existing?.passkeyCredential ? privatePayload : null
+      passkeyFallbackSnapshot: existing?.passkeyFallbackSnapshot ?? null
     };
 
     if (!await persistUnlockedAccount(record, isCurrent) || !isCurrent()) throw new LocalDatabaseLockedError();
@@ -656,6 +660,7 @@ export const OfflineUnlockService = {
     userId: string,
     sessionOverride?: AuthSession | null
   ): Promise<OfflineAccountSummary> {
+    const isCurrent = captureVaultContext(userId);
     const rec = await securityVaultDb.accounts.get(userId);
     if (!rec) {
       throw new Error('Configura primero un PIN local antes de registrar una Passkey.');
@@ -672,6 +677,10 @@ export const OfflineUnlockService = {
         ? [rec.passkeyCredential.credentialIdB64Url]
         : []
     });
+    if (!isCurrent()) {
+      registration.prfOutput?.fill(0);
+      throw new LocalDatabaseLockedError();
+    }
 
     // Si el autenticador entregó salida PRF y tenemos la DEK en memoria, envolver copia secundaria de la DEK
     const activeDek = activeUnlockedKeys.get(userId) ?? null;
@@ -687,15 +696,16 @@ export const OfflineUnlockService = {
       registration.prfOutput.fill(0);
     }
 
-    const currentPayload = activeUnlockedPayloads.get(userId) ?? rec.passkeyFallbackSnapshot ?? null;
+    const currentPayload = activeUnlockedPayloads.get(userId) ?? null;
     const updated: VaultAccountRecord = {
       ...rec,
       passkeyCredential: registration.credential,
-      passkeyPrfEnvelope,
-      passkeyFallbackSnapshot: passkeyPrfEnvelope ? null : currentPayload
+      passkeyPrfEnvelope
     };
 
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     await securityVaultDb.accounts.put(updated);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     await appendVaultAuditEvent(
       'PASSKEY_REGISTERED',
       `Passkey WebAuthn registrada (alg=${registration.credential.algorithm}, UV=${registration.credential.userVerifiedAtRegistration}, PRF=${Boolean(passkeyPrfEnvelope)}).`,
@@ -713,6 +723,7 @@ export const OfflineUnlockService = {
   },
 
   async disablePasskey(userId: string): Promise<OfflineAccountSummary> {
+    const isCurrent = captureVaultContext(userId);
     const rec = await securityVaultDb.accounts.get(userId);
     if (!rec) {
       throw new Error('No existe configuración local offline para esta cuenta.');
@@ -723,7 +734,9 @@ export const OfflineUnlockService = {
       passkeyPrfEnvelope: null,
       passkeyFallbackSnapshot: null
     };
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     await securityVaultDb.accounts.put(updated);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     await appendVaultAuditEvent(
       'PASSKEY_DISABLED',
       'Passkey WebAuthn desvinculada. Se conserva el PIN local.',
@@ -742,6 +755,7 @@ export const OfflineUnlockService = {
    * Rota la clave DEK AES-256-GCM de la cuenta y re-cifra los datos privados locales.
    */
   async rotateDataKey(userId: string, currentPin: string): Promise<OfflineAccountSummary> {
+    const isCurrent = captureVaultContext(userId);
     const rec = await securityVaultDb.accounts.get(userId);
     if (!rec) {
       throw new Error('No existe bóveda local para esta cuenta.');
@@ -782,11 +796,12 @@ export const OfflineUnlockService = {
       keyVersion: nextKeyVersion,
       pinEnvelope: newPinEnvelope,
       passkeyPrfEnvelope: null,
-      passkeyFallbackSnapshot: rec.passkeyCredential ? payload : null,
       encryptedPrivatePayload: newEncryptedPayload
     };
 
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     await securityVaultDb.accounts.put(updated);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     activeUnlockedKeys.set(userId, newDek);
     activeUnlockedPayloads.set(userId, payload);
 
@@ -1067,7 +1082,7 @@ export const OfflineUnlockService = {
       };
     }
 
-    // Descifrar payload privado usando PRF si existe, o usar snapshot autorizado verificado por firma
+    // La firma de WebAuthn autentica el desafío. El sobre PRF aporta la clave de descifrado.
     let unlockedPayload: VaultPrivateAccountPayload;
     let unlockedKey: CryptoKey | null = null;
     if (rec.passkeyPrfEnvelope && verification.prfOutput) {
@@ -1097,8 +1112,6 @@ export const OfflineUnlockService = {
       } finally {
         verification.prfOutput.fill(0);
       }
-    } else if (rec.passkeyFallbackSnapshot) {
-      unlockedPayload = rec.passkeyFallbackSnapshot;
     } else {
       return {
         unlocked: false,
@@ -1167,6 +1180,11 @@ export const OfflineUnlockService = {
       await this.refreshStatus(true);
       return null;
     }
+    const activeDek = activeUnlockedKeys.get(session.idUsuario);
+    if (!activeDek) {
+      await this.refreshStatus(true);
+      return toAccountSummary(existing);
+    }
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -1185,16 +1203,13 @@ export const OfflineUnlockService = {
       configuracionJson: session.configuracion ? JSON.stringify(session.configuracion) : null
     };
 
-    const activeDek = activeUnlockedKeys.get(session.idUsuario) ?? null;
-    const encryptedPrivatePayload = activeDek
-      ? await encryptPrivatePayload(
-          activeDek,
-          freshPayload,
-          session.idUsuario,
-          existing.keyVersion,
-          'account-private-profile'
-        )
-      : existing.encryptedPrivatePayload;
+    const encryptedPrivatePayload = await encryptPrivatePayload(
+      activeDek,
+      freshPayload,
+      session.idUsuario,
+      existing.keyVersion,
+      'account-private-profile'
+    );
 
     const updated: VaultAccountRecord = {
       ...existing,
@@ -1210,9 +1225,7 @@ export const OfflineUnlockService = {
       failedAttempts: 0,
       lockoutUntilMs: null,
       lastMonotonicClockMs: nowMs,
-      encryptedPrivatePayload,
-      passkeyFallbackSnapshot:
-        existing.passkeyCredential && !existing.passkeyPrfEnvelope ? freshPayload : null
+      encryptedPrivatePayload
     };
 
     await securityVaultDb.transaction('rw', [securityVaultDb.accounts, securityVaultDb.meta], async () => {

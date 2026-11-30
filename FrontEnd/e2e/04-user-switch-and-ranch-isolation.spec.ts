@@ -41,6 +41,46 @@ test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la P
   await waitForZeroPendingOutbox(reopened, user.idUsuario);
 });
 
+test.describe('WebAuthn virtual en un dominio localhost', () => {
+  test.use({ baseURL: 'http://localhost:4179' });
+
+  for (const hasPrf of [true, false]) {
+    test(`autenticador virtual WebAuthn con PRF=${hasPrf} protege el desbloqueo local`, async ({ context, page, request }) => {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+        protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true,
+        hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf
+      } });
+      try {
+        const account = await provisionIsolatedAccount(request, { prefix: hasPrf ? 'webauthn-prf' : 'webauthn-pin' });
+        await loginViaUi(page, account.correo, account.contrasena);
+        await page.goto('/profile');
+        await page.getByLabel('PIN local (6-12 dígitos)').fill('482913');
+        await page.getByLabel('Confirmar PIN').fill('482913');
+        await page.getByRole('button', { name: 'Activar desbloqueo offline' }).click();
+        await page.getByRole('button', { name: /Registrar.*(?:Passkey|biometría)/i }).click();
+        await expect(page.getByRole('button', { name: 'Desactivar Passkey' })).toBeVisible();
+        const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+        expect(credentials).toHaveLength(1);
+        await expect(page.getByText(hasPrf ? /respaldo criptográfico PRF/ : /para descifrar los datos offline usa tu PIN/i)).toBeVisible();
+        await page.getByRole('button', { name: 'Bloquear ahora' }).click();
+        await expect(page).toHaveURL(/\/unlock$/);
+        await page.getByRole('button', { name: /Usar.*(?:Passkey|biometría)/i }).click();
+        if (!hasPrf) {
+          await expect(page.getByRole('alert')).toContainText('Introduce tu PIN local');
+          await expect(page).toHaveURL(/\/unlock$/);
+          await page.getByLabel(/PIN local/i).fill('482913');
+          await page.getByRole('button', { name: 'Desbloquear datos locales' }).click();
+        }
+        await expect(page.getByRole('heading', { name: /Resumen del Rancho/i })).toBeVisible();
+      } finally {
+        await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+      }
+    });
+  }
+});
+
 test('mantiene el bloqueo local al recargar y conserva el expediente tras desbloquear con PIN', async ({ page, request }) => {
   const user = await provisionIsolatedAccount(request, { prefix: 'pin-reload' });
   await loginViaUi(page, user.correo, user.contrasena);

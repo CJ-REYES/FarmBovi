@@ -57,6 +57,20 @@ La recuperación tras una interrupción selecciona y actualiza las operaciones e
 
 El bloqueo cierra el contexto local, descarta las claves en memoria y guarda el estado de bloqueo en la bóveda IndexedDB. La PWA consulta ese estado antes de restaurar una sesión online. El inicio de sesión explícito o un desbloqueo local válido permite abrir de nuevo la cuenta. El temporizador conserva la última interacción de esa cuenta durante recargas de la pestaña y comprueba el plazo al volver al primer plano. Cambiar el foco no cuenta como interacción.
 
+Una Passkey desbloquea el perfil cifrado cuando el autenticador entrega PRF y la bóveda puede abrir el sobre de la clave de datos. Si falta esa capacidad, la PWA exige el PIN. Los respaldos históricos en claro quedan conservados para una migración autorizada. Una sesión online sin la clave local conserva el vencimiento anterior del perfil cifrado. Para renovar el acceso en ese caso, el usuario puede actualizar el PIN en Perfil tras iniciar sesión online.
+
+### Inventario previo al cifrado integral
+
+| Almacén | Contenido privado | Metadatos de consulta y exposición |
+| --- | --- | --- |
+| Dexie de dominio | Ranchos, lotes, aretes, expedientes, movimientos, genealogía, alimentación, sanidad, tratamientos, reproducción, pesajes y alertas | UUID, rancho, fechas y relaciones permiten consultar por ámbito y ordenar. Esas claves revelan volumen y vínculos. Las etiquetas, nombres y campos de búsqueda exigen su propia revisión de índices. |
+| Multimedia y análisis | Blob, nombre, checksum, metadatos de captura, rutas, resultados y relación con el expediente | UUID, estado y ámbito permiten programar trabajos. Un checksum visible revela archivos iguales. Las copias por actualizar incluyen fotos pendientes de envío o baja. |
+| Outbox, conflictos y checkpoints | Payloads, mensajes del servidor, versiones, resultados y cursores | Tipo de entidad, identificador, estado, intento y fecha de reintento gobiernan la cola. Los índices pueden revelar ritmo de actividad por rancho o entidad. |
+| Bóveda y sesión | Perfil cifrado, sobres de PIN y PRF, historial de seguridad y copias históricas. Los metadatos de sesión aún incluyen nombre, correo y ranchos | Los sobres, su versión y los parámetros de derivación permiten desbloquear. Los identificadores de cuenta, dispositivo y la fecha límite se deben minimizar en los almacenes de sesión. |
+| Historial y cachés | Base compartida histórica, registros de titularidad ambigua y referencias de caché | El archivo de recuperación queda fuera de las consultas normales. Su titularidad y la disponibilidad de claves determinan qué registros pueden migrarse. |
+
+Antes de cambiar el esquema se deben comprobar el acceso por índices, la recuperación de operaciones y el tamaño de los archivos. La confirmación de una migración debe ocurrir después de verificar que se puede descifrar la copia. El diseño debe proteger cuentas online sin PIN y preservar los cambios offline existentes con un mecanismo de recuperación autorizado.
+
 ---
 
 ## 4. Pérdida de Permisos / Membresía sobre un Rancho
