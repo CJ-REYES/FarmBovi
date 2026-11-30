@@ -3,7 +3,7 @@ import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattl
 import { hasActiveAuthSession } from '../lib/api';
 import { CattleService, type CattleMutationResult } from '../services/cattle.service';
 import { AuthService } from '../services/auth.service';
-import { MigrationService } from '../lib/database/migration-service';
+import { DatabaseManager } from '../lib/database/db';
 import { SyncScheduler } from '../services/sync/sync-scheduler';
 import { CattleContext } from './cattle-context';
 
@@ -38,20 +38,22 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       }
 
       const task = (async () => {
+        const isCurrent = DatabaseManager.captureContext();
         setLoading(true);
         setError(null);
         try {
-          await MigrationService.migrateLegacyCacheIfNeeded();
           const result = await CattleService.getAll({
             ...effectiveOptions,
             preferRemote
           });
+          if (!isCurrent()) return;
           setCattle(result.data);
           setRanches(result.ranches);
           setLots(result.lots);
           setSource(result.source);
           setApiWarning(result.warning);
         } catch (err) {
+          if (!isCurrent()) return;
           console.error('Error al consultar datos de animales:', err);
           setError(
             err instanceof Error
@@ -60,7 +62,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
           );
           setSource('unavailable');
         } finally {
-          setLoading(false);
+          if (isCurrent()) setLoading(false);
         }
       })();
 
@@ -80,14 +82,14 @@ export function CattleProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const isCurrent = DatabaseManager.captureContext();
     void (async () => {
       try {
-        await MigrationService.migrateLegacyCacheIfNeeded();
         const result = await CattleService.getAll({
           ...lastOptionsRef.current,
           preferRemote: hasActiveAuthSession()
         });
-        if (!active) return;
+        if (!active || !isCurrent()) return;
         setCattle(result.data);
         setRanches(result.ranches);
         setLots(result.lots);
@@ -95,7 +97,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         setApiWarning(result.warning);
         setError(null);
       } catch (err) {
-        if (!active) return;
+        if (!active || !isCurrent()) return;
         console.error('Error inicial cargando animales:', err);
         setError(
           err instanceof Error
@@ -104,7 +106,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         );
         setSource('unavailable');
       } finally {
-        if (active) {
+        if (active && isCurrent()) {
           setLoading(false);
         }
       }

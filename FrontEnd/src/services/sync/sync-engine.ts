@@ -20,6 +20,7 @@ interface StoredSessionRanchInfo {
 }
 
 function readStoredSessionRanchInfo(): StoredSessionRanchInfo {
+  const activeDbUser = DatabaseManager.getActiveUserId();
   if (typeof window === 'undefined') {
     return { hasSession: false, userId: null, ranchIds: [] };
   }
@@ -47,7 +48,7 @@ function readStoredSessionRanchInfo(): StoredSessionRanchInfo {
         ranchos?: Array<{ idRancho?: string }>;
         configuracion?: { ranchoPredeterminadoId?: string | null };
       };
-      if (typeof parsed.idUsuario !== 'string') continue;
+      if (typeof parsed.idUsuario !== 'string' || (activeDbUser && parsed.idUsuario !== activeDbUser)) continue;
 
       const ranchIds = Array.isArray(parsed.ranchos)
         ? Array.from(
@@ -177,11 +178,10 @@ export const SyncEngine = {
       pullOptions?.expectedUserId !== undefined
         ? pullOptions.expectedUserId
         : initialSession.userId;
-    const initialDbName = DatabaseManager.getActiveDatabaseName();
+    const isDatabaseCurrent = DatabaseManager.captureContext();
 
     const isContextStillValid = (): boolean => {
-      if (DatabaseManager.isLocked()) return false;
-      if (DatabaseManager.getActiveDatabaseName() !== initialDbName) return false;
+      if (!isDatabaseCurrent()) return false;
       if (expectedUserId !== null) {
         const currentStoredUserId = readStoredSessionRanchInfo().userId;
         if (currentStoredUserId !== null && currentStoredUserId !== expectedUserId) {
@@ -252,7 +252,7 @@ export const SyncEngine = {
               lastSkipReason = 'session_changed';
               return null;
             }
-            const pull = await this.pullChanges(pullOptions, targetRanchIds);
+            const pull = await this.pullChanges({ ...pullOptions, isSessionStillValid: isContextStillValid }, targetRanchIds);
             if (!isContextStillValid()) {
               lastSkipReason = 'session_changed';
               return null;
@@ -373,6 +373,7 @@ export const SyncEngine = {
     options?: PullOptions,
     preResolvedRanchIds?: readonly string[]
   ): Promise<PullEntitySummary[]> {
+    const isCurrent = DatabaseManager.captureContext();
     const targetRanchIds =
       preResolvedRanchIds !== undefined
         ? [...preResolvedRanchIds]
@@ -395,6 +396,7 @@ export const SyncEngine = {
 
     const combinedResults: PullEntitySummary[] = [];
     for (const ranchId of targetRanchIds) {
+      if (!isCurrent()) break;
       const ranchResults = await SyncPullEngine.pullAllEntities({
         ...options,
         ranchId
@@ -403,6 +405,7 @@ export const SyncEngine = {
 
       const stoppedForNetworkOrAuth = ranchResults.some(
         (item) =>
+          item.status === 'session_changed' ||
           item.status === 'offline' ||
           item.status === 'auth_required' ||
           item.status === 'endpoint_not_configured' ||

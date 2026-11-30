@@ -5,6 +5,7 @@ import {
   loginViaUi,
   provisionIsolatedAccount,
   readUserIndexedDb,
+  setNetworkOnlineState,
   waitForZeroPendingOutbox
 } from './support/e2e-helpers';
 
@@ -42,6 +43,7 @@ test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la P
 
 test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Rancho', () => {
   test('I: cambiar de usuario aísla IndexedDB por cuenta, impide ver datos ajenos y bloquea acceso cruzado con HTTP 403', async ({
+    context,
     page,
     request
   }) => {
@@ -63,10 +65,24 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     await waitForZeroPendingOutbox(page, userA.idUsuario);
     await expect(page.getByText(areteA)).toBeVisible();
 
+    const pendingTag = `PENDIENTE-A-${Date.now()}`;
+    await page.goto('/cattle/new');
+    await expect(page.locator('#cattle-arete')).toBeVisible();
+    await setNetworkOnlineState(context, [page], false);
+    await page.locator('#cattle-arete').fill(pendingTag);
+    await page.locator('#cattle-sexo').selectOption('Hembra');
+    await page.locator('#cattle-raza-select').selectOption('Angus');
+    await page.getByRole('button', { name: /Registrar Animal/i }).click();
+    await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    const pendingId = new URL(page.url()).pathname.split('/').at(-1);
+    expect((await readUserIndexedDb(page, userA.idUsuario)).outbox)
+      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, idUsuario: userA.idUsuario, estado: 'pending' }));
+
     // 2. Usuario A cierra sesión desde Mi Perfil
     await page.goto('/profile');
     await page.getByRole('button', { name: 'Cerrar sesión', exact: true }).click();
     await page.waitForURL('**/login');
+    await setNetworkOnlineState(context, [page], true);
 
     // 3. Usuario B inicia sesión en el MISMO navegador
     await loginViaUi(page, userB.correo, userB.contrasena);
@@ -76,7 +92,12 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     // Usuario B NO debe ver ningún animal ni rancho de Usuario A
     await expect(page.getByText(areteA)).toHaveCount(0);
     const snapB = await readUserIndexedDb(page, userB.idUsuario);
+    expect(snapB.dbName).toBe(`FarmBoviLocalDB_${userB.idUsuario}`);
     expect(snapB.cattle.some((c) => c.arete === areteA)).toBe(false);
+    expect(snapB.cattle.some((c) => c.id === pendingId)).toBe(false);
+    expect(snapB.outbox.some((op) => op.idEntidad === pendingId)).toBe(false);
+    expect((await readUserIndexedDb(page, userA.idUsuario)).outbox)
+      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, idUsuario: userA.idUsuario, estado: 'pending' }));
 
     // Usuario B crea su propio animal en Rancho B
     await page.goto('/cattle/new');
@@ -106,5 +127,8 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     await page.goto('/cattle');
     await expect(page.getByText(areteA)).toBeVisible();
     await expect(page.getByText(areteB)).toHaveCount(0);
+    await expect.poll(async () =>
+      (await fetchServerAnimals(request, userA.token)).find((animal) => animal.arete === pendingTag)
+    ).toMatchObject({ idAnimal: pendingId, idRancho: userA.idRancho });
   });
 });

@@ -1,5 +1,5 @@
 import { generateUuid } from '../../uuid';
-import { db } from '../db';
+import { DatabaseManager, LocalDatabaseLockedError, db } from '../db';
 import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
 import { PHOTO_CAPTURE_LIMITS } from '../../../types/media';
@@ -53,6 +53,7 @@ export const MediaRepository = {
     weighingJob?: LocalWeighingAnalysisJob;
     duplicated?: boolean;
   }> {
+    const isCurrent = DatabaseManager.captureContext();
     const MAX_SIZE_BYTES = PHOTO_CAPTURE_LIMITS.maxSizeBytes;
     const maxSizeMb = Math.round(MAX_SIZE_BYTES / (1024 * 1024));
     if (options.fileOrBlob.size === 0) {
@@ -74,6 +75,7 @@ export const MediaRepository = {
 
     const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType || 'image/jpeg';
     const checksumSha256 = await computeBlobSha256(options.fileOrBlob);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const preparedMediaId = generateUuid();
     const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
     const preparedJobId = options.crearTrabajoPesaje ? generateUuid() : null;
@@ -305,23 +307,10 @@ export const MediaRepository = {
   },
 
   async recoverInterruptedJobs(activeInFlightIds: ReadonlySet<string>): Promise<number> {
-    const stuckJobs = await db.weighingAnalysisJobs
-      .where('estado')
-      .equals('enviando_analisis')
-      .toArray();
-
-    let recovered = 0;
     const now = new Date().toISOString();
-    for (const job of stuckJobs) {
-      if (!activeInFlightIds.has(job.idTrabajo)) {
-        await db.weighingAnalysisJobs.update(job.idTrabajo, {
-          estado: 'pendiente_de_analisis',
-          actualizadoEn: now
-        });
-        recovered++;
-      }
-    }
-    return recovered;
+    return await db.weighingAnalysisJobs.where('estado').equals('enviando_analisis')
+      .filter((job) => !activeInFlightIds.has(job.idTrabajo))
+      .modify({ estado: 'pendiente_de_analisis', actualizadoEn: now });
   },
 
   async markJobAnalyzing(idTrabajo: string): Promise<void> {
@@ -417,17 +406,9 @@ export const MediaRepository = {
   },
 
   async scheduleImmediateRetry(idTrabajo: string): Promise<void> {
-    const job = await db.weighingAnalysisJobs.get(idTrabajo);
-    if (!job) return;
-    if (job.estado === 'confirmado' || job.estado === 'cancelado' || job.estado === 'enviando_analisis') {
-      return;
-    }
-
-    await db.weighingAnalysisJobs.update(idTrabajo, {
-      estado: 'pendiente_de_analisis',
-      proximoIntento: null,
-      actualizadoEn: new Date().toISOString()
-    });
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => !['confirmado', 'cancelado', 'enviando_analisis'].includes(job.estado))
+      .modify({ estado: 'pendiente_de_analisis', proximoIntento: null, actualizadoEn: new Date().toISOString() });
   },
 
   async cancelAnalysisJob(idTrabajo: string): Promise<void> {

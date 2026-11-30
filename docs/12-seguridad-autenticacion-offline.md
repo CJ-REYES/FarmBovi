@@ -38,9 +38,16 @@ Este documento consolida la auditoría y endurecimiento de la autenticación off
 - **Prohibición de envío bajo identidad ajena (`PushSyncEngine`)**:
   - Antes de reconciliar o enviar cualquier operación, `PushSyncEngine` verifica `op.idUsuario === currentUserId`. Si difiere (incluso si ambos usuarios comparten el mismo rancho), la operación se omite (`FOREIGN_USER_SKIPPED`) sin llamadas HTTP y se conserva intacta para su creador original.
 - **Aislamiento de base de datos al iniciar/cerrar sesión**:
-  - `ensureDatabaseContextForOnlineUser(userId)` garantiza que un nuevo login online nunca herede la instancia `FarmBoviLocalDB_<usuarioPrevio>`.
+  - Cada cuenta utiliza `FarmBoviLocalDB_<idUsuario>` con independencia de su PIN o Passkey. La PWA activa la base antes de montar los módulos privados y de notificar al coordinador de sincronización.
+  - Al salir o cambiar de identidad, se cierra el contexto anterior, se cancelan las solicitudes asociadas y se descartan respuestas tardías de Sync y multimedia. La API coteja `X-Expected-User-Id` con la identidad autenticada cuando lo envía la PWA. Ante una discordancia responde `401 AUTH_ACCOUNT_CHANGED` antes de procesar la solicitud.
   - `AuthService.logout()` funciona también **sin conexión**, limpia todos los tokens, bloquea la base aislada activa (`DatabaseManager.lockActiveDatabase()` / `OfflineUnlockService.lockSession`) y **conserva íntegras todas las operaciones no confirmadas en Outbox**.
   - `ProfilePage` informa explícitamente al usuario cuando existen operaciones pendientes antes de cerrar sesión.
+
+### Recuperación de la base compartida
+
+El arranque de una cuenta lee `FarmBoviLocalDB` como archivo histórico. Importa las operaciones cuyos identificadores y titular explícito son coherentes en todo el historial de la entidad. Copia la fila pendiente y los conflictos vinculados cuando el mismo historial acredita su titularidad. Conserva UUID, payloads, estados y reintentos. La importación y su marcador se confirman en una misma transacción de la base de destino. Las filas existentes de la cuenta tienen prioridad ante una colisión y la copia original queda disponible para recuperación autorizada.
+
+El archivo compartido conserva los grupos ambiguos, sus fotografías y los cursores anteriores. El cliente comienza Pull con los checkpoints de su base personal y vuelve a consultar el servidor cuando carece de cursor. El archivo y la caché histórica en `localStorage` quedan fuera de las consultas normales de la PWA. Conserva el perfil del navegador durante una recuperación. La separación por cuenta protege los flujos de la aplicación y los cambios de identidad. El acceso a las herramientas del navegador o al perfil del sistema permite inspeccionar el almacenamiento de ese origen. El cifrado de registros ganaderos y fotografías corresponde a la protección de datos locales de la fase B.
 
 ---
 

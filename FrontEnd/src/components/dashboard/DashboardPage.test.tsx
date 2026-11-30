@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { AuthService } from '../../services/auth.service';
 import { CattleProvider } from '../../context/CattleContext';
 import DashboardPage from './DashboardPage';
@@ -19,6 +19,7 @@ describe('DashboardPage — KPIs reales (Preñez, Distribución por Lotes, Pobla
     window.localStorage.clear();
     window.sessionStorage.clear();
     AuthService.logout({ skipServerCall: true });
+    DatabaseManager.resetToDefaultDatabase();
     await Promise.all([
       db.ranches.clear(),
       db.lots.clear(),

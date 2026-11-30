@@ -1,6 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { createBrowserRouter, RouterProvider } from 'react-router-dom';
-import { CattleProvider } from './context/CattleContext';
 import { PlatformBridge } from './platform';
 import { APP_ROUTES } from './routes';
 import { AuthService } from './services/auth.service';
@@ -10,6 +9,7 @@ import { SyncScheduler } from './services/sync/sync-scheduler';
 const router = createBrowserRouter(APP_ROUTES);
 
 export function App() {
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const stopAuthListeners = AuthService.startLifecycleListeners();
@@ -23,6 +23,7 @@ export function App() {
       if (cancelled) return;
 
       SyncScheduler.start();
+      setReady(true);
     };
 
     void runBootstrap();
@@ -35,11 +36,7 @@ export function App() {
     };
   }, []);
 
-  return (
-    <CattleProvider>
-      <RouterProvider router={router} />
-    </CattleProvider>
-  );
+  return ready ? <RouterProvider router={router} /> : null;
 }
 
 export default App;

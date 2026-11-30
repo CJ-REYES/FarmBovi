@@ -15,7 +15,7 @@ import {
   getApiCredentialsMode
 } from '../lib/auth-storage';
 import { generateUuid } from '../lib/uuid';
-import { db } from '../lib/database/db';
+import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
 import { RanchService } from './ranch.service';
 
@@ -50,6 +50,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     window.sessionStorage.clear();
     window.localStorage.clear();
     AuthService.logout({ skipServerCall: true });
+    DatabaseManager.activateForUser(USER_ID);
     await Promise.all([
       db.ranches.clear(),
       db.cattle.clear(),
@@ -219,6 +220,9 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
       expect(refreshResponses).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(refreshResponses).toHaveBeenCalledTimes(2);
+      // El refresh abre IndexedDB antes de publicar la nueva sesión.
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_ID));
       expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_ID);
       expect(AuthTokenStore.getAccessToken()).toBe(refreshedToken);
     } finally {

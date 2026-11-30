@@ -276,7 +276,7 @@ function readActiveSessionAuthContext(): ActiveSessionAuthContext {
         idUsuario?: unknown;
         ranchos?: Array<{ idRancho?: string }>;
       };
-      if (typeof parsed.idUsuario !== 'string') continue;
+      if (typeof parsed.idUsuario !== 'string' || (activeDbUserId && parsed.idUsuario !== activeDbUserId)) continue;
       const set = new Set<string>();
       if (Array.isArray(parsed.ranchos)) {
         for (const r of parsed.ranchos) {
@@ -450,7 +450,9 @@ export const PushSyncEngine = {
 
       inFlightOperationIds.add(op.idOperacion);
       try {
+        if (isContextStillValid && !isContextStillValid()) return 'session_changed';
         const probe = await SyncHttpClient.getOperationStatus(op.idOperacion, op.idEntidad);
+        if (isContextStillValid && !isContextStillValid()) return 'session_changed';
 
         if (probe.status === 'AUTH_REQUIRED') {
           summary.authErrorCount = (summary.authErrorCount ?? 0) + 1;
@@ -612,10 +614,9 @@ export const PushSyncEngine = {
       return { ...summary, status: 'session_changed' };
     }
 
-    const initialDbName = DatabaseManager.getActiveDatabaseName();
+    const isDatabaseCurrent = DatabaseManager.captureContext();
     const isContextStillValid = (): boolean =>
-      !DatabaseManager.isLocked() &&
-      DatabaseManager.getActiveDatabaseName() === initialDbName &&
+      isDatabaseCurrent() &&
       (options?.isSessionStillValid ? options.isSessionStillValid() : true);
 
     if (!isContextStillValid()) {
@@ -624,6 +625,7 @@ export const PushSyncEngine = {
 
     // Recuperar operaciones que quedaron en 'processing' tras cierre inesperado (-> 'unknown_result' si ya se enviaron)
     await OutboxRepository.recoverInterruptedOperations(inFlightOperationIds);
+    if (!isContextStillValid()) return { ...summary, status: 'session_changed' };
 
     // Verificar si el endpoint real de Push existe en el backend; nunca simular confirmación
     const availability = SyncHttpClient.getEndpointAvailability();
@@ -735,11 +737,13 @@ export const PushSyncEngine = {
         // Releer la operación desde IndexedDB por si una operación anterior confirmada en este ciclo
         // actualizó su `versionBase` encadenada.
         const freshOp = (await db.outbox.get(op.idOperacion)) ?? op;
+        if (!isContextStillValid()) return { ...summary, status: 'session_changed' };
         const outcome = await this.processSingleOperation(
           freshOp,
           authorizedRanchIds,
           currentUserId
         );
+        if (!isContextStillValid()) return { ...summary, status: 'session_changed' };
 
         if (outcome === 'ACCEPTED') {
           summary.confirmedCount++;
@@ -822,6 +826,7 @@ export const PushSyncEngine = {
     | 'FOREIGN_RANCH_SKIPPED'
     | 'FOREIGN_USER_SKIPPED'
   > {
+    const isCurrent = DatabaseManager.captureContext();
     // INVARIANTE DE SEGURIDAD: nunca enviar una operación bajo una identidad distinta a la que la creó
     if (op.idUsuario && currentUserId && op.idUsuario !== currentUserId) {
       return 'FOREIGN_USER_SKIPPED';
@@ -832,6 +837,7 @@ export const PushSyncEngine = {
 
     try {
       const acquired = await OutboxRepository.markInProgress(op.idOperacion);
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       if (!acquired) {
         return 'TRANSIENT_ERROR';
       }
@@ -839,6 +845,7 @@ export const PushSyncEngine = {
       const entityTable = getEntityTable(op.entidad);
       const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
 
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       const effectiveVersionBase =
         op.versionBase !== null && op.versionBase !== undefined
           ? op.versionBase
@@ -859,6 +866,7 @@ export const PushSyncEngine = {
           resultado: 'VALIDATION_ERROR',
           mensaje: message
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message,
@@ -869,6 +877,7 @@ export const PushSyncEngine = {
       }
 
       const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
 
       if (
         authorizedRanchIds !== null &&
@@ -885,6 +894,7 @@ export const PushSyncEngine = {
             codigoHttp: 403,
             mensaje: message
           });
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message,
@@ -912,6 +922,7 @@ export const PushSyncEngine = {
           resultado: 'TRANSIENT_ERROR',
           mensaje: message
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message,
@@ -946,8 +957,10 @@ export const PushSyncEngine = {
         resolvedRanchId
       );
 
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       dispatchedToNetwork = true;
       const result = await SyncHttpClient.sendOperation(dto);
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
 
       // 1. Expiración de JWT (401): rechazada antes de procesar -> pausar limpiamente en 'pending' sin quemar reintentos
       if (result.resultado === 'AUTH_EXPIRED' || result.codigoHttp === 401) {
@@ -961,6 +974,7 @@ export const PushSyncEngine = {
           ultimoError: authMessage,
           proximoIntento: null
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message: authMessage,
@@ -983,6 +997,7 @@ export const PushSyncEngine = {
           codigoHttp: 403,
           mensaje: forbiddenMessage
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message: forbiddenMessage,
@@ -1005,6 +1020,7 @@ export const PushSyncEngine = {
           codigoHttp: 404,
           mensaje: notFoundMessage
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message: notFoundMessage,
@@ -1036,6 +1052,7 @@ export const PushSyncEngine = {
           categoriaError: 'NETWORK_ERROR',
           codigoHttp: 0
         });
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
         await SyncMetadataRepository.recordError(op.entidad, {
           phase: 'push',
           message: offlineMessage,
@@ -1057,11 +1074,13 @@ export const PushSyncEngine = {
             }
             authorizedRanchIds.add(op.idEntidad);
           }
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordSuccess(op.entidad, 'push', resolvedRanchId);
           return result.resultado;
         }
         case 'CONFLICT': {
           await this.applyConflictOutcome(effectiveOp, result);
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
@@ -1076,6 +1095,7 @@ export const PushSyncEngine = {
         }
         case 'VALIDATION_ERROR': {
           await this.applyValidationErrorOutcome(effectiveOp, result);
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message: formatValidationErrorMessage(result),
@@ -1092,6 +1112,7 @@ export const PushSyncEngine = {
             categoriaError: 'RATE_LIMITED',
             codigoHttp: result.codigoHttp ?? 429
           });
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
@@ -1121,6 +1142,7 @@ export const PushSyncEngine = {
             ...result,
             categoriaError: effectiveCategory
           });
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
@@ -1149,6 +1171,7 @@ export const PushSyncEngine = {
             ...result,
             categoriaError: fallbackCategory
           });
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message:
@@ -1165,6 +1188,7 @@ export const PushSyncEngine = {
         }
       }
     } catch (err) {
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       const errorMessage =
         err instanceof Error
           ? err.message
@@ -1190,6 +1214,7 @@ export const PushSyncEngine = {
           // Si la BD también falló en el rollback, `recoverInterruptedOperations` moverá `processing` -> `unknown_result`
         }
         try {
+          if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
           await SyncMetadataRepository.recordError(op.entidad, {
             phase: 'push',
             message: errorMessage,
@@ -1216,6 +1241,7 @@ export const PushSyncEngine = {
         resultado: 'TRANSIENT_ERROR',
         mensaje: errorMessage
       });
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       await SyncMetadataRepository.recordError(op.entidad, {
         phase: 'push',
         message: errorMessage,

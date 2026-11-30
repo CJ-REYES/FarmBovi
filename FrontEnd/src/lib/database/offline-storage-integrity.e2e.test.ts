@@ -400,7 +400,7 @@ describe('Integridad de almacenamiento offline (Dexie v8, atomicidad, migracione
 
   it('6. Migración no destructiva desde versión anterior (v6 -> v7 -> v8): conserva todos los datos, normaliza estados, deduplica conflictos y aplica índices nuevos', async () => {
     const testDbName = `FarmBoviUpgradeTest_${generateUuid()}`;
-    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(8);
+    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(9);
 
     const lotId = generateUuid();
     const pendingOpId = generateUuid();
@@ -510,7 +510,7 @@ describe('Integridad de almacenamiento offline (Dexie v8, atomicidad, migracione
     const upgradedDb = new FarmBoviLocalDB(testDbName);
     try {
       await upgradedDb.open();
-      expect(upgradedDb.verno).toBe(8);
+      expect(upgradedDb.verno).toBe(CURRENT_LOCAL_SCHEMA_VERSION);
 
       const migratedLot = await upgradedDb.lots.get(lotId);
       expect(migratedLot?.nombre).toBe('Potrero Migrado v6');

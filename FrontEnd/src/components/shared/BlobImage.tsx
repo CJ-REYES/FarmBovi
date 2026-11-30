@@ -10,59 +10,6 @@ interface BlobImageProps {
   fallback?: ReactNode;
 }
 
-const MAX_CACHED_REMOTE_BLOBS = 48;
-const remoteBlobCache = new Map<string, Blob>();
-const inFlightBlobRequests = new Map<string, Promise<Blob>>();
-
-function getCachedRemoteBlob(url: string): Blob | undefined {
-  const hit = remoteBlobCache.get(url);
-  if (!hit) return undefined;
-  // Refrescar orden LRU
-  remoteBlobCache.delete(url);
-  remoteBlobCache.set(url, hit);
-  return hit;
-}
-
-function storeCachedRemoteBlob(url: string, blob: Blob): void {
-  if (remoteBlobCache.has(url)) {
-    remoteBlobCache.delete(url);
-  } else if (remoteBlobCache.size >= MAX_CACHED_REMOTE_BLOBS) {
-    const oldestKey = remoteBlobCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      remoteBlobCache.delete(oldestKey);
-    }
-  }
-  remoteBlobCache.set(url, blob);
-}
-
-function fetchRemoteBlobDeduplicated(url: string): Promise<Blob> {
-  const cached = getCachedRemoteBlob(url);
-  if (cached) {
-    return Promise.resolve(cached);
-  }
-
-  const existing = inFlightBlobRequests.get(url);
-  if (existing) {
-    return existing;
-  }
-
-  const request = apiFetchBlob(url, {
-    headers: { Accept: 'image/*' }
-  })
-    .then((blob) => {
-      if (blob.size > 0) {
-        storeCachedRemoteBlob(url, blob);
-      }
-      return blob;
-    })
-    .finally(() => {
-      inFlightBlobRequests.delete(url);
-    });
-
-  inFlightBlobRequests.set(url, request);
-  return request;
-}
-
 function isProtectedMediaContentUrl(url: string): boolean {
   return /\/api\/media\/archivos\/[^/]+\/contenido(?:$|\?)/i.test(url);
 }
@@ -71,7 +18,7 @@ function isProtectedMediaContentUrl(url: string): boolean {
  * Renderiza un `Blob` binario local mediante `URL.createObjectURL` (sin tráfico de red y liberando
  * la referencia con `URL.revokeObjectURL`) o, si el archivo proviene de otro dispositivo sin copia
  * Blob local, carga bajo demanda (solo al acercarse al viewport vía `IntersectionObserver`) y
- * con caché LRU acotada la URL privada (`/api/media/archivos/{id}/contenido`).
+ * la URL privada (`/api/media/archivos/{id}/contenido`).
  */
 function BlobImageComponent({
   blob,
@@ -146,12 +93,13 @@ function BlobImageComponent({
       return;
     }
 
+    const controller = new AbortController();
     let createdUrl: string | null = null;
     let active = true;
 
     void (async () => {
       try {
-        const fetchedBlob = await fetchRemoteBlobDeduplicated(resolvedRemoteUrl);
+        const fetchedBlob = await apiFetchBlob(resolvedRemoteUrl, { headers: { Accept: 'image/*' }, signal: controller.signal });
         if (!active || fetchedBlob.size === 0) return;
         if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
           createdUrl = URL.createObjectURL(fetchedBlob);
@@ -174,6 +122,7 @@ function BlobImageComponent({
 
     return () => {
       active = false;
+      controller.abort();
       if (createdUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
         URL.revokeObjectURL(createdUrl);
       }

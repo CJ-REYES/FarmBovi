@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { CattleProvider } from '../../context/CattleContext';
 import { AuthService } from '../../services/auth.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
@@ -19,6 +19,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     vi.restoreAllMocks();
     window.sessionStorage.clear();
     AuthService.logout();
+    DatabaseManager.resetToDefaultDatabase();
     await db.ranches.clear();
     await db.outbox.clear();
     await db.cattle.clear();

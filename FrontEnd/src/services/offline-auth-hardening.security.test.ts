@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
+import { ApiError, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
 import { AuthTokenStore } from '../lib/auth-storage';
-import { DatabaseManager, db } from '../lib/database/db';
+import { DatabaseManager, FarmBoviLocalDB, db } from '../lib/database/db';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -95,7 +95,11 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     vi.restoreAllMocks();
   });
 
-  it('1. Usuario A y Usuario B en el mismo dispositivo: nunca se mezclan datos, checkpoints ni se envían operaciones bajo otra identidad (incluso compartiendo rancho)', async () => {
+  it.each([
+    { configuration: 'dos cuentas sin PIN', pinA: false, pinB: false },
+    { configuration: 'una cuenta con PIN y otra sin PIN', pinA: true, pinB: false },
+    { configuration: 'dos cuentas con PIN', pinA: true, pinB: true }
+  ])('1. $configuration en el mismo rancho: aísla datos, checkpoints y Push', async ({ pinA, pinB }) => {
     const jwtA = buildJwt(USER_A, 3600);
     const jwtB = buildJwt(USER_B, 3600);
     const now = new Date().toISOString();
@@ -121,7 +125,8 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
       }
     ]);
 
-    await AuthService.login('a@farmbovi.test', 'ClaveA123!');
+    const loginA = await AuthService.login('a@farmbovi.test', 'ClaveA123!');
+    if (pinA) await OfflineUnlockService.enrollPinForOnlineSession(loginA.session, '482913');
 
     // Verificar higiene de almacenamiento de tokens: JWT solo en AuthTokenStore, nunca en localStorage ni en farmbovi_session_user
     expect(AuthTokenStore.getAccessToken()).toBe(jwtA);
@@ -129,6 +134,7 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect(window.sessionStorage.getItem('farmbovi_session_user') ?? '').not.toContain(jwtA);
 
     // Usuario A crea operación local + checkpoint asociado a USER_A
+    const databaseA = DatabaseManager.activateForUser(USER_A);
     const lotA = await LotRepository.create({
       ranchId: RANCH_SHARED,
       nombre: 'Lote Creado Por A',
@@ -159,7 +165,8 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
       ranchos: [{ idRancho: RANCH_SHARED, nombre: 'Rancho Compartido', rol: 'Operador' }]
     });
 
-    await AuthService.login('b@farmbovi.test', 'ClaveB123!');
+    const loginB = await AuthService.login('b@farmbovi.test', 'ClaveB123!');
+    if (pinB) await OfflineUnlockService.enrollPinForOnlineSession(loginB.session, '710385');
 
     // Usuario B NO hereda el cursor de Usuario A
     expect(CheckpointRepository.extractCursorForRanch(cpA, RANCH_SHARED)).toBeNull();
@@ -168,13 +175,31 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     const sendSpy = vi.spyOn(SyncHttpClient, 'sendOperation');
     const pushRes = await PushSyncEngine.pushPendingOperations();
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(pushRes.skippedForeignUserCount).toBe(1);
+    expect(pushRes.skippedForeignUserCount).toBe(0);
+    expect(await db.lots.get(lotA.id)).toBeUndefined();
+    expect(await db.outbox.get(opA!.idOperacion)).toBeUndefined();
 
     // La operación de Usuario A sigue intacta sin perderse ni incrementar intentos
-    const stillPendingA = await db.outbox.get(opA!.idOperacion);
+    const restoredA = new FarmBoviLocalDB(databaseA.name);
+    const stillPendingA = await restoredA.outbox.get(opA!.idOperacion);
+    restoredA.close();
     expect(stillPendingA?.estado).toBe('pending');
     expect(stillPendingA?.intentos).toBe(0);
     expect(stillPendingA?.idUsuario).toBe(USER_A);
+
+    setOnline(false);
+    AuthService.logout({ skipServerCall: true });
+    if (pinB) {
+      expect((await AuthService.unlockOfflineWithPin('710385', USER_B)).unlocked).toBe(true);
+      expect(await db.lots.get(lotA.id)).toBeUndefined();
+      expect(await db.outbox.count()).toBe(0);
+      AuthService.logout({ skipServerCall: true });
+    }
+    if (pinA) {
+      expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+      expect(await db.lots.get(lotA.id)).toEqual(lotA);
+      expect(await db.outbox.get(opA!.idOperacion)).toEqual(opA);
+    }
   });
 
   it('2. Cierre de sesión sin conexión conserva operaciones pendientes y bloquea base aislada frente a terceros', async () => {
@@ -241,6 +266,39 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     const preservedOps = await db.outbox.toArray();
     expect(preservedOps.length).toBe(1);
     expect(preservedOps[0].estado).toBe('pending');
+  });
+
+  it('ignora una revalidación offline antigua rechazada después de autenticar la cuenta siguiente', async () => {
+    const loginResponse = (idUsuario: string, correo: string) => ({
+      token: buildJwt(idUsuario, 3600),
+      expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario, nombre: correo, correo, ranchos: []
+    });
+    const a = loginResponse(USER_A, 'a@farmbovi.test');
+    const b = loginResponse(USER_B, 'b@farmbovi.test');
+    vi.spyOn(authApi, 'login').mockResolvedValueOnce(a).mockResolvedValueOnce(b);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(a.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913');
+    setOnline(false);
+    AuthService.logout({ skipServerCall: true });
+    expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+
+    setOnline(true);
+    let rejectOld!: (error: Error) => void;
+    const revalidation = vi.spyOn(authApi, 'revalidate').mockImplementation(() =>
+      new Promise((_resolve, reject) => { rejectOld = reject; })
+    );
+    const pending = AuthService.revalidateOfflineSessionOnline();
+    expect(revalidation).toHaveBeenCalledOnce();
+    await AuthService.login(b.correo, 'ClaveB123!');
+    rejectOld(new ApiError('Sesión anterior denegada', 401));
+
+    expect(await pending).toBe(false);
+    expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_B);
+    expect(AuthTokenStore.getAccessToken()).toBe(b.token);
+    expect(AuthService.needsOnlineRevalidation()).toBe(false);
+    expect(DatabaseManager.getActiveUserId()).toBe(USER_B);
   });
 
   it('3. Reapertura offline rechaza cuentas no autorizadas y aplica caducidad de credenciales offline', async () => {

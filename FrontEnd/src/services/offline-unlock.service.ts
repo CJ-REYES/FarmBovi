@@ -79,6 +79,16 @@ export interface OfflineUnlockOutcome {
   account: OfflineAccountSummary | null;
 }
 
+const accountChangedOutcome: OfflineUnlockOutcome = {
+  unlocked: false,
+  errorCode: 'ACCOUNT_CHANGED',
+  message: 'La cuenta cambió durante el desbloqueo.',
+  remainingAttempts: null,
+  lockoutUntilUtc: null,
+  requiresOnlineRevalidation: false,
+  account: null
+};
+
 export interface SecurityAuditEventDto {
   timestampUtcMs: number;
   eventType: string;
@@ -755,7 +765,7 @@ export const OfflineUnlockService = {
    * 3. Descifra los datos privados de la cuenta y activa `FarmBoviLocalDB_<userId>`.
    * 4. Nunca genera un JWT.
    */
-  async unlockWithPin(pin: string, userId?: string): Promise<OfflineUnlockOutcome> {
+  async unlockWithPin(pin: string, userId?: string, isCurrent = () => true): Promise<OfflineUnlockOutcome> {
     if (!isWebCryptoAndIndexedDbAvailable()) {
       return {
         unlocked: false,
@@ -833,9 +843,11 @@ export const OfflineUnlockService = {
         lastMonotonicClockMs: now,
         localSessionState: 'unlocked_offline'
       };
+      if (!isCurrent()) return accountChangedOutcome;
       await securityVaultDb.accounts.put(updated);
       await setActiveVaultUserId(rec.userId);
 
+      if (!isCurrent()) return accountChangedOutcome;
       activeUnlockedKeys.set(rec.userId, dataKey);
       activeUnlockedPayloads.set(rec.userId, decryptedPayload);
       DatabaseManager.activateForUser(rec.userId);
@@ -917,7 +929,7 @@ export const OfflineUnlockService = {
    * 3. Si dispone de sobre PRF, desenvuelve la DEK y descifra el payload AES-256-GCM.
    * 4. Nunca genera JWT.
    */
-  async unlockWithPasskey(userId?: string): Promise<OfflineUnlockOutcome> {
+  async unlockWithPasskey(userId?: string, isCurrent = () => true): Promise<OfflineUnlockOutcome> {
     const targetId = userId ?? (await getActiveVaultUserId()) ?? snapshot.activeAccount?.userId;
     const rawRec = targetId
       ? await securityVaultDb.accounts.get(targetId)
@@ -1070,9 +1082,11 @@ export const OfflineUnlockService = {
         lastVerifiedAtUtc: new Date(now).toISOString()
       }
     };
+    if (!isCurrent()) return accountChangedOutcome;
     await securityVaultDb.accounts.put(updated);
     await setActiveVaultUserId(rec.userId);
 
+    if (!isCurrent()) return accountChangedOutcome;
     activeUnlockedPayloads.set(rec.userId, unlockedPayload);
     DatabaseManager.activateForUser(rec.userId);
 
@@ -1107,7 +1121,9 @@ export const OfflineUnlockService = {
     if (!isWebCryptoAndIndexedDbAvailable() || session.authMode === 'offline-local') {
       return null;
     }
+    const isCurrent = DatabaseManager.captureContext();
     const existing = await securityVaultDb.accounts.get(session.idUsuario);
+    if (!isCurrent()) return null;
     if (!existing) {
       await this.refreshStatus(true);
       return null;
@@ -1160,8 +1176,13 @@ export const OfflineUnlockService = {
         existing.passkeyCredential && !existing.passkeyPrfEnvelope ? freshPayload : null
     };
 
-    await securityVaultDb.accounts.put(updated);
-    await setActiveVaultUserId(session.idUsuario);
+    await securityVaultDb.transaction('rw', [securityVaultDb.accounts, securityVaultDb.meta], async () => {
+      if (!isCurrent()) return;
+      await securityVaultDb.accounts.put(updated);
+      if (!isCurrent()) throw new Error('La cuenta cambió durante la revalidación local.');
+      await setActiveVaultUserId(session.idUsuario);
+    });
+    if (!isCurrent()) return null;
     activeUnlockedPayloads.set(session.idUsuario, freshPayload);
 
     await appendVaultAuditEvent(
@@ -1176,10 +1197,10 @@ export const OfflineUnlockService = {
   },
 
   async lockSession(userId?: string): Promise<void> {
-    const targetId = userId ?? snapshot.activeAccount?.userId ?? (await getActiveVaultUserId());
     activeUnlockedKeys.clear();
     activeUnlockedPayloads.clear();
     DatabaseManager.lockActiveDatabase();
+    const targetId = userId ?? snapshot.activeAccount?.userId ?? (await getActiveVaultUserId());
 
     if (targetId && isWebCryptoAndIndexedDbAvailable()) {
       const rec = await securityVaultDb.accounts.get(targetId);

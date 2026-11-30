@@ -26,6 +26,35 @@ public sealed class TenantIsolationIntegrationTests
     private const string ReservedEarTags = "20261129232000_ReservePurgedAnimalEarTags";
 
     [MySqlIntegrationFact]
+    public async Task EscrituraConCookie_RechazaCambioDeCuentaAntesDePersistir()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var client = world.Api.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost")
+            });
+            using var login = await client.PostAsJsonAsync("/api/auth/login", new
+            {
+                correo = world.OwnerB.Correo,
+                contrasena = Password,
+                idDispositivo = "expected-account"
+            });
+            Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+            var id = Guid.NewGuid();
+            using var write = new HttpRequestMessage(HttpMethod.Post, "/api/animales");
+            write.Headers.Add("Origin", "https://localhost");
+            write.Headers.Add("X-Expected-User-Id", world.OwnerA.IdUsuario.ToString());
+            write.Content = JsonContent.Create(AnimalPayload(world.RanchB, id, "B-CONTEXT"));
+            using var rejected = await client.SendAsync(write);
+            Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+            using var problem = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
+            Assert.Equal("AUTH_ACCOUNT_CHANGED", problem.RootElement.GetProperty("errorCode").GetString());
+            Assert.False(await world.Db.Animales.AnyAsync(animal => animal.IdAnimal == id));
+        });
+    }
+
+    [MySqlIntegrationFact]
     public async Task JwtLegado_ExigeQueLaCuentaSigaActivaEnTodasLasRutasProtegidas()
     {
         await WithTenantsAsync(async world =>

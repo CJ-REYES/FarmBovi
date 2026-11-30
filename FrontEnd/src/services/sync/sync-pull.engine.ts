@@ -1,7 +1,7 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { ApiError } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import { resolveEntitySyncStatusFromRemainingOps } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
@@ -26,6 +26,7 @@ export type PullEntityStatus =
   | 'auth_required'
   | 'forbidden'
   | 'endpoint_not_configured'
+  | 'session_changed'
   | 'pagination_stalled'
   | 'transaction_failed';
 
@@ -53,6 +54,7 @@ export interface PullOptions {
   maxPagesPerPass?: number;
   maxRetriesPerPage?: number;
   retryDelayMs?: number;
+  isSessionStillValid?: () => boolean;
 }
 
 /**
@@ -548,7 +550,9 @@ export const SyncPullEngine = {
     entidad: SyncEntityName,
     options: PullOptions = {}
   ): Promise<PullEntitySummary> {
-    const initialCheckpoint = await CheckpointRepository.getByEntity(entidad);
+    const isDatabaseCurrent = DatabaseManager.captureContext();
+    const isCurrent = () => isDatabaseCurrent() && (options.isSessionStillValid?.() ?? true);
+    const initialCheckpoint = isCurrent() ? await CheckpointRepository.getByEntity(entidad) : undefined;
     const previousCursor = CheckpointRepository.extractCursorForRanch(
       initialCheckpoint,
       options.ranchId
@@ -569,6 +573,8 @@ export const SyncPullEngine = {
       currentCursor: previousCursor
     };
 
+    const stopForAccountChange = () => ({ ...summary, status: 'session_changed' as const });
+    if (!isCurrent()) return stopForAccountChange();
     if (inFlightPullEntities.has(entidad)) {
       summary.status = 'already_running';
       return summary;
@@ -608,6 +614,7 @@ export const SyncPullEngine = {
         let attempt = 0;
 
         while (response === null) {
+          if (!isCurrent()) return stopForAccountChange();
           try {
             response = await SyncHttpClient.fetchChanges<Record<string, unknown>>({
               entidad,
@@ -616,6 +623,7 @@ export const SyncPullEngine = {
               ranchId: options.ranchId
             });
           } catch (fetchErr) {
+            if (!isCurrent()) return stopForAccountChange();
             const policy = classifySyncError(fetchErr, { phase: 'pull' });
             const canRetry =
               attempt < maxRetriesPerPage &&
@@ -641,6 +649,7 @@ export const SyncPullEngine = {
         }
 
         // 2. Aplicar cambios y actualizar checkpoint por rancho en la misma transacción Dexie
+        if (!isCurrent()) return stopForAccountChange();
         const batchMetrics = await this.applyBatchAtomically({
           entidad,
           ranchId: options.ranchId,
@@ -648,6 +657,7 @@ export const SyncPullEngine = {
           currentCheckpoint: activeCheckpoint
         });
 
+        if (!isCurrent()) return stopForAccountChange();
         summary.pagesProcessed++;
         summary.appliedCount += batchMetrics.appliedCount;
         summary.deletedCount += batchMetrics.deletedCount;
@@ -685,8 +695,10 @@ export const SyncPullEngine = {
 
       return summary;
     } catch (err) {
+      if (!isCurrent()) return stopForAccountChange();
       // Si la transacción o la red falló, activeCheckpoint conserva el último cursor comprometido
       const persistedAfterFailure = await CheckpointRepository.getByEntity(entidad);
+      if (!isCurrent()) return stopForAccountChange();
       summary.currentCursor =
         CheckpointRepository.extractCursorForRanch(persistedAfterFailure, options.ranchId) ??
         previousCursor;
@@ -778,11 +790,14 @@ export const SyncPullEngine = {
    * Ejecuta la descarga incremental en orden topológico (catálogos padre antes que hijos).
    */
   async pullAllEntities(options: PullOptions = {}): Promise<PullEntitySummary[]> {
+    const isDatabaseCurrent = DatabaseManager.captureContext();
     const results: PullEntitySummary[] = [];
     for (const entidad of PULL_ENTITY_ORDER) {
+      if (!isDatabaseCurrent()) break;
       const entityResult = await this.pullEntity(entidad, options);
       results.push(entityResult);
       if (
+        entityResult.status === 'session_changed' ||
         entityResult.status === 'offline' ||
         entityResult.status === 'auth_required' ||
         entityResult.status === 'forbidden' ||

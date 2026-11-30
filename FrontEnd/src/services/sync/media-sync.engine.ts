@@ -4,7 +4,7 @@ import {
   hasActiveAuthSession,
   mediaApi
 } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type { LocalMedia } from '../../lib/database/schema';
@@ -63,6 +63,7 @@ function computeNextRetryIso(attemptNumber: number, retryAfterMs?: number | null
 }
 
 function readAuthorizedSessionRanchIds(): { hasSession: boolean; ranchIds: string[] } {
+  const activeUser = DatabaseManager.getActiveUserId();
   if (typeof window === 'undefined') {
     return { hasSession: false, ranchIds: [] };
   }
@@ -89,7 +90,7 @@ function readAuthorizedSessionRanchIds(): { hasSession: boolean; ranchIds: strin
         idUsuario?: unknown;
         ranchos?: Array<{ idRancho?: string }>;
       };
-      if (typeof parsed.idUsuario !== 'string') continue;
+      if (typeof parsed.idUsuario !== 'string' || (activeUser && parsed.idUsuario !== activeUser)) continue;
 
       const ranchIds = Array.isArray(parsed.ranchos)
         ? Array.from(
@@ -184,7 +185,8 @@ async function uploadLocalMediaItem(
   item: LocalMedia,
   allowedRanchSet: ReadonlySet<string> | null
 ): Promise<UploadOutcome> {
-  if (item.deletedAt) {
+  const isCurrent = DatabaseManager.captureContext();
+  if (!isCurrent() || item.deletedAt) {
     return 'duplicate_skipped';
   }
   if (inFlightMediaIds.has(item.id)) {
@@ -193,6 +195,7 @@ async function uploadLocalMediaItem(
 
   // Respetar estrictamente los permisos del usuario por rancho
   const resolvedRanchId = await resolveItemRanchId(item);
+  if (!isCurrent()) return 'duplicate_skipped';
   if (!isRanchAllowed(resolvedRanchId, allowedRanchSet)) {
     return 'foreign_ranch';
   }
@@ -221,6 +224,7 @@ async function uploadLocalMediaItem(
 
     if (alreadySyncedSibling) {
       const now = new Date().toISOString();
+      if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
         await db.media.update(item.id, {
           remoteId: alreadySyncedSibling.remoteId ?? alreadySyncedSibling.id,
@@ -247,6 +251,7 @@ async function uploadLocalMediaItem(
   if (!item.blobData) {
     const now = new Date().toISOString();
     const missingMsg = 'El binario local de la fotografía no está disponible en el dispositivo.';
+    if (!isCurrent()) return 'duplicate_skipped';
     await db.transaction('rw', [db.media, db.outbox], async () => {
       await db.media.update(item.id, {
         estadoArchivo: 'error_subida',
@@ -276,6 +281,7 @@ async function uploadLocalMediaItem(
     const maxMb = Math.round(PHOTO_CAPTURE_LIMITS.maxSizeBytes / (1024 * 1024));
     const sizeMsg = `El archivo supera el tamaño máximo permitido de ${maxMb} MB. Comprime o reemplaza la fotografía.`;
     const now = new Date().toISOString();
+    if (!isCurrent()) return 'duplicate_skipped';
     await db.transaction('rw', [db.media, db.outbox], async () => {
       await db.media.update(item.id, {
         estadoArchivo: 'error_subida',
@@ -317,6 +323,7 @@ async function uploadLocalMediaItem(
 
   try {
     const now = new Date().toISOString();
+    if (!isCurrent()) return 'duplicate_skipped';
     await db.transaction('rw', [db.media, db.outbox], async () => {
       await db.media.update(item.id, {
         estadoArchivo: 'subiendo',
@@ -351,8 +358,10 @@ async function uploadLocalMediaItem(
     if (item.checksumSha256) formData.append('checksumSha256', item.checksumSha256);
     if (item.fechaCaptura) formData.append('fechaCaptura', item.fechaCaptura);
 
+    if (!isCurrent()) return 'duplicate_skipped';
     try {
       const uploaded: BackendArchivoMultimediaDto = await mediaApi.upload(formData);
+      if (!isCurrent()) return 'duplicate_skipped';
       const confirmedUrl = resolveRemoteContentUrl(uploaded);
 
       if (!uploaded?.idArchivo || !confirmedUrl) {
@@ -365,6 +374,7 @@ async function uploadLocalMediaItem(
       const confirmedAt = new Date().toISOString();
       // Nunca se elimina el Blob local antes ni durante la confirmación remota;
       // solo tras recibir confirmación válida se asocian los metadatos remotos y se confirma el outbox.
+      if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
         await db.media.update(item.id, {
           remoteId: uploaded.idArchivo,
@@ -388,9 +398,11 @@ async function uploadLocalMediaItem(
         await markMediaOutboxConfirmed(item.id, 'CREATE');
       });
 
+      if (!isCurrent()) return 'duplicate_skipped';
       await SyncMetadataRepository.recordSuccess('media', 'media', uploaded.idRancho);
       return 'uploaded';
     } catch (err) {
+      if (!isCurrent()) return 'duplicate_skipped';
       const status = err instanceof ApiError ? err.status : null;
       const rawMessage =
         err instanceof Error ? err.message : 'Error al subir la fotografía al servidor.';
@@ -406,6 +418,7 @@ async function uploadLocalMediaItem(
           ? 'Sesión expirada (401). Inicia sesión nuevamente para subir fotografías.'
           : 'Conexión perdida durante la subida. El archivo permanece seguro y se reintentará al reconectar.';
         const nowRevert = new Date().toISOString();
+        if (!isCurrent()) return 'duplicate_skipped';
         await db.transaction('rw', [db.media, db.outbox], async () => {
           await db.media.update(item.id, {
             estadoArchivo: 'pendiente_subida',
@@ -455,6 +468,7 @@ async function uploadLocalMediaItem(
           : computeNextRetryIso(nextAttempt, err instanceof ApiError ? err.retryAfterMs : null);
       const nowErr = new Date().toISOString();
 
+      if (!isCurrent()) return 'duplicate_skipped';
       await db.transaction('rw', [db.media, db.outbox], async () => {
         await db.media.update(item.id, {
           estadoArchivo: 'error_subida',
@@ -538,8 +552,9 @@ export const MediaSyncEngine = {
       return { synced: false };
     }
 
+    const isCurrent = DatabaseManager.captureContext();
     const item = await db.media.get(mediaId);
-    if (!item || item.deletedAt) {
+    if (!isCurrent() || !item || item.deletedAt) {
       return { synced: false };
     }
     if (item.estadoArchivo === 'subido' && (item.remoteId || item.urlRemota)) {
@@ -549,6 +564,7 @@ export const MediaSyncEngine = {
 
     const allowedRanchSet = resolveAuthorizedRanchSet();
     const outcome = await uploadLocalMediaItem(item, allowedRanchSet);
+    if (!isCurrent()) return { synced: false };
     const refreshed = await db.media.get(mediaId);
     return {
       synced: outcome === 'uploaded' || outcome === 'duplicate_skipped',
@@ -665,8 +681,10 @@ export const MediaSyncEngine = {
     }
 
     try {
+      const isCurrent = DatabaseManager.captureContext();
       const remoteList: BackendArchivoMultimediaDto[] = [];
       for (const targetRanchId of ranchQueries) {
+        if (!isCurrent()) return 0;
         const page = await mediaApi.list({
           idRancho: targetRanchId,
           idAnimal: options?.cattleId,
@@ -675,7 +693,7 @@ export const MediaSyncEngine = {
         remoteList.push(...page);
       }
 
-      if (remoteList.length === 0) return 0;
+      if (!isCurrent() || remoteList.length === 0) return 0;
 
       const now = new Date().toISOString();
       let applied = 0;
@@ -767,6 +785,7 @@ export const MediaSyncEngine = {
     }
 
     activeMediaSyncPromise = (async (): Promise<MediaSyncSummary> => {
+      const isCurrent = DatabaseManager.captureContext();
       const summary: MediaSyncSummary = {
         uploadedCount: 0,
         deletedCount: 0,
@@ -788,6 +807,7 @@ export const MediaSyncEngine = {
 
       // 1. Recuperar subidas interrumpidas por cierre o reinicio previo de la aplicación
       await this.recoverInterruptedUploads();
+      if (!isCurrent()) return summary;
 
       // 2. Subir fotografías elegibles en cola local (pendientes o errores recuperables con backoff cumplido)
       const nowIso = new Date().toISOString();
@@ -819,6 +839,7 @@ export const MediaSyncEngine = {
           }
         }
 
+        if (!isCurrent()) return summary;
         const outcome = await uploadLocalMediaItem(item, allowedRanchSet);
         if (outcome === 'uploaded') {
           summary.uploadedCount++;
@@ -854,7 +875,9 @@ export const MediaSyncEngine = {
           return summary;
         }
 
+        if (!isCurrent()) return summary;
         const local = await db.media.get(op.idEntidad);
+        if (!isCurrent()) return summary;
         const targetRanchId = op.idRancho || local?.ranchId || null;
         if (!isRanchAllowed(targetRanchId, allowedRanchSet)) {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
@@ -875,6 +898,7 @@ export const MediaSyncEngine = {
 
         try {
           await mediaApi.remove(remoteId);
+          if (!isCurrent()) return summary;
           await db.transaction('rw', [db.media, db.outbox], async () => {
             await markMediaOutboxConfirmed(op.idEntidad, 'DELETE');
             if (local) {
@@ -888,6 +912,7 @@ export const MediaSyncEngine = {
           });
           summary.deletedCount++;
         } catch (err) {
+          if (!isCurrent()) return summary;
           const status = err instanceof ApiError ? err.status : null;
 
           if (status === 404) {
@@ -943,7 +968,7 @@ export const MediaSyncEngine = {
       }
 
       // 4. Descargar únicamente metadatos remotos (sin bajar binarios innecesarios)
-      if (!options?.skipPull) {
+      if (isCurrent() && !options?.skipPull) {
         summary.pulledCount = await this.pullRemoteMedia({
           ranchIds: options?.ranchIds
         });

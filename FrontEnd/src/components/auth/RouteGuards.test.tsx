@@ -5,7 +5,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { APP_ROUTES } from '../../routes';
 import { CattleProvider } from '../../context/CattleContext';
 import { apiRequest } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { AuthService } from '../../services/auth.service';
 import type { AuthSession } from '../../types/auth';
 
@@ -43,6 +43,7 @@ describe('Protección de Rutas del Frontend (ProtectedRoute y PublicOnlyRoute)',
     vi.restoreAllMocks();
     window.sessionStorage.clear();
     AuthService.logout();
+    DatabaseManager.activateForUser(USER_ID);
     await db.ranches.clear();
     await db.cattle.clear();
     await db.outbox.clear();

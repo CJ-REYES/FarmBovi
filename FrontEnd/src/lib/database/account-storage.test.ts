@@ -1,0 +1,224 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiFetchBlob, apiRequest, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../api';
+import { DatabaseManager, DEFAULT_LOCAL_DB_NAME, FarmBoviLocalDB, LocalDatabaseLockedError, db } from './db';
+import { MigrationService } from './migration-service';
+import { MediaRepository } from './repositories/media.repository';
+import type { LocalOutboxQueue } from './schema';
+import { PushSyncEngine } from '../../services/sync/push-sync.engine';
+import { SyncPullEngine } from '../../services/sync/sync-pull.engine';
+import { AuthService } from '../../services/auth.service';
+
+const A = 'a0000000-0000-4000-8000-000000000001';
+const B = 'a0000000-0000-4000-8000-000000000002';
+const RANCH = 'a0000000-0000-4000-8000-000000000003';
+const at = '2026-11-29T12:00:00.000Z';
+
+async function createHistoricalLot(source: FarmBoviLocalDB, owner: string | null, label: string) {
+  const id = crypto.randomUUID();
+  const opId = crypto.randomUUID();
+  const lot = {
+    id, ranchId: RANCH, nombre: label, capacidad: 12, estado: 'Activo',
+    syncStatus: 'pending' as const, createdAt: at, updatedAt: at, deletedAt: null
+  };
+  const operation: LocalOutboxQueue = {
+    id: opId, idOperacion: opId, entidad: 'lots', idEntidad: id, tipoOperacion: 'CREATE',
+    idUsuario: owner, idRancho: RANCH, versionBase: 3, payload: { id, idRancho: RANCH },
+    estado: 'retryable', intentos: 2, ultimoError: 'Timeout', proximoIntento: at, fechaCreacion: at
+  };
+  await source.lots.put(lot);
+  await source.outbox.put(operation);
+  return { lot, operation };
+}
+
+describe('Almacenamiento por cuenta', () => {
+  beforeEach(() => {
+    AuthService.logout({ skipServerCall: true });
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+  afterEach(async () => {
+    AuthService.logout({ skipServerCall: true });
+    DatabaseManager.lockActiveDatabase();
+    for (const name of [DEFAULT_LOCAL_DB_NAME, ...[A, B].map((id) => DatabaseManager.getDatabaseNameForUser(id))]) {
+      await new FarmBoviLocalDB(name).delete();
+    }
+    DatabaseManager.resetToDefaultDatabase();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('recupera solo el historial verificable y conserva el archivo histórico intacto', async () => {
+    const legacy = new FarmBoviLocalDB();
+    const first = await createHistoricalLot(legacy, A, 'A');
+    const second = await createHistoricalLot(legacy, B, 'B');
+    const ambiguous = await createHistoricalLot(legacy, null, 'Sin titular');
+    const mixed = await createHistoricalLot(legacy, A, 'Historial compartido');
+    const mixedId = crypto.randomUUID();
+    await legacy.outbox.add({
+      ...mixed.operation, id: mixedId, idOperacion: mixedId, idUsuario: B, tipoOperacion: 'UPDATE'
+    });
+    await legacy.syncCheckpoints.put({ entidad: 'lots', cursorOpaco: 'histórico', actualizadoEn: at });
+
+    const targetA = DatabaseManager.activateForUser(A);
+    await MigrationService.importOwnedHistory(targetA, A);
+    await MigrationService.importOwnedHistory(targetA, A);
+    expect(await db.outbox.toArray()).toEqual([first.operation]);
+    expect(await db.lots.toArray()).toEqual([first.lot]);
+    expect(await db.syncCheckpoints.count()).toBe(0);
+
+    const targetB = DatabaseManager.activateForUser(B);
+    await MigrationService.importOwnedHistory(targetB, B);
+    expect(await db.outbox.toArray()).toEqual([second.operation]);
+    expect(await db.lots.toArray()).toEqual([second.lot]);
+    expect(await legacy.outbox.count()).toBe(5);
+    expect(await legacy.lots.get(ambiguous.lot.id)).toEqual(ambiguous.lot);
+    expect(await legacy.syncCheckpoints.count()).toBe(1);
+
+    const restored = DatabaseManager.activateForUser(A);
+    await restored.outbox.delete(first.operation.id);
+    await MigrationService.importOwnedHistory(restored, A);
+    expect(await restored.outbox.count()).toBe(0);
+    expect(await legacy.outbox.get(first.operation.id)).toEqual(first.operation);
+    legacy.close();
+  });
+
+  it('revierte y puede repetir la importación después de una interrupción', async () => {
+    const legacy = new FarmBoviLocalDB();
+    const first = await createHistoricalLot(legacy, A, 'Importación interrumpida');
+    const target = DatabaseManager.activateForUser(A);
+    const fail = () => { throw new Error('Interrupción de prueba'); };
+    target.localMigrations.hook('creating', fail);
+    await expect(MigrationService.importOwnedHistory(target, A)).rejects.toThrow('Interrupción');
+    expect(await target.lots.count()).toBe(0);
+    expect(await target.outbox.count()).toBe(0);
+    target.localMigrations.hook('creating').unsubscribe(fail);
+
+    await MigrationService.importOwnedHistory(target, A);
+    expect(await target.lots.get(first.lot.id)).toEqual(first.lot);
+    expect(await target.outbox.get(first.operation.id)).toEqual(first.operation);
+    legacy.close();
+  });
+
+  it('cancela respuestas HTTP y archivos demorados de la cuenta anterior', async () => {
+    DatabaseManager.activateForUser(A);
+    const callbacks: Array<(response: Response) => void> = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      new Promise((resolve) => callbacks.push(resolve))
+    );
+    const pull = apiRequest('/sync/cambios');
+    const photo = apiFetchBlob('/api/media/archivos/synthetic/contenido');
+    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+    for (const [, options] of fetchMock.mock.calls) {
+      expect(new Headers(options?.headers).get('X-Expected-User-Id')).toBe(A);
+    }
+    DatabaseManager.lockActiveDatabase();
+    DatabaseManager.activateForUser(B);
+    for (const [, options] of fetchMock.mock.calls) expect(options?.signal?.aborted).toBe(true);
+    const results = Promise.allSettled([pull, photo]);
+    callbacks[0](new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    callbacks[1](new Response('foto sintética'));
+    expect((await results).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+    expect(await db.cattle.count()).toBe(0);
+    expect(await db.media.count()).toBe(0);
+  });
+
+  it('no guarda una captura que termina de preparar su huella después de cambiar de cuenta', async () => {
+    const activeA = DatabaseManager.activateForUser(A);
+    const file = new Blob(['foto sintética'], { type: 'image/jpeg' });
+    let finishReading!: (bytes: ArrayBuffer) => void;
+    const read = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { finishReading = resolve; }));
+    Object.defineProperty(file, 'arrayBuffer', { value: read });
+    vi.stubGlobal('crypto', { subtle: { digest: async () => new ArrayBuffer(32) } });
+
+    const pending = MediaRepository.saveCapture({ fileOrBlob: file, tipo: 'FotoPerfil', ranchId: RANCH });
+    expect(read).toHaveBeenCalledOnce();
+    DatabaseManager.activateForUser(B);
+    const rejection = expect(pending).rejects.toBeInstanceOf(LocalDatabaseLockedError);
+    finishReading(new ArrayBuffer(4));
+    await rejection;
+    expect(await db.media.count()).toBe(0);
+    expect(await db.outbox.count()).toBe(0);
+
+    const original = new FarmBoviLocalDB(activeA.name);
+    expect(await original.media.count()).toBe(0);
+    expect(await original.outbox.count()).toBe(0);
+    original.close();
+  });
+
+  it('aísla Push y Pull activos durante un cambio de cuenta en el mismo rancho', async () => {
+    const activeA = DatabaseManager.activateForUser(A);
+    const { operation, lot } = await createHistoricalLot(activeA, A, 'Pendiente en A');
+    await db.outbox.update(operation.idOperacion, { estado: 'pending', proximoIntento: null });
+    const callbacks = new Map<string, (response: Response) => void>();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) =>
+      new Promise((resolve) => {
+        expect(new Headers(options?.headers).get('X-Expected-User-Id')).toBe(A);
+        callbacks.set(String(url).split('?')[0], resolve);
+      })
+    );
+    const push = PushSyncEngine.processSingleOperation(
+      { ...operation, estado: 'pending', proximoIntento: null }, new Set([RANCH]), A
+    );
+    const pull = SyncPullEngine.pullEntity('lots', { ranchId: RANCH });
+    await vi.waitFor(() => expect(callbacks.size).toBe(2));
+
+    DatabaseManager.activateForUser(B);
+    // Usar los mismos UUID permite detectar si una respuesta de A modifica filas de B.
+    await db.lots.put({ ...lot, nombre: 'Fila de B' });
+    await db.outbox.put({ ...operation, idUsuario: B, intentos: 0 });
+    callbacks.get('/api/sync/operaciones')!(
+      new Response('{}', { status: 201, headers: { 'Content-Type': 'application/json' } })
+    );
+    callbacks.get('/api/sync/cambios')!(
+      new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    );
+    expect(await push).toBe('FOREIGN_USER_SKIPPED');
+    expect((await pull).status).toBe('session_changed');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await db.lots.get(lot.id)).toMatchObject({ nombre: 'Fila de B', syncStatus: 'pending' });
+    expect(await db.outbox.get(operation.idOperacion)).toEqual({ ...operation, idUsuario: B, intentos: 0 });
+    expect(await db.syncCheckpoints.count()).toBe(0);
+    expect(await db.syncMetadata.count()).toBe(0);
+    const restoredA = DatabaseManager.activateForUser(A);
+    expect(await restoredA.lots.get(lot.id)).toEqual(lot);
+    expect(await restoredA.outbox.get(operation.idOperacion))
+      .toMatchObject({ idUsuario: A, estado: 'processing', intentos: operation.intentos });
+  });
+
+  it('al recibir un cambio de otra pestaña bloquea la cuenta anterior antes de restaurar la nueva', async () => {
+    const expires = new Date(Date.now() + 3_600_000).toISOString();
+    const ranch = { idRancho: RANCH, nombre: 'Rancho compartido', rol: 'Operador' };
+    vi.spyOn(authApi, 'login').mockResolvedValueOnce({
+      token: 'bearer-de-prueba-a', expiraEn: expires, idUsuario: A, nombre: 'A', ranchos: [ranch]
+    });
+    vi.spyOn(ranchesApi, 'list').mockResolvedValueOnce([]);
+    await AuthService.login('a@example.invalid', 'credencial-sintetica');
+    const oldAccount = DatabaseManager.activateForUser(A);
+    const existing = await createHistoricalLot(oldAccount, A, 'Pendiente en pestaña anterior');
+    const old = DatabaseManager.captureContext();
+    let respond!: (value: Awaited<ReturnType<typeof authApi.getSession>>) => void;
+    const server = vi.spyOn(authApi, 'getSession').mockImplementationOnce(() =>
+      new Promise((resolve) => { respond = resolve; })
+    );
+    const stop = AuthService.startLifecycleListeners();
+    try {
+      const next = { expiraEn: expires, idUsuario: B, nombre: 'B', ranchos: [ranch] };
+      const json = JSON.stringify(next);
+      window.localStorage.setItem(PERSISTED_SESSION_META_KEY, json);
+      window.dispatchEvent(new StorageEvent('storage', { key: PERSISTED_SESSION_META_KEY, newValue: json }));
+      expect(AuthService.getSnapshot()).toBeNull();
+      expect(DatabaseManager.isLocked()).toBe(true);
+      expect(old()).toBe(false);
+      expect(() => db.lots).toThrow();
+      expect(server).toHaveBeenCalledTimes(1);
+
+      respond(next);
+      await AuthService.bootstrapSession();
+      expect(AuthService.getSnapshot()?.idUsuario).toBe(B);
+      expect(await db.lots.get(existing.lot.id)).toBeUndefined();
+      expect(await db.outbox.get(existing.operation.id)).toBeUndefined();
+    } finally {
+      stop();
+    }
+  });
+});

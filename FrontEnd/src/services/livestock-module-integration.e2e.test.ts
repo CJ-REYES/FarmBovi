@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { db } from '../lib/database/db';
+import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
 import { AuthTokenStore } from '../lib/auth-storage';
 import { RanchService } from './ranch.service';
@@ -21,6 +21,7 @@ describe('Integración extremo a extremo de módulos ganaderos (Sync, Auth, Offl
     window.sessionStorage.clear();
     AuthTokenStore.clearAllTokens();
     AuthService.logout({ skipServerCall: true });
+    DatabaseManager.activateForUser(USER_ID);
     await Promise.all([
       db.ranches.clear(),
       db.lots.clear(),

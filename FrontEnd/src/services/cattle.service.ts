@@ -6,6 +6,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { DatabaseManager, LocalDatabaseLockedError } from '../lib/database/db';
 import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
@@ -224,6 +225,7 @@ export const CattleService = {
     includeDeleted?: boolean;
     preferRemote?: boolean;
   }): Promise<CattleLoadResult> {
+    const isCurrent = DatabaseManager.captureContext();
     let source: 'server' | 'cache' = 'cache';
     let warning: string | null = null;
     const allowRemote = options?.preferRemote !== false;
@@ -234,9 +236,11 @@ export const CattleService = {
         ranchesApi.list(),
         lotsApi.list()
       ]);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (ranchesRes.status === 'fulfilled' && ranchesRes.value.length > 0) {
         const existingRanches = await RanchRepository.getIdentifierMap(true);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         const ranchUpserts = ranchesRes.value.map((remote) =>
           mapBackendRanchToLocal(remote, existingRanches.get(remote.idRancho))
         );
@@ -244,7 +248,9 @@ export const CattleService = {
       }
 
       if (lotsRes.status === 'fulfilled' && lotsRes.value.length > 0) {
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         const existingLots = await LotRepository.getIdentifierMap(true);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         const lotUpserts = lotsRes.value.map((remote) =>
           mapBackendLotToLocal(remote, existingLots.get(remote.idLote))
         );
@@ -253,7 +259,9 @@ export const CattleService = {
 
       if (animalsRes.status === 'fulfilled') {
         if (animalsRes.value.length > 0) {
+          if (!isCurrent()) throw new LocalDatabaseLockedError();
           const existingAnimals = await CattleRepository.getIdentifierMap(true);
+          if (!isCurrent()) throw new LocalDatabaseLockedError();
           const animalUpserts = animalsRes.value.map((remote) =>
             mapBackendAnimalToLocal(remote, existingAnimals.get(remote.idAnimal))
           );
@@ -277,10 +285,12 @@ export const CattleService = {
       }
     }
 
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const [localAnimals, catalogs] = await Promise.all([
       CattleRepository.getAllWithOptions(options),
       this.loadCatalogsFromLocal()
     ]);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     return {
       data: localAnimals.map((item) => this.toCattle(item)),
@@ -292,7 +302,9 @@ export const CattleService = {
   },
 
   async getById(id: string): Promise<Cattle | undefined> {
+    const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
+    if (!isCurrent()) return undefined;
 
     if (
       typeof navigator !== 'undefined' &&
@@ -301,15 +313,17 @@ export const CattleService = {
     ) {
       try {
         const remote = await cattleApi.getById(id);
+        if (!isCurrent()) return undefined;
         const mapped = mapBackendAnimalToLocal(remote, local);
         await CattleRepository.upsertFromServer([mapped]);
+        if (!isCurrent()) return undefined;
         local = await CattleRepository.getByIdIncludingDeleted(mapped.id);
       } catch {
         // Fallback silencioso a datos locales si está sin sesión o sin red
       }
     }
 
-    return local ? this.toCattle(local) : undefined;
+    return local && isCurrent() ? this.toCattle(local) : undefined;
   },
 
   async attemptPushForEntity(idEntidad: string): Promise<{ synced: boolean; syncMessage?: string }> {

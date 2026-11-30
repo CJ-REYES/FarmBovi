@@ -13,6 +13,7 @@ import { PlatformBridge } from './platform';
 import { PwaInstallManager } from './pwa/install-manager';
 import { registerGanaBiviServiceWorker } from './pwa/registerSW';
 import { DeviceCapabilitiesService } from './services/device/device-capabilities.service';
+import { DatabaseManager } from './lib/database/db';
 
 // Inicializar captura temprana de `beforeinstallprompt` antes de montar React
 PwaInstallManager.init();
@@ -20,6 +21,7 @@ void PlatformBridge.initialize();
 DeviceCapabilitiesService.initialize();
 registerGanaBiviServiceWorker();
 
+DatabaseManager.lockActiveDatabase();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

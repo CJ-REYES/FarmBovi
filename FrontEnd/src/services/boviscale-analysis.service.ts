@@ -1,6 +1,6 @@
 import { ApiError, boviScaleApi, hasActiveAuthSession } from '../lib/api';
 import { generateUuid } from '../lib/uuid';
-import { db } from '../lib/database/db';
+import { DatabaseManager, LocalDatabaseLockedError, db } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../lib/database/schema';
@@ -166,9 +166,10 @@ async function upsertPendingOfflineAnalysisRequest(params: {
   distanciaEstimadaCm?: number;
 }): Promise<LocalWeighingAnalysisJob> {
   const now = new Date().toISOString();
-  const existing = await db.weighingAnalysisJobs.get(params.idSolicitud);
+  const jobs = db.weighingAnalysisJobs;
+  const existing = await jobs.get(params.idSolicitud);
   if (existing && existing.estado !== 'cancelado' && existing.estado !== 'confirmado') {
-    await db.weighingAnalysisJobs.update(existing.idTrabajo, {
+    await jobs.update(existing.idTrabajo, {
       estado: 'pendiente_de_analisis',
       proximoIntento: null,
       actualizadoEn: now
@@ -204,17 +205,14 @@ async function upsertPendingOfflineAnalysisRequest(params: {
     completadoEn: null
   };
 
-  await db.weighingAnalysisJobs.put(job);
+  await jobs.put(job);
   return job;
 }
 
 async function markPendingJobCompletedIfExists(dto: EstimacionPesoBoviScaleDto): Promise<void> {
   if (!dto.idSolicitud) return;
-  const existing = await db.weighingAnalysisJobs.get(dto.idSolicitud);
-  if (!existing) return;
-
   const now = new Date().toISOString();
-  await db.weighingAnalysisJobs.update(existing.idTrabajo, {
+  await db.weighingAnalysisJobs.update(dto.idSolicitud, {
     estado: 'confirmado',
     pesoEstimadoKg: dto.pesoEstimadoKg,
     pesoConfirmadoKg: dto.pesoEstimadoKg,
@@ -271,6 +269,7 @@ export const BoviScaleAnalysisService = {
     input: RequestBoviScaleEstimationInput,
     onStepChange?: (step: BoviScaleEstimationStep) => void
   ): Promise<RequestBoviScaleEstimationResult> {
+    const isCurrent = DatabaseManager.captureContext();
     const idSolicitud =
       input.idSolicitud && isValidGuid(input.idSolicitud)
         ? input.idSolicitud
@@ -299,6 +298,7 @@ export const BoviScaleAnalysisService = {
     }
 
     const animal = await CattleRepository.getById(cattleId);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     if (!animal || animal.deletedAt) {
       onStepChange?.('error_procesamiento');
       return {
@@ -345,6 +345,7 @@ export const BoviScaleAnalysisService = {
       // 1. Persistir localmente la fotografía en IndexedDB (o recuperar existente)
       if (input.existingMediaId) {
         const existingMedia = await MediaRepository.getById(input.existingMediaId);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         if (!existingMedia) {
           onStepChange?.('error_procesamiento');
           return {
@@ -367,6 +368,7 @@ export const BoviScaleAnalysisService = {
         resolvedMediaId = saved.photo.id;
         resolvedPhoto = saved.photo;
       }
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (!resolvedMediaId) {
         onStepChange?.('error_procesamiento');
@@ -390,6 +392,7 @@ export const BoviScaleAnalysisService = {
           angulo: input.anguloCaptura,
           distanciaEstimadaCm: input.distanciaEstimadaCm
         });
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
 
         onStepChange?.('error_procesamiento');
         return {
@@ -422,9 +425,12 @@ export const BoviScaleAnalysisService = {
 
       // 3. Asegurar que la fotografía esté subida al backend .NET
       let currentMedia = await MediaRepository.getById(resolvedMediaId);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       if (currentMedia && currentMedia.estadoArchivo !== 'subido') {
         const uploadOutcome = await MediaSyncEngine.syncSingleMedia(currentMedia.id);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         currentMedia = await MediaRepository.getById(resolvedMediaId);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
         if (currentMedia) {
           resolvedPhoto = PhotoCaptureService.toStoredPhoto(currentMedia);
         }
@@ -464,6 +470,7 @@ export const BoviScaleAnalysisService = {
       onStepChange?.('procesando_estimacion');
 
       const responseDto = await boviScaleApi.requestEstimation(payload);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (!isValidBackendEstimationResponse(responseDto)) {
         onStepChange?.('error_procesamiento');
@@ -485,7 +492,9 @@ export const BoviScaleAnalysisService = {
       // 5. Reutilizar WeighingService + WeighingRepository para registrar el pesaje en el historial local
       const { local, weighing } =
         await WeighingService.recordConfirmedBoviScaleWeighing(responseDto);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       await markPendingJobCompletedIfExists(responseDto);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       onStepChange?.('pesaje_registrado');
 
@@ -500,6 +509,7 @@ export const BoviScaleAnalysisService = {
         domainWeighing: weighing
       };
     } catch (err) {
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const mapped = mapEstimationApiError(err);
       onStepChange?.('error_procesamiento');
       return {
@@ -522,6 +532,7 @@ export const BoviScaleAnalysisService = {
     quotaExceeded: boolean;
     result?: RequestBoviScaleEstimationResult;
   }> {
+    const isCurrent = DatabaseManager.captureContext();
     if (inFlightJobIds.has(idTrabajo)) {
       return { processed: false, quotaExceeded: false };
     }
@@ -535,7 +546,7 @@ export const BoviScaleAnalysisService = {
     }
 
     const job = await db.weighingAnalysisJobs.get(idTrabajo);
-    if (!job) {
+    if (!isCurrent() || !job) {
       return { processed: false, quotaExceeded: false };
     }
 
@@ -552,6 +563,7 @@ export const BoviScaleAnalysisService = {
 
     try {
       await MediaRepository.markJobAnalyzing(idTrabajo);
+      if (!isCurrent()) return { processed: false, quotaExceeded: false };
 
       const res = await this.requestWeightEstimation({
         cattleId: job.idBovino,
@@ -560,6 +572,7 @@ export const BoviScaleAnalysisService = {
         anguloCaptura: job.metadatosCaptura?.angulo,
         distanciaEstimadaCm: job.metadatosCaptura?.distanciaEstimadaCm
       });
+      if (!isCurrent()) return { processed: false, quotaExceeded: false };
 
       if (!res.ok || !res.estimation) {
         const isQuota = res.httpStatus === 429;
@@ -577,6 +590,9 @@ export const BoviScaleAnalysisService = {
       }
 
       return { processed: true, quotaExceeded: false, result: res };
+    } catch (error) {
+      if (isCurrent()) throw error;
+      return { processed: false, quotaExceeded: false };
     } finally {
       inFlightJobIds.delete(idTrabajo);
     }
@@ -585,6 +601,7 @@ export const BoviScaleAnalysisService = {
   async processPendingQueue(options?: {
     ranchIds?: readonly string[];
   }): Promise<BoviScaleQueueSummary> {
+    const isCurrent = DatabaseManager.captureContext();
     const summary: BoviScaleQueueSummary = {
       processedCount: 0,
       errorCount: 0,
@@ -603,9 +620,11 @@ export const BoviScaleAnalysisService = {
     queueProcessingLock = true;
     try {
       await MediaRepository.recoverInterruptedJobs(inFlightJobIds);
+      if (!isCurrent()) return summary;
       const pendingJobs = await MediaRepository.getPendingAnalysisJobs();
 
       for (const job of pendingJobs) {
+        if (!isCurrent()) break;
         if (job.intentos >= 12) continue;
         if (allowedRanches !== null && (!job.ranchId || !allowedRanches.has(job.ranchId))) {
           continue;
@@ -623,13 +642,18 @@ export const BoviScaleAnalysisService = {
         }
       }
       return summary;
+    } catch (error) {
+      if (isCurrent()) throw error;
+      return summary;
     } finally {
       queueProcessingLock = false;
     }
   },
 
   async retryImmediately(idTrabajo: string): Promise<RequestBoviScaleEstimationResult | undefined> {
+    const isCurrent = DatabaseManager.captureContext();
     await MediaRepository.scheduleImmediateRetry(idTrabajo);
+    if (!isCurrent()) return undefined;
     const outcome = await this.analyzeSingleJob(idTrabajo);
     return outcome.result;
   }

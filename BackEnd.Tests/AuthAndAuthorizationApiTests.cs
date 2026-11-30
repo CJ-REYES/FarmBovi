@@ -443,7 +443,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         preflight.Headers.Add("Origin", origin);
         preflight.Headers.Add("Access-Control-Request-Method", "POST");
         preflight.Headers.Add("Access-Control-Request-Headers",
-            "authorization,content-type,if-match,x-device-id,x-idempotency-key,x-batch-idempotency-keys");
+            "authorization,content-type,if-match,x-device-id,x-idempotency-key,x-batch-idempotency-keys,x-expected-user-id");
 
         var response = await client.SendAsync(preflight);
         var hasAllowOrigin = response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values) &&
@@ -456,6 +456,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             Assert.Contains("X-Device-Id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("X-Idempotency-Key", allowedHeaders, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("X-Batch-Idempotency-Keys", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Expected-User-Id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
         }
     }
 

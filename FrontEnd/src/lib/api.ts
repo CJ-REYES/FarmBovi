@@ -63,6 +63,8 @@ import {
   isTokenOrExpiryExpired
 } from './auth-storage';
 
+import { DatabaseManager } from './database/db';
+
 export const API_BASE_URL = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
   (import.meta.env.VITE_API_URL as string | undefined) ||
@@ -443,7 +445,16 @@ export interface ApiBlobRequestOptions {
   triggerUnauthorizedOn401?: boolean;
 }
 
-function buildAbortSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+function buildAbortSignal(
+  timeoutMs: number, externalSignal?: AbortSignal, accountSignal?: AbortSignal
+): AbortSignal {
+  if (accountSignal) {
+    if (!externalSignal || typeof AbortSignal.any !== 'function') {
+      externalSignal = accountSignal;
+    } else {
+      externalSignal = AbortSignal.any([externalSignal, accountSignal]);
+    }
+  }
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   if (!externalSignal) {
     return timeoutSignal;
@@ -469,6 +480,7 @@ export async function apiRequest<T>(
   options: ApiRequestOptions = {}
 ): Promise<{ status: number; data: T; headers: Headers }> {
   const url = requireConfiguredApiUrl(path);
+  const account = isPublicAuthPath(path) ? null : DatabaseManager.getAccountRequestContext();
   const method = options.method || 'GET';
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
 
@@ -480,6 +492,7 @@ export async function apiRequest<T>(
       const refreshed = !options._skipAuthRefresh
         ? await attemptSingleFlightTokenRefresh()
         : false;
+      account?.signal.throwIfAborted();
       if (!refreshed) {
         triggerUnauthorizedOnce('expired');
         throw new ApiError(
@@ -500,6 +513,8 @@ export async function apiRequest<T>(
       : options.headers
   );
 
+  if (account) headers['X-Expected-User-Id'] = account.userId;
+  account?.signal.throwIfAborted();
   let response: Response;
   try {
     response = await fetch(url, {
@@ -514,7 +529,7 @@ export async function apiRequest<T>(
           : options.body instanceof FormData
             ? options.body
             : JSON.stringify(options.body),
-      signal: buildAbortSignal(options.timeoutMs ?? 12000, options.signal)
+      signal: buildAbortSignal(options.timeoutMs ?? 12000, options.signal, account?.signal)
     });
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'TimeoutError';
@@ -533,6 +548,7 @@ export async function apiRequest<T>(
   const retryAfterMs = parseRetryAfterHeader(response.headers.get('Retry-After'));
   const contentType = response.headers.get('Content-Type') || '';
   const rawText = await response.text();
+  account?.signal.throwIfAborted();
 
   // Detecta respuestas HTML (ej. fallback index.html de SPA cuando una ruta API no existe)
   if (contentType.includes('text/html') || rawText.trimStart().toLowerCase().startsWith('<!doctype html')) {
@@ -558,12 +574,14 @@ export async function apiRequest<T>(
     const errorCode = extractErrorCode(parsedBody);
     if (
       response.status === 401 &&
+      errorCode !== 'AUTH_ACCOUNT_CHANGED' &&
       !isPublicAuthPath(path) &&
       !options._skipAuthRefresh &&
       tokenRefreshHandler !== null &&
       (Boolean(headers.Authorization) || hasActiveAuthSession() || Boolean(AuthTokenStore.getRefreshToken()))
     ) {
       const refreshed = await attemptSingleFlightTokenRefresh();
+      account?.signal.throwIfAborted();
       if (refreshed) {
         const sanitizedHeaders = options.headers ? { ...options.headers } : undefined;
         if (sanitizedHeaders && 'Authorization' in sanitizedHeaders) {
@@ -635,9 +653,11 @@ export async function apiFetchBlob(
 ): Promise<Blob> {
   const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
   const isApiResource = isConfiguredApiOrigin(targetUrl);
+  const account = isApiResource ? DatabaseManager.getAccountRequestContext() : null;
   const activeToken = isApiResource ? AuthTokenStore.getAccessToken() : null;
   if (activeToken && isTokenOrExpiryExpired(activeToken)) {
     const refreshed = await attemptSingleFlightTokenRefresh();
+    account?.signal.throwIfAborted();
     if (!refreshed) {
       if (options.triggerUnauthorizedOn401 !== false) triggerUnauthorizedOnce('expired');
       throw new ApiError(
@@ -652,7 +672,9 @@ export async function apiFetchBlob(
     ? buildSafeHeaders({ Accept: accept, ...options.headers })
     : { Accept: new Headers(options.headers).get('Accept') ?? accept };
 
+  if (account) headers['X-Expected-User-Id'] = account.userId;
   const download = async (requestHeaders: HeadersInit): Promise<Response> => {
+    account?.signal.throwIfAborted();
     try {
       return await fetch(targetUrl, {
         method: 'GET',
@@ -660,7 +682,7 @@ export async function apiFetchBlob(
         credentials: isApiResource ? getApiCredentialsMode() : 'omit',
         cache: 'no-store',
         redirect: isApiResource ? 'error' : 'follow',
-        signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal)
+        signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal, account?.signal)
       });
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === 'TimeoutError';
@@ -674,6 +696,7 @@ export async function apiFetchBlob(
   };
 
   let response = await download(headers);
+  account?.signal.throwIfAborted();
   if (isApiResource && response.status === 401 && AuthTokenStore.getRefreshToken() &&
       await attemptSingleFlightTokenRefresh()) {
     const renewedHeaders = new Headers(headers);
@@ -681,6 +704,7 @@ export async function apiFetchBlob(
     const token = AuthTokenStore.getAccessToken();
     if (token) renewedHeaders.set('Authorization', `Bearer ${token}`);
     response = await download(renewedHeaders);
+    account?.signal.throwIfAborted();
   }
 
   if (!response.ok) {
@@ -701,7 +725,9 @@ export async function apiFetchBlob(
     );
   }
 
-  return await response.blob();
+  const blob = await response.blob();
+  account?.signal.throwIfAborted();
+  return blob;
 }
 
 /**
@@ -713,14 +739,19 @@ export async function apiProbeEndpoint(
   timeoutMs = 5000
 ): Promise<Response> {
   const targetUrl = requireConfiguredApiUrl(urlOrPath);
-  return await fetch(targetUrl, {
+  const account = DatabaseManager.getAccountRequestContext();
+  const headers = buildSafeHeaders();
+  if (account) headers['X-Expected-User-Id'] = account.userId;
+  const response = await fetch(targetUrl, {
     method: 'GET',
-    headers: buildSafeHeaders(),
+    headers,
     credentials: getApiCredentialsMode(),
     cache: 'no-store',
     redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: buildAbortSignal(timeoutMs, undefined, account?.signal)
   });
+  account?.signal.throwIfAborted();
+  return response;
 }
 
 export const cattleApi = {

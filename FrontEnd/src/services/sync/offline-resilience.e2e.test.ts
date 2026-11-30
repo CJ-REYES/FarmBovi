@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, PERSISTED_SESSION_META_KEY, authApi, ranchesApi } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, FarmBoviLocalDB, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
@@ -81,6 +81,7 @@ async function seedRanch(id: string, nombre: string): Promise<void> {
 
 describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JWT y multi-rancho', () => {
   beforeEach(async () => {
+    DatabaseManager.resetToDefaultDatabase();
     vi.restoreAllMocks();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
@@ -609,8 +610,8 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(await CheckpointRepository.getCursor('lots', RANCH_B)).toBe('cursor_rancho_B_v1');
   });
 
-  it('7. Cambio de usuario: purga filas synced de TODAS las tablas de la cuenta anterior, conserva cambios pendientes sin enviarlos con 403', async () => {
-    window.localStorage.setItem('farmbovi_last_user_id', USER_A);
+  it('7. Cambio de usuario: aísla filas de la cuenta anterior y conserva sus cambios pendientes', async () => {
+    DatabaseManager.activateForUser(USER_A);
     await seedRanch(RANCH_A, 'Rancho Usuario A');
 
     const now = new Date().toISOString();
@@ -720,7 +721,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
 
     await AuthService.login('b@farmbovi.test', 'Secret123!');
 
-    // Todas las filas synced del Usuario A se purgaron (cattle, weighings, reproduction, syncMetadata)
+    // La base B comienza sin datos de A.
     expect(await db.cattle.count()).toBe(0);
     expect(await db.weighings.count()).toBe(0);
     expect(await db.reproductionRecords.count()).toBe(0);
@@ -728,8 +729,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(await db.ranches.get(RANCH_A)).toBeUndefined();
     expect(await db.ranches.get(RANCH_B)).toBeDefined();
 
-    // El lote pendiente del Usuario A NO se perdió
-    const preservedLot = await db.lots.get(pendingLotA.lot.id);
+    expect(await db.lots.get(pendingLotA.lot.id)).toBeUndefined();
+    const sourceA = new FarmBoviLocalDB(DatabaseManager.getDatabaseNameForUser(USER_A));
+    const preservedLot = await sourceA.lots.get(pendingLotA.lot.id);
     expect(preservedLot).toBeDefined();
     expect(preservedLot?.syncStatus).toBe('pending');
 
@@ -737,9 +739,11 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     const sendSpy = vi.spyOn(SyncHttpClient, 'sendOperation');
     const pushSummary = await PushSyncEngine.pushPendingOperations();
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(pushSummary.skippedForeignRanchCount).toBe(1);
+    expect(pushSummary.skippedForeignRanchCount).toBe(0);
 
-    const opA = await db.outbox.where('idEntidad').equals(pendingLotA.lot.id).first();
+    const opA = await sourceA.outbox.where('idEntidad').equals(pendingLotA.lot.id).first();
+    expect(await sourceA.cattle.get(syncedCattleId)).toBeDefined();
+    sourceA.close();
     expect(opA?.estado).toBe('pending');
     expect(opA?.intentos).toBe(0);
   });

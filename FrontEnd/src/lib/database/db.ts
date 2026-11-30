@@ -21,7 +21,7 @@ import type {
 import { configureMigrations } from './migrations';
 
 export const DEFAULT_LOCAL_DB_NAME = 'FarmBoviLocalDB';
-export const CURRENT_LOCAL_SCHEMA_VERSION = 8;
+export const CURRENT_LOCAL_SCHEMA_VERSION = 9;
 
 export class LocalDatabaseLockedError extends Error {
   constructor(message = 'La base de datos local está bloqueada. Desbloquea o inicia sesión para continuar.') {
@@ -48,10 +48,12 @@ export class FarmBoviLocalDB extends Dexie {
   syncConflicts!: Table<LocalSyncConflict, string>;
   syncCheckpoints!: Table<LocalSyncCheckpoint, string>;
   syncMetadata!: Table<LocalSyncMetadata, string>;
+  localMigrations!: Table<{ id: string }, string>;
 
   constructor(dbName: string = DEFAULT_LOCAL_DB_NAME) {
     super(dbName);
     configureMigrations(this);
+    this.version(9).stores({ localMigrations: 'id' });
   }
 }
 
@@ -68,9 +70,16 @@ let defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
 let activeDbInstance: FarmBoviLocalDB = defaultDbInstance;
 let activeUserId: string | null = null;
 let databaseLocked = false;
+let accountRequests = new AbortController();
+
+function cancelAccountRequests(): void {
+  accountRequests.abort();
+  accountRequests = new AbortController();
+}
 
 function getActiveDbOrThrow(): FarmBoviLocalDB {
-  if (databaseLocked) {
+  const transaction = Dexie.currentTransaction;
+  if (databaseLocked || (transaction && transaction.db !== activeDbInstance)) {
     throw new LocalDatabaseLockedError();
   }
   return activeDbInstance;
@@ -100,6 +109,15 @@ export const DatabaseManager = {
     return databaseLocked;
   },
 
+  captureContext(): () => boolean {
+    const database = activeDbInstance;
+    return () => !databaseLocked && activeDbInstance === database;
+  },
+
+  getAccountRequestContext(): { userId: string; signal: AbortSignal } | null {
+    return !databaseLocked && activeUserId ? { userId: activeUserId, signal: accountRequests.signal } : null;
+  },
+
   /**
    * Activa la base de datos aislada `FarmBoviLocalDB_<userId>` sin eliminar
    * los datos ni el Outbox pendiente de ninguna otra cuenta previa.
@@ -117,6 +135,7 @@ export const DatabaseManager = {
       return activeDbInstance;
     }
 
+    cancelAccountRequests();
     if (activeDbInstance) {
       try {
         activeDbInstance.close();
@@ -140,6 +159,7 @@ export const DatabaseManager = {
    * Nunca borra operaciones pendientes del Outbox.
    */
   lockActiveDatabase(): void {
+    cancelAccountRequests();
     try {
       activeDbInstance.close();
     } catch {
@@ -152,6 +172,7 @@ export const DatabaseManager = {
    * Restaura la base de datos por defecto `FarmBoviLocalDB` (usada en Web/PWA y pruebas aisladas).
    */
   resetToDefaultDatabase(): FarmBoviLocalDB {
+    cancelAccountRequests();
     if (activeDbInstance !== defaultDbInstance) {
       try {
         activeDbInstance.close();
@@ -159,7 +180,7 @@ export const DatabaseManager = {
         // Ignorar
       }
     }
-    if (!defaultDbInstance.isOpen() && databaseLocked) {
+    if (!defaultDbInstance.isOpen()) {
       defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
     }
     activeDbInstance = defaultDbInstance;

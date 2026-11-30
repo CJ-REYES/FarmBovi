@@ -400,23 +400,26 @@ function attachDbHooksIfNeeded(): void {
   detachDbHooks = null;
   attachedDbName = null;
 
+  const isCurrent = DatabaseManager.captureContext();
   const scheduleMutationCheck = () => {
+    if (!isCurrent()) return;
     if (mutationDebounceTimerId !== null) {
       window.clearTimeout(mutationDebounceTimerId);
     }
     mutationDebounceTimerId = window.setTimeout(() => {
       mutationDebounceTimerId = null;
-      void SyncScheduler.handleLocalMutationDetected();
+      if (isCurrent()) void SyncScheduler.handleLocalMutationDetected();
     }, MUTATION_DEBOUNCE_MS);
   };
 
   const scheduleCountRefreshOnly = () => {
+    if (!isCurrent()) return;
     if (refreshDebounceTimerId !== null) {
       window.clearTimeout(refreshDebounceTimerId);
     }
     refreshDebounceTimerId = window.setTimeout(() => {
       refreshDebounceTimerId = null;
-      void SyncScheduler.refreshState();
+      if (isCurrent()) void SyncScheduler.refreshState();
     }, 250);
   };
 
@@ -1265,6 +1268,7 @@ export const SyncScheduler = {
   },
 
   async handleAppStartup(): Promise<void> {
+    if (DatabaseManager.isLocked()) return;
     const mySessionEpoch = sessionEpoch;
     attachDbHooksIfNeeded();
 

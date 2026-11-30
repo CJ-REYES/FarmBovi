@@ -5,6 +5,8 @@ import AppShell from './components/layout/AppShell';
 import LandingPage from './components/public/LandingPage';
 import AuthPage from './components/auth/AuthPage';
 import { ProtectedRoute, PublicOnlyRoute } from './components/auth/RouteGuards';
+import { CattleProvider } from './context/CattleContext';
+import { useAuth } from './hooks/useAuth';
 
 // Rutas secundarias y módulos operativos cargados bajo demanda (code splitting por ruta)
 const InstallPage = lazy(() => import('./components/public/InstallPage'));
@@ -54,6 +56,15 @@ function withRouteSuspense<P extends object>(Component: ComponentType<P>, props?
   );
 }
 
+function AccountShell() {
+  const { session } = useAuth();
+  return session ? (
+    <CattleProvider key={session.idUsuario}>
+      <AppShell />
+    </CattleProvider>
+  ) : null;
+}
+
 export const APP_ROUTES: RouteObject[] = [
   // Ruta pública informativa y centro oficial de instalación PWA
   { path: '/', element: <LandingPage /> },
@@ -84,7 +95,7 @@ export const APP_ROUTES: RouteObject[] = [
     children: [
       {
         path: '/',
-        element: <AppShell />,
+        element: <AccountShell />,
         children: [
           { path: 'dashboard', element: withRouteSuspense(DashboardPage) },
           { path: 'ranches', element: withRouteSuspense(RanchesPage) },

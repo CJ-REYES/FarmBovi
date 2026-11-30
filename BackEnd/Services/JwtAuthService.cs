@@ -371,6 +371,26 @@ public static class FarmBoviAuthSetup
         return jwtOptions;
     }
 
+    public static IApplicationBuilder UseExpectedAccount(this IApplicationBuilder app) =>
+        app.Use(async (context, next) =>
+        {
+            if (context.User.Identity?.IsAuthenticated == true &&
+                context.Request.Headers.TryGetValue("X-Expected-User-Id", out var expected) &&
+                (expected.Count != 1 || !Guid.TryParse(expected[0], out var userId) ||
+                 RanchAccessService.GetUserId(context.User) != userId))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.Headers.CacheControl = "no-store";
+                var problem = CreateAuthProblemDetails(context, StatusCodes.Status401Unauthorized,
+                    "Cambió la cuenta de la sesión.", "Vuelve a autenticarte para continuar.", "AUTH_ACCOUNT_CHANGED");
+                await context.Response.WriteAsJsonAsync(problem, options: ProblemJsonOptions,
+                    contentType: "application/problem+json", cancellationToken: context.RequestAborted);
+                return;
+            }
+
+            await next();
+        });
+
     public static IApplicationBuilder UseCookieCsrfOriginProtection(this IApplicationBuilder app) =>
         app.Use(async (context, next) =>
         {

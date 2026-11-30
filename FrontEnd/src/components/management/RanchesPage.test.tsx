@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { CattleProvider } from '../../context/CattleContext';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { AuthService } from '../../services/auth.service';
 import RanchesPage from './RanchesPage';
 
@@ -12,6 +12,7 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     vi.restoreAllMocks();
     window.sessionStorage.clear();
     AuthService.logout();
+    DatabaseManager.resetToDefaultDatabase();
     await db.ranches.clear();
     await db.outbox.clear();
   });

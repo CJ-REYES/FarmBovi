@@ -1,5 +1,5 @@
 import type { Table, UpdateSpec } from 'dexie';
-import { DatabaseManager, StorageManager, db } from './db';
+import { DatabaseManager, LocalDatabaseLockedError, StorageManager, db } from './db';
 import {
   OutboxRepository,
   resolveEntitySyncStatusFromRemainingOps
@@ -310,6 +310,7 @@ export const StorageMonitor = {
   async verifyAndRecoverIntegrity(
     activeInFlightOpIds: ReadonlySet<string> = new Set()
   ): Promise<StorageIntegrityReport> {
+    const isCurrent = DatabaseManager.captureContext();
     if (DatabaseManager.isLocked()) {
       return {
         recoveredInterruptedOps: 0,
@@ -325,6 +326,7 @@ export const StorageMonitor = {
       OutboxRepository.recoverInterruptedOperations(activeInFlightOpIds),
       MediaRepository.recoverInterruptedJobs(new Set())
     ]);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     let repairedEntityStatuses = 0;
     const orphanPendingEntities: Array<{ entidad: SyncEntityName; idEntidad: string }> = [];

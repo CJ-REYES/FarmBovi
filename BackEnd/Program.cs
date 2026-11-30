@@ -146,7 +146,7 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
         policy.SetIsOriginAllowed(corsOriginEvaluator.IsOriginAllowed)
             .WithHeaders(
                 "Accept", "Authorization", "Content-Type", "If-Match", "X-Device-Id",
-                "X-Idempotency-Key", "X-Batch-Idempotency-Keys")
+                "X-Idempotency-Key", "X-Batch-Idempotency-Keys", "X-Expected-User-Id")
             .WithMethods(HttpMethods.Get, HttpMethods.Head, HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete)
             .AllowCredentials()
             .WithExposedHeaders("WWW-Authenticate", "Retry-After", "X-Api-Contract-Version");
@@ -229,6 +229,7 @@ if (Directory.Exists(wwwrootPath))
 app.UseRouting();
 app.UseCors("Frontend");
 app.UseAuthentication();
+app.UseExpectedAccount();
 app.UseCookieCsrfOriginProtection();
 app.UseAuthorization();
 app.UseRateLimiter();

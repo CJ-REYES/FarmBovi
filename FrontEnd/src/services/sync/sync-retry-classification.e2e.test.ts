@@ -6,7 +6,7 @@ import {
   registerTokenRefreshHandler
 } from '../../lib/api';
 import { AuthTokenStore } from '../../lib/auth-storage';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
@@ -114,6 +114,7 @@ function jsonResponse(
 
 describe('Clasificación de errores, reintentos con backoff+jitter, renovación JWT y trazabilidad (Push/Pull)', () => {
   beforeEach(async () => {
+    DatabaseManager.resetToDefaultDatabase();
     vi.restoreAllMocks();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
@@ -264,6 +265,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
   });
 
   it('3. Expiración y renovación automática de JWT (single-flight): renueva con /auth/refresh y completa Push con mismo idOperacion; si falla, pausa sin perder ni quemar intentos', async () => {
+    DatabaseManager.activateForUser(USER_ID);
     setOnline(false);
     const created = await LotService.create({
       idRancho: RANCH_ID,
@@ -352,11 +354,14 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
 
     setOnline(true);
     const failedAuthPush = await PushSyncEngine.pushPendingOperations();
-    expect(failedAuthPush.status).toBe('auth_required');
+    expect(failedAuthPush.status).toBe('session_changed');
+    expect(DatabaseManager.isLocked()).toBe(true);
+    DatabaseManager.activateForUser(USER_ID);
+    await OutboxRepository.recoverInterruptedOperations(new Set());
     const op2After = await db.outbox.get(op2.idOperacion);
-    expect(op2After?.estado).toBe('pending');
+    expect(op2After?.estado).toBe('unknown_result');
     expect(op2After?.intentos).toBe(0);
-    expect(op2After?.categoriaError).toBe('AUTH_EXPIRED');
+    expect(op2After?.idUsuario).toBe(USER_ID);
     expect(await db.lots.get(created2.lot.id)).toBeDefined();
   });
 
