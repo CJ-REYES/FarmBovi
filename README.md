@@ -99,6 +99,8 @@ Inicia sesión online y activa un PIN local en Perfil para volver a abrir la PWA
 
 Usa HTTPS confiable en el teléfono. El navegador exige un contexto seguro para cifrar los datos, instalar la PWA y abrir la cámara en vivo. «Seleccionar Fotografía» abre el selector de archivos del sistema. [Instalación y despliegue HTTPS](docs/28-pwa-first-instalacion-y-despliegue-https.md)
 
+HTTP y HTTPS tienen almacenes de navegador separados, incluso si usan la misma dirección. Antes de cambiar una instalación antigua de HTTP a HTTPS, confirma en el servidor las operaciones pendientes del perfil antiguo y conserva ese perfil para la recuperación de cualquier dato local sin confirmar.
+
 Un lote agrupa animales y un potrero indica su ubicación física. Los pesos medidos en báscula se registran por separado de las estimaciones de BoviScale Vision. La estimación depende de la API Python externa configurada en el backend .NET. [Datos y migraciones](docs/04-api-y-datos.md) · [BoviScale Vision](docs/09-boviscale.md)
 
 ## Índice

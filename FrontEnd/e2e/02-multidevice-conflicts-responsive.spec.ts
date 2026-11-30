@@ -46,6 +46,7 @@ test.describe('Escenarios D, H y O — Multidispositivo, Resolución de Conflict
 
       // Dispositivo A (Desktop) crea animal compartido offline y luego sincroniza
       await desktopPage.goto('/cattle/new');
+      await expect(desktopPage.locator('#cattle-arete')).toBeVisible();
       await setNetworkOnlineState(desktopCtx, [desktopPage], false);
       await desktopPage.locator('#cattle-arete').fill(areteDesktop);
       await desktopPage.locator('#cattle-sexo').selectOption('Hembra');
@@ -56,6 +57,7 @@ test.describe('Escenarios D, H y O — Multidispositivo, Resolución de Conflict
 
       // Dispositivo B (Móvil) crea otro animal offline simultáneamente
       await mobilePage.goto('/cattle/new');
+      await expect(mobilePage.locator('#cattle-arete')).toBeVisible();
       await setNetworkOnlineState(mobileCtx, [mobilePage], false);
       await mobilePage.locator('#cattle-arete').fill(areteMobile);
       await mobilePage.locator('#cattle-sexo').selectOption('Macho');

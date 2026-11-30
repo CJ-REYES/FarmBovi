@@ -216,8 +216,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     await expect(page.getByText(pastureName)).toBeVisible();
 
     // 2. Crear 2 animales offline (vinculados al nuevo lote creado offline!)
-    await page.getByRole('link', { name: 'Bovinos' }).click();
-    await page.locator('a[href="/cattle/new"]').first().click();
+    await page.getByRole('button', { name: 'Nuevo Bovino' }).click();
     await page.locator('#cattle-arete').fill(arete1);
     await page.locator('#cattle-sexo').selectOption('Hembra');
     await page.locator('#cattle-raza-select').selectOption('Angus');
@@ -226,8 +225,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
 
-    await page.getByRole('link', { name: 'Bovinos' }).click();
-    await page.locator('a[href="/cattle/new"]').first().click();
+    await page.getByRole('button', { name: 'Nuevo Bovino' }).click();
     await page.locator('#cattle-arete').fill(arete2);
     await page.locator('#cattle-sexo').selectOption('Macho');
     await page.locator('#cattle-raza-select').selectOption('Brahman');

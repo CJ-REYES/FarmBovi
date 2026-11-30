@@ -26,9 +26,11 @@ test('corrige un arete global rechazado al reconectar y sincroniza el mismo expe
 
   await loginViaUi(page, editor.correo, editor.contrasena);
   await page.goto('/cattle');
+  const createAnimal = page.getByRole('button', { name: /Registrar Animal/i }).first();
+  await expect(createAnimal).toBeVisible();
   await waitForZeroPendingOutbox(page, editor.idUsuario);
   await setNetworkOnlineState(context, [page], false);
-  await page.getByRole('button', { name: /Registrar Animal/i }).first().click();
+  await createAnimal.click();
   await page.locator('#cattle-arete').fill(reserved);
   await page.locator('#cattle-sexo').selectOption('Hembra');
   await page.locator('#cattle-raza-select').selectOption('Angus');
