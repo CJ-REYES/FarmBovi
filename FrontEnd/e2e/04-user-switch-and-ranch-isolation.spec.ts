@@ -41,6 +41,52 @@ test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la P
   await waitForZeroPendingOutbox(reopened, user.idUsuario);
 });
 
+test('mantiene el bloqueo local al recargar y conserva el expediente tras desbloquear con PIN', async ({ page, request }) => {
+  const user = await provisionIsolatedAccount(request, { prefix: 'pin-reload' });
+  await loginViaUi(page, user.correo, user.contrasena);
+  const arete = `PIN-${Date.now()}`;
+  await page.goto('/cattle/new');
+  await page.locator('#cattle-arete').fill(arete);
+  await page.locator('#cattle-sexo').selectOption('Hembra');
+  await page.locator('#cattle-raza-select').selectOption('Angus');
+  await page.getByRole('button', { name: /Registrar Animal/i }).click();
+  await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+  const idAnimal = new URL(page.url()).pathname.split('/').at(-1);
+  await waitForZeroPendingOutbox(page, user.idUsuario);
+  await page.goto('/profile');
+  await page.getByLabel('PIN local (6-12 dígitos)').fill('482913');
+  await page.getByLabel('Confirmar PIN').fill('482913');
+  await page.getByRole('button', { name: 'Activar desbloqueo offline' }).click();
+  await page.getByRole('button', { name: 'Bloquear ahora' }).click();
+  await expect(page).toHaveURL(/\/unlock$/);
+
+  const persistedLock = () => page.evaluate(async (userId) => {
+    return await new Promise<boolean>((resolve, reject) => {
+      const opening = indexedDB.open('GanaBiviSecurityVault');
+      opening.onerror = () => reject(opening.error);
+      opening.onsuccess = () => {
+        const vault = opening.result;
+        const tx = vault.transaction('meta', 'readonly');
+        const reading = tx.objectStore('meta').get(`locked_session:${userId}`);
+        tx.oncomplete = () => { vault.close(); resolve(Boolean(reading.result)); };
+        tx.onerror = () => { vault.close(); reject(tx.error); };
+      };
+    });
+  }, user.idUsuario);
+  await expect.poll(persistedLock).toBe(true);
+  await page.goto('/dashboard');
+  await page.reload();
+  await expect(page).toHaveURL(/\/unlock$/);
+  await expect(page.getByRole('heading', { name: /Resumen del Rancho/i })).toHaveCount(0);
+
+  await page.getByLabel(/PIN local/i).fill('482913');
+  await page.getByRole('button', { name: 'Desbloquear datos locales' }).click();
+  await expect(page.getByRole('heading', { name: /Resumen del Rancho/i })).toBeVisible();
+  await expect.poll(persistedLock).toBe(false);
+  expect((await readUserIndexedDb(page, user.idUsuario)).cattle)
+    .toContainEqual(expect.objectContaining({ id: idAnimal, arete, ranchId: user.idRancho }));
+});
+
 test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Rancho', () => {
   test('I: cambiar de usuario aísla IndexedDB por cuenta, impide ver datos ajenos y bloquea acceso cruzado con HTTP 403', async ({
     context,

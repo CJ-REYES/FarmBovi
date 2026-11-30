@@ -50,7 +50,7 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     await OfflineUnlockService.__resetForTests();
     // Usar iteraciones reducidas solo en tests unitarios para velocidad, manteniendo el algoritmo PBKDF2-HMAC-SHA256 real
     OfflineUnlockService.__setPbkdf2IterationsForTests(5_000);
-    DatabaseManager.resetToDefaultDatabase();
+    DatabaseManager.activateForUser(USER_ID);
   });
 
   afterEach(async () => {

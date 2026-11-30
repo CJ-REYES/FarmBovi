@@ -53,6 +53,10 @@ El archivo compartido conserva los grupos ambiguos, sus fotografías y los curso
 
 La recuperación tras una interrupción selecciona y actualiza las operaciones en una misma transacción. Los envíos iniciados pasan a `unknown_result` conservando el `idOperacion`, para consultar su recibo antes de reintentar. Una baja solicitada mientras se envía el alta de un registro conserva las dos operaciones. El recibo del alta encadena la versión de la baja y el expediente conserva su UUID. La detección de duplicados usa el tipo de entidad y su UUID, y un alta repetida preserva cualquier baja lógica existente.
 
+### Bloqueo de una cuenta enrolada
+
+El bloqueo cierra el contexto local, descarta las claves en memoria y guarda el estado de bloqueo en la bóveda IndexedDB. La PWA consulta ese estado antes de restaurar una sesión online. El inicio de sesión explícito o un desbloqueo local válido permite abrir de nuevo la cuenta. El temporizador conserva la última interacción de esa cuenta durante recargas de la pestaña y comprueba el plazo al volver al primer plano. Cambiar el foco no cuenta como interacción.
+
 ---
 
 ## 4. Pérdida de Permisos / Membresía sobre un Rancho

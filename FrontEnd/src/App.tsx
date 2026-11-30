@@ -21,6 +21,8 @@ export function App() {
 
       await AuthService.bootstrapSession().catch(() => null);
       if (cancelled) return;
+      await InactivityLockService.checkInactivity().catch(() => false);
+      if (cancelled) return;
 
       SyncScheduler.start();
       setReady(true);

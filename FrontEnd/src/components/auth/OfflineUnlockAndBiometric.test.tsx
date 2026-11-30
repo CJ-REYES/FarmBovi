@@ -33,7 +33,7 @@ describe('UI de Desbloqueo Offline PWA (OfflineUnlockPage y OfflineUnlockSetupCa
     AuthService.logout({ skipServerCall: true });
     await OfflineUnlockService.__resetForTests();
     OfflineUnlockService.__setPbkdf2IterationsForTests(5_000);
-    DatabaseManager.resetToDefaultDatabase();
+    DatabaseManager.activateForUser(USER_ID);
   });
 
   afterEach(async () => {

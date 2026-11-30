@@ -231,7 +231,7 @@ describe('Almacenamiento por cuenta', () => {
       expect(DatabaseManager.isLocked()).toBe(true);
       expect(old()).toBe(false);
       expect(() => db.lots).toThrow();
-      expect(server).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(server).toHaveBeenCalledTimes(1));
 
       respond(next);
       await AuthService.bootstrapSession();

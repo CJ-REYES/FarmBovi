@@ -9,8 +9,7 @@ const ACTIVITY_EVENTS: Array<keyof WindowEventMap> = [
   'pointerdown',
   'keydown',
   'touchstart',
-  'wheel',
-  'focus'
+  'wheel'
 ];
 
 let started = false;
@@ -20,7 +19,8 @@ let cleanupListeners: (() => void) | null = null;
 let lockInFlight = false;
 
 function resolveTimeoutMs(): number {
-  const activeAccount = OfflineUnlockService.getSnapshot().activeAccount;
+  const userId = AuthService.getSnapshot()?.idUsuario;
+  const activeAccount = OfflineUnlockService.getSnapshot().enrolledAccounts.find((account) => account.userId === userId);
   const minutes = activeAccount?.inactivityTimeoutMinutes;
   if (typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 1 && minutes <= 240) {
     return minutes * 60 * 1000;
@@ -48,6 +48,8 @@ export const InactivityLockService = {
   recordActivity(nowMs: number = Date.now()): void {
     if (nowMs - lastActivityAtMs >= ACTIVITY_THROTTLE_MS || nowMs < lastActivityAtMs) {
       lastActivityAtMs = nowMs;
+      const userId = AuthService.getSnapshot()?.idUsuario;
+      if (userId) AuthService.rememberLastActivityAt(userId, nowMs);
     }
   },
 
@@ -75,12 +77,12 @@ export const InactivityLockService = {
 
     lockInFlight = true;
     try {
+      await AuthService.lockNativeSession();
       await OfflineUnlockService.recordSecurityEvent(
         'INACTIVITY_AUTO_LOCKED',
         `Sesión bloqueada automáticamente tras ${Math.round(elapsedMs / 60_000)} minutos de inactividad.`,
         session.idUsuario
       );
-      await AuthService.lockNativeSession();
       return true;
     } finally {
       lockInFlight = false;
@@ -93,21 +95,42 @@ export const InactivityLockService = {
     }
 
     started = true;
-    lastActivityAtMs = Date.now();
+    let userId = AuthService.getSnapshot()?.idUsuario;
+    lastActivityAtMs = (userId && AuthService.getLastActivityAt(userId)) || Date.now();
+    const stopSessionListener = AuthService.subscribe(() => {
+      const nextId = AuthService.getSnapshot()?.idUsuario;
+      if (userId !== nextId) {
+        userId = nextId;
+        lastActivityAtMs = (nextId && AuthService.getLastActivityAt(nextId)) || Date.now();
+        if (nextId) AuthService.rememberLastActivityAt(nextId, lastActivityAtMs);
+      }
+    });
 
-    const onActivity = () => {
-      this.recordActivity();
+    const checkDeadline = () => {
+      void this.checkInactivity().catch(() => undefined);
+    };
+
+    const onActivity = (event: Event) => {
+      if (!event.isTrusted || document.visibilityState === 'hidden' || !userId) return;
+      const now = Date.now();
+      if (now - lastActivityAtMs >= resolveTimeoutMs() &&
+          OfflineUnlockService.getSnapshot().enrolledAccounts.some((account) => account.userId === userId)) {
+        checkDeadline();
+        return;
+      }
+      this.recordActivity(now);
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void this.checkInactivity();
+        checkDeadline();
       }
     };
 
     for (const ev of ACTIVITY_EVENTS) {
       window.addEventListener(ev, onActivity, { passive: true });
     }
+    window.addEventListener('focus', onVisibilityChange);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     intervalId = setInterval(() => {
@@ -115,14 +138,16 @@ export const InactivityLockService = {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
       }
-      void this.checkInactivity();
+      checkDeadline();
     }, CHECK_INTERVAL_MS);
 
     cleanupListeners = () => {
       for (const ev of ACTIVITY_EVENTS) {
         window.removeEventListener(ev, onActivity);
       }
+      window.removeEventListener('focus', onVisibilityChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      stopSessionListener();
       if (intervalId !== null) {
         clearInterval(intervalId);
         intervalId = null;

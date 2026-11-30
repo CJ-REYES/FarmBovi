@@ -8,6 +8,7 @@ import { OutboxRepository } from '../lib/database/repositories/outbox.repository
 import { redactSensitiveText, sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import { securityVaultDb } from '../lib/security/pwa-vault.db';
 import { AuthService } from './auth.service';
+import { InactivityLockService } from './inactivity-lock.service';
 import { OfflineUnlockService } from './offline-unlock.service';
 import { PushSyncEngine } from './sync/push-sync.engine';
 import { SyncHttpClient } from './sync/sync-http.client';
@@ -86,6 +87,7 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
   });
 
   afterEach(async () => {
+    InactivityLockService.stop();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     AuthService.logout({ skipServerCall: true });
@@ -301,6 +303,90 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect(DatabaseManager.getActiveUserId()).toBe(USER_B);
   });
 
+  it('conserva el bloqueo ante una recarga con metadatos anteriores y lo borra tras un PIN válido', async () => {
+    const response = {
+      token: buildJwt(USER_A, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario: USER_A, nombre: 'Usuario A', correo: 'a@farmbovi.test', ranchos: []
+    };
+    vi.spyOn(authApi, 'login').mockResolvedValue(response);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(response.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913');
+    const cached = window.localStorage.getItem(PERSISTED_SESSION_META_KEY)!;
+    const getSession = vi.spyOn(authApi, 'getSession').mockResolvedValue(response);
+
+    const lockInProgress = AuthService.lockNativeSession();
+    expect(DatabaseManager.isLocked()).toBe(true);
+    expect(OfflineUnlockService.getActiveDataKey(USER_A)).toBeNull();
+    window.localStorage.setItem(PERSISTED_SESSION_META_KEY, cached);
+    expect(await AuthService.bootstrapSession()).toBeNull();
+    await lockInProgress;
+    expect(getSession).not.toHaveBeenCalled();
+    expect(await OfflineUnlockService.isLocalSessionLocked(USER_A)).toBe(true);
+    expect(AuthService.getSnapshot()).toBeNull();
+    expect(() => db.outbox.toArray()).toThrow(/bloqueada/i);
+
+    setOnline(false);
+    expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+    expect(await OfflineUnlockService.isLocalSessionLocked(USER_A)).toBe(false);
+    expect(DatabaseManager.getActiveUserId()).toBe(USER_A);
+  });
+
+  it('una configuración de PIN demorada no reabre la base anterior al cambiar de cuenta', async () => {
+    const response = (idUsuario: string) => ({
+      token: buildJwt(idUsuario, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario, nombre: 'Usuario sintético', correo: `${idUsuario}@farmbovi.test`, ranchos: []
+    });
+    const a = response(USER_A);
+    const b = response(USER_B);
+    vi.spyOn(authApi, 'login').mockResolvedValueOnce(a).mockResolvedValueOnce(b);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(a.correo, 'ClaveA123!');
+    let finishDevice!: (id: string) => void;
+    vi.spyOn(OfflineUnlockService, 'getDeviceId').mockImplementationOnce(() =>
+      new Promise((resolve) => { finishDevice = resolve; })
+    );
+
+    const configuring = OfflineUnlockService.enrollPinForOnlineSession(session, '482913');
+    const rejected = expect(configuring).rejects.toThrow(/bloqueada/i);
+    await AuthService.login(b.correo, 'ClaveB123!');
+    finishDevice('test-device');
+    await rejected;
+    expect(DatabaseManager.getActiveUserId()).toBe(USER_B);
+    expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_B);
+    expect(await securityVaultDb.accounts.get(USER_A)).toBeUndefined();
+    expect(OfflineUnlockService.getActiveDataKey(USER_A)).toBeNull();
+  });
+
+  it('al recuperar el foco evalúa la inactividad sin renovar el plazo de la sesión', async () => {
+    const response = {
+      token: buildJwt(USER_A, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario: USER_A, nombre: 'Usuario A', correo: 'a@farmbovi.test', ranchos: []
+    };
+    vi.spyOn(authApi, 'login').mockResolvedValue(response);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(response.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913', { inactivityTimeoutMinutes: 1 });
+
+    InactivityLockService.start();
+    const startedAt = InactivityLockService.getLastActivityAtMs();
+    const clock = vi.spyOn(Date, 'now');
+    clock.mockReturnValue(startedAt + 59_000);
+    window.dispatchEvent(new Event('focus'));
+    expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_A);
+    expect(InactivityLockService.getLastActivityAtMs()).toBe(startedAt);
+    InactivityLockService.stop();
+    InactivityLockService.start();
+    expect(InactivityLockService.getLastActivityAtMs()).toBe(startedAt);
+    clock.mockReturnValue(startedAt + 61_000);
+    window.dispatchEvent(new Event('focus'));
+
+    expect(AuthService.getSnapshot()).toBeNull();
+    expect(DatabaseManager.isLocked()).toBe(true);
+    await vi.waitFor(async () => expect(await securityVaultDb.meta.get(`locked_session:${USER_A}`)).toBeDefined());
+    clock.mockRestore();
+  });
+
   it('3. Reapertura offline rechaza cuentas no autorizadas y aplica caducidad de credenciales offline', async () => {
     // Cuenta nunca enrolada en este dispositivo -> rechazada
     setOnline(false);
@@ -320,6 +406,7 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
       ranchos: [{ idRancho: RANCH_SHARED, nombre: 'Rancho A', rol: 'Propietario' }]
     };
     await OfflineUnlockService.initialize(true);
+    DatabaseManager.activateForUser(USER_A);
     await OfflineUnlockService.enrollPinForOnlineSession(sessionA, '739152', {
       offlineTtlHours: 1
     });

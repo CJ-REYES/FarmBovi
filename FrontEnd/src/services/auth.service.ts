@@ -42,6 +42,7 @@ import { getOrCreateDeviceId } from './sync/sync-http.client';
 import { SyncScheduler } from './sync/sync-scheduler';
 
 const SESSION_STORAGE_KEY = 'farmbovi_session_user';
+const SESSION_ACTIVITY_PREFIX = 'farmbovi_session_activity:';
 const ACTIVE_RANCH_PREFIX = 'farmbovi_active_ranch_';
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_REFRESH_RETRY_MS = 60_000;
@@ -415,6 +416,7 @@ function emit(next: AuthSession | null, persist = true): void {
 function closeAccountContext(persist = true): number {
   const epoch = ++accountEpoch;
   AuthTokenStore.clearAllTokens();
+  OfflineUnlockService.clearUnlockedAccountData();
   if (typeof window !== 'undefined') {
     try { window.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* El contexto en memoria también se invalida. */ }
   }
@@ -751,6 +753,23 @@ export const AuthService = {
     return currentSession;
   },
 
+  getLastActivityAt(userId: string): number | null {
+    try {
+      const value = Number(window.sessionStorage.getItem(`${SESSION_ACTIVITY_PREFIX}${userId}`));
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  },
+
+  rememberLastActivityAt(userId: string, timestamp: number): void {
+    try {
+      window.sessionStorage.setItem(`${SESSION_ACTIVITY_PREFIX}${userId}`, String(timestamp));
+    } catch {
+      // El temporizador permanece activo en memoria si el navegador bloquea sessionStorage.
+    }
+  },
+
   getActiveRanchId(): string | null {
     return activeRanchId;
   },
@@ -918,6 +937,7 @@ export const AuthService = {
 
     currentSession = localSession;
     activeRanchId = preferred;
+    this.rememberLastActivityAt(localSession.idUsuario, Date.now());
     needsOnlineRevalidationFlag =
       typeof navigator !== 'undefined' && navigator.onLine;
     if (activeRanchId) {
@@ -1068,8 +1088,9 @@ export const AuthService = {
    */
   async lockNativeSession(): Promise<void> {
     const prevUserId = currentSession?.idUsuario;
+    const locking = OfflineUnlockService.lockSession(prevUserId);
     closeAccountContext();
-    await OfflineUnlockService.lockSession(prevUserId);
+    await locking;
   },
 
   async switchNativeAccount(targetUserId: string): Promise<void> {
@@ -1096,6 +1117,12 @@ export const AuthService = {
 
     const task = (async () => {
       let local = readStoredSession();
+      if (local && await OfflineUnlockService.isLocalSessionLocked(local.idUsuario)) {
+        if (epoch === accountEpoch) closeAccountContext(false);
+        await OfflineUnlockService.initialize(false);
+        return null;
+      }
+      if (epoch !== accountEpoch) return null;
 
       // Si el JWT expiró localmente pero hay red y refresh token, intentar renovación segura antes de cerrar sesión
       if (
@@ -1146,6 +1173,11 @@ export const AuthService = {
           return null;
         }
         const refreshed = buildSessionFromServerInfo(info);
+        if (await OfflineUnlockService.isLocalSessionLocked(refreshed.idUsuario)) {
+          if (epoch === accountEpoch) closeAccountContext(false);
+          await OfflineUnlockService.initialize(false);
+          return null;
+        }
         await prepareOnlineAccount(refreshed.idUsuario, epoch);
         await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
         assertAccountEpoch(epoch);
@@ -1201,19 +1233,22 @@ export const AuthService = {
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && currentSession) {
-        if (currentSession.authMode === 'offline-local') {
-          void OfflineUnlockService.refreshStatus(false).then((status) => {
-            if (status.gateState === 'revalidation_required' || isSessionExpired(currentSession)) {
-              AuthService.logout({ skipServerCall: true });
-            }
-          });
-          return;
-        }
-        if (isSessionExpired(currentSession)) {
+      const session = currentSession;
+      if (document.visibilityState !== 'visible' || !session) return;
+      void (async () => {
+        const locked = await OfflineUnlockService.isLocalSessionLocked(session.idUsuario);
+        if (currentSession !== session) return;
+        if (locked || isSessionExpired(session)) {
           this.logout({ skipServerCall: true });
+        } else if (session.authMode === 'offline-local') {
+          const status = await OfflineUnlockService.refreshStatus(false);
+          if (currentSession === session && status.gateState === 'revalidation_required') {
+            this.logout({ skipServerCall: true });
+          }
         }
-      }
+      })().catch(() => {
+        if (currentSession === session) this.logout({ skipServerCall: true });
+      });
     };
 
     const handleOnline = () => {
@@ -1310,6 +1345,9 @@ export const AuthService = {
     await prepareOnlineAccount(session.idUsuario, epoch);
     await hydrateRanchesToIndexedDb(session.ranchos, session.idUsuario);
     assertAccountEpoch(epoch);
+    await OfflineUnlockService.clearLocalSessionLock(session.idUsuario);
+    assertAccountEpoch(epoch);
+    this.rememberLastActivityAt(session.idUsuario, Date.now());
     AuthTokenStore.setRefreshToken(res.refreshToken ?? null);
     emit(session);
 
@@ -1442,6 +1480,7 @@ export const AuthService = {
           const fallbackEmail = currentSession?.correo ?? res.correo ?? '';
           const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
           if (currentSession && currentSession.idUsuario !== refreshedSession.idUsuario) return false;
+          if (await OfflineUnlockService.isLocalSessionLocked(refreshedSession.idUsuario)) return false;
           await prepareOnlineAccount(refreshedSession.idUsuario, epoch);
           if (AuthTokenStore.getRefreshToken() !== refreshToken) return false;
           if (res.refreshToken) AuthTokenStore.setRefreshToken(res.refreshToken);
