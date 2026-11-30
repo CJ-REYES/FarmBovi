@@ -12,6 +12,7 @@ using FarmBovi.Api.Models;
 using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace FarmBovi.Api.Controllers;
@@ -19,6 +20,7 @@ namespace FarmBovi.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/sync")]
+[EnableRateLimiting(ApiRateLimits.Sync)]
 public sealed partial class SincronizacionController(
     FarmDbContext db,
     ILogger<SincronizacionController>? logger = null) : ControllerBase

@@ -69,6 +69,98 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     });
   });
 
+  it('conserva el refresh token tras un 429, coordina solicitudes concurrentes y respeta Retry-After', async () => {
+    const expired = buildUnsignedTestJwt(-120);
+    const fresh = buildUnsignedTestJwt(3600);
+    const refresh = 'refresh-simulado-para-limites';
+    AuthTokenStore.setAccessToken(expired);
+    AuthTokenStore.setRefreshToken(refresh);
+    const onUnauthorized = vi.fn();
+    registerUnauthorizedHandler(onUnauthorized);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let refreshRequests = 0;
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input).endsWith('/auth/refresh')) {
+          expect(JSON.parse(String(init?.body))).toMatchObject({ refreshToken: refresh });
+          if (++refreshRequests === 1) {
+            return new Response(JSON.stringify({ errorCode: 'RATE_LIMIT_EXCEEDED' }), {
+              status: 429,
+              headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '30' }
+            });
+          }
+          return new Response(JSON.stringify({
+            token: fresh,
+            refreshToken: 'refresh-simulado-rotado',
+            expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+            idUsuario: USER_ID,
+            nombre: 'Productor Demo',
+            ranchos: []
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${fresh}`);
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      });
+
+      await Promise.all([
+        expect(apiRequest('/animales')).rejects.toMatchObject({ status: 429, retryAfterMs: 30_000 }),
+        expect(AuthService.tryRefreshSession()).rejects.toMatchObject({ status: 429 })
+      ]);
+      expect(refreshRequests).toBe(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(AuthTokenStore.getRefreshToken()).toBe(refresh);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+
+      vi.setSystemTime(Date.now() + 10_000);
+      await expect(apiRequest('/animales')).rejects.toMatchObject({ status: 429, retryAfterMs: 20_000 });
+      expect(refreshRequests).toBe(1);
+
+      vi.setSystemTime(Date.now() + 20_001);
+      await expect(apiRequest('/animales')).resolves.toMatchObject({ status: 200, data: [] });
+      expect(refreshRequests).toBe(2);
+      expect(AuthTokenStore.getRefreshToken()).toBe('refresh-simulado-rotado');
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    } finally {
+      AuthService.logout({ skipServerCall: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('al reabrir con renovación limitada espera el plazo y recupera la sesión', async () => {
+    AuthTokenStore.setRefreshToken('refresh-simulado-apertura');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const refreshedToken = buildUnsignedTestJwt(3600);
+      const refreshResponses = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ errorCode: 'RATE_LIMIT_EXCEEDED' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '5' }
+        }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          token: refreshedToken,
+          refreshToken: 'refresh-simulado-apertura-rotado',
+          expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+          idUsuario: USER_ID,
+          nombre: 'Productor Demo',
+          ranchos: []
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+      expect(await AuthService.bootstrapSession()).toBeNull();
+      expect(AuthTokenStore.getRefreshToken()).toBe('refresh-simulado-apertura');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(refreshResponses).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshResponses).toHaveBeenCalledTimes(2);
+      expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_ID);
+      expect(AuthTokenStore.getAccessToken()).toBe(refreshedToken);
+    } finally {
+      AuthService.logout({ skipServerCall: true });
+      vi.useRealTimers();
+    }
+  });
+
   it('login correcto hidrata usuario y rancho activo sin guardar JWT ni contraseñas en localStorage/IndexedDB; login incorrecto devuelve ApiError de autenticación', async () => {
     const validJwt = buildUnsignedTestJwt(3600);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

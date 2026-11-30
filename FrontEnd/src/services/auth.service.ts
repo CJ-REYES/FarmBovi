@@ -44,6 +44,7 @@ const SESSION_STORAGE_KEY = 'farmbovi_session_user';
 const LAST_ACTIVE_USER_KEY = 'farmbovi_last_user_id';
 const ACTIVE_RANCH_PREFIX = 'farmbovi_active_ranch_';
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const DEFAULT_REFRESH_RETRY_MS = 60_000;
 
 interface PersistedSessionMeta {
   expiraEn: string;
@@ -59,6 +60,8 @@ type AuthListener = () => void;
 const listeners = new Set<AuthListener>();
 let expirationTimerId: ReturnType<typeof setTimeout> | null = null;
 let bootstrapInFlight: Promise<AuthSession | null> | null = null;
+let sessionRefreshInFlight: { token: string; task: Promise<boolean> } | null = null;
+let refreshThrottle: { token: string; retryAt: number; error: ApiError } | null = null;
 let downloadedLocalRanchIds = new Set<string>();
 let needsOnlineRevalidationFlag = false;
 
@@ -240,6 +243,30 @@ function clearExpirationTimer(): void {
   }
 }
 
+function refreshRetryDelay(error: ApiError): number {
+  return Math.min(MAX_TIMEOUT_MS, Math.max(1_000, error.retryAfterMs ?? DEFAULT_REFRESH_RETRY_MS));
+}
+
+async function refreshExpiredSession(): Promise<boolean | null> {
+  const sessionWhenRequested = currentSession;
+  const token = AuthTokenStore.getRefreshToken();
+  try {
+    return await AuthService.tryRefreshSession();
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 429) throw error;
+    if (token && AuthTokenStore.getRefreshToken() === token && currentSession === sessionWhenRequested) {
+      clearExpirationTimer();
+      expirationTimerId = setTimeout(() => {
+        expirationTimerId = null;
+        if (AuthTokenStore.getRefreshToken() === token) {
+          void AuthService.tryRefreshSession().catch(() => undefined);
+        }
+      }, refreshRetryDelay(error));
+    }
+    return null;
+  }
+}
+
 function scheduleExpirationTimer(next: AuthSession | null): void {
   clearExpirationTimer();
   if (!next || typeof window === 'undefined') return;
@@ -274,8 +301,9 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
         (typeof navigator === 'undefined' || navigator.onLine) &&
         AuthTokenStore.getRefreshToken()
       ) {
-        void AuthService.tryRefreshSession().then((renewed) => {
-          if (!renewed) {
+        const expiredSession = currentSession;
+        void refreshExpiredSession().then((renewed) => {
+          if (renewed === false && currentSession === expiredSession) {
             AuthService.logout({ skipServerCall: true });
           }
         });
@@ -1125,7 +1153,10 @@ export const AuthService = {
         (typeof navigator === 'undefined' || navigator.onLine) &&
         AuthTokenStore.getRefreshToken()
       ) {
-        const renewed = await this.tryRefreshSession();
+        const renewed = await refreshExpiredSession();
+        if (renewed === null) {
+          return null;
+        }
         if (renewed && currentSession) {
           local = currentSession;
         }
@@ -1450,34 +1481,59 @@ export const AuthService = {
     if (!refreshToken) {
       return false;
     }
+    if (sessionRefreshInFlight?.token === refreshToken) {
+      return await sessionRefreshInFlight.task;
+    }
+    if (refreshThrottle?.token === refreshToken && Date.now() < refreshThrottle.retryAt) {
+      const { error, retryAt } = refreshThrottle;
+      throw new ApiError(error.message, error.status, error.data, retryAt - Date.now(), error, error.errorCode);
+    }
+    refreshThrottle = null;
+
+    const attempt = {
+      token: refreshToken,
+      task: (async () => {
+        try {
+          const res = await authApi.refresh(refreshToken, getOrCreateDeviceId());
+          if (AuthTokenStore.getRefreshToken() !== refreshToken) return false;
+          if (!res?.token) {
+            AuthTokenStore.clearRefreshToken();
+            return false;
+          }
+          AuthTokenStore.setAccessToken(res.token);
+          if (res.refreshToken) {
+            AuthTokenStore.setRefreshToken(res.refreshToken);
+          }
+          const fallbackEmail = currentSession?.correo ?? res.correo ?? '';
+          const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
+          emit(refreshedSession);
+          SyncScheduler.handleAuthSessionChanged({
+            userId: refreshedSession.idUsuario,
+            hasOnlineSession: true,
+            authMode: refreshedSession.authMode,
+            triggerSyncIfOnline: false
+          });
+          return true;
+        } catch (err) {
+          if (AuthTokenStore.getRefreshToken() !== refreshToken || !(err instanceof ApiError)) {
+            return false;
+          }
+          if (err.status === 429) {
+            refreshThrottle = { token: refreshToken, retryAt: Date.now() + refreshRetryDelay(err), error: err };
+            throw err;
+          }
+          if (err.status === 401 || err.status === 403) {
+            AuthTokenStore.clearRefreshToken();
+          }
+          return false;
+        }
+      })()
+    };
+    sessionRefreshInFlight = attempt;
     try {
-      const deviceId = getOrCreateDeviceId();
-      const res = await authApi.refresh(refreshToken, deviceId);
-      if (!res?.token) {
-        AuthTokenStore.clearRefreshToken();
-        return false;
-      }
-      AuthTokenStore.setAccessToken(res.token);
-      if (res.refreshToken) {
-        AuthTokenStore.setRefreshToken(res.refreshToken);
-      }
-      const fallbackEmail = currentSession?.correo ?? res.correo ?? '';
-      const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
-      notifyAuthenticatedSessionEstablished();
-      needsOnlineRevalidationFlag = false;
-      emit(refreshedSession);
-      SyncScheduler.handleAuthSessionChanged({
-        userId: refreshedSession.idUsuario,
-        hasOnlineSession: true,
-        authMode: refreshedSession.authMode,
-        triggerSyncIfOnline: false
-      });
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        AuthTokenStore.clearRefreshToken();
-      }
-      return false;
+      return await attempt.task;
+    } finally {
+      if (sessionRefreshInFlight === attempt) sessionRefreshInFlight = null;
     }
   },
 

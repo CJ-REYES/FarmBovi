@@ -68,6 +68,8 @@ Las respuestas habituales son `200` para consultas, `201` al crear, `204` al act
 
 Configura `Jwt__SigningKey` con una clave aleatoria de al menos 32 bytes, además de `Jwt__Issuer` y `Jwt__Audience`. En producción estos valores deben venir del entorno o del almacén de secretos; el archivo `appsettings.Development.json` incluye solo una clave local de desarrollo.
 
+Kestrel acepta `X-Forwarded-For` y `X-Forwarded-Proto` de un salto desde Nginx local en `127.0.0.1` o `::1`. Si el proxy vive en otro host, configura su IP con `ForwardedHeaders__KnownProxies__0` y agrega entradas numeradas cuando corresponda. El proxy debe fijar los encabezados de IP y esquema a partir de la conexión entrante. Verifica que el tráfico directo hacia Kestrel quede restringido. Los límites HTTP se aplican por instancia. Un despliegue con varias réplicas necesita controles coordinados en el proxy para aplicar un cupo común.
+
 `POST /api/auth/login` recibe `{ "correo": "...", "contrasena": "..." }` y devuelve un JWT y los ranchos activos asignados al usuario. `GET /api/sync/cambios?idRancho={uuid}&cursor={cursor-opaco}&limite={1..500}` requiere `Authorization: Bearer {token}` y solo entrega cambios de ranchos a los que el usuario tiene acceso activo. La respuesta incluye `cambios`, `siguienteCursor` y `hayMas`; el cursor es opaco y debe reenviarse tal como se recibió. El límite predeterminado es 100.
 
 `POST /api/sync/operaciones` recibe altas, actualizaciones y eliminaciones idempotentes. Actualizar o eliminar requiere `versionBase`; un conflicto de versión devuelve `409`. Los endpoints de `api/usuarios` también requieren JWT. Consulta [el contrato completo de sincronización](08-contrato-sincronizacion.md) para las estructuras de Push/Pull y las reglas de migración.

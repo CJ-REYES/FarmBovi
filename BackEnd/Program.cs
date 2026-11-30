@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -90,12 +91,22 @@ builder.Services.AddProblemDetails();
 builder.Services.AddHttpContextAccessor();
 
 builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration);
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
+builder.Services.AddFarmBoviRateLimits();
+var trustedProxyAddresses = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+builder.Services.PostConfigure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    // Permite leer X-Forwarded-Proto detrás de reverse proxies / balanceadores TLS.
+    options.ForwardLimit = 1;
     options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
+    options.KnownProxies.Add(IPAddress.Loopback);
+    options.KnownProxies.Add(IPAddress.IPv6Loopback);
+    foreach (var configuredAddress in trustedProxyAddresses)
+    {
+        if (!IPAddress.TryParse(configuredAddress, out var address))
+            throw new InvalidOperationException("ForwardedHeaders:KnownProxies requiere direcciones IP de proxies.");
+        options.KnownProxies.Add(address);
+    }
 });
 
 builder.Services.AddScoped<FarmDomainValidationService>();
@@ -213,10 +224,12 @@ if (Directory.Exists(wwwrootPath))
     });
 }
 
+app.UseRouting();
 app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseCookieCsrfOriginProtection();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers().RequireAuthorization();
 // Excepción pública: sonda de salud para despliegue/monitoreo (no expone datos de negocio).
 app.MapHealthChecks("/health").AllowAnonymous();

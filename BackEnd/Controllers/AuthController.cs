@@ -8,6 +8,7 @@ using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace FarmBovi.Api.Controllers;
@@ -181,6 +182,7 @@ public sealed class AuthController(
         Request?.Headers["X-Device-Id"].FirstOrDefault();
 
     [HttpPost("login")]
+    [EnableRateLimiting(ApiRateLimits.Login)]
     [AllowAnonymous]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
@@ -293,6 +295,7 @@ public sealed class AuthController(
     }
 
     [HttpPost("refresh")]
+    [EnableRateLimiting(ApiRateLimits.Refresh)]
     [AllowAnonymous]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
@@ -669,6 +672,7 @@ public sealed class AuthController(
     }
 
     [HttpPost("register")]
+    [EnableRateLimiting(ApiRateLimits.Register)]
     [AllowAnonymous]
     [ProducesResponseType(typeof(LoginResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]

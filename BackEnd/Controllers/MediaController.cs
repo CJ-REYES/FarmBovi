@@ -5,6 +5,7 @@ using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace FarmBovi.Api.Controllers;
@@ -31,6 +32,7 @@ public sealed class MediaController(
     /// Lista metadatos de archivos multimedia pertenecientes a los ranchos activos del usuario autenticado.
     /// </summary>
     [HttpGet("archivos")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
     [Authorize]
     [ProducesResponseType(typeof(List<ArchivoMultimediaDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
@@ -114,6 +116,7 @@ public sealed class MediaController(
     /// Consulta los metadatos de un archivo multimedia específico verificando pertenencia al rancho.
     /// </summary>
     [HttpGet("archivos/{id:guid}")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
     [Authorize]
     [ProducesResponseType(typeof(ArchivoMultimediaDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -137,6 +140,7 @@ public sealed class MediaController(
     /// Exige JWT válido (header Bearer o cookie HttpOnly) y membresía activa en el rancho propietario.
     /// </summary>
     [HttpGet("archivos/{id:guid}/contenido")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
     [Authorize]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -175,6 +179,7 @@ public sealed class MediaController(
     /// y registra los metadatos en <c>ArchivoMultimedia</c>.
     /// </summary>
     [HttpPost("archivos")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
     [Authorize]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MultipartRequestCeilingBytes)]
@@ -403,6 +408,7 @@ public sealed class MediaController(
     /// y elimina el objeto binario del proveedor físico de almacenamiento.
     /// </summary>
     [HttpDelete("archivos/{id:guid}")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
     [Authorize]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]

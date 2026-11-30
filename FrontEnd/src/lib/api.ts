@@ -238,7 +238,10 @@ async function attemptSingleFlightTokenRefresh(): Promise<boolean> {
   refreshInFlightPromise = (async () => {
     try {
       return await tokenRefreshHandler();
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        throw err;
+      }
       return false;
     } finally {
       refreshInFlightPromise = null;

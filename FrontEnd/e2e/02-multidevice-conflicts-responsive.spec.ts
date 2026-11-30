@@ -106,20 +106,24 @@ test.describe('Escenarios D, H y O — Multidispositivo, Resolución de Conflict
       // =======================================================================
       await desktopPage.goto('/cattle');
       await mobilePage.goto('/cattle');
+      const desktopEdit = desktopPage.getByLabel(`Editar ${areteDesktop}`).first();
+      const mobileEdit = mobilePage.getByLabel(`Editar ${areteDesktop}`).first();
+      await expect(desktopEdit).toBeVisible();
+      await expect(mobileEdit).toBeVisible();
 
       // Ambos dispositivos se desconectan teniendo v1 de `areteDesktop`
       await setNetworkOnlineState(desktopCtx, [desktopPage], false);
       await setNetworkOnlineState(mobileCtx, [mobilePage], false);
 
       // Desktop edita observaciones offline (base v1)
-      await desktopPage.getByLabel(`Editar ${areteDesktop}`).first().click();
+      await desktopEdit.click();
       await desktopPage.waitForURL('**/cattle/*/edit');
       await desktopPage.locator('#cattle-observaciones').fill('Edición Desktop v2');
       await desktopPage.getByRole('button', { name: /Guardar Cambios/i }).click();
       await desktopPage.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
 
       // Móvil edita el MISMO animal offline (base v1 -> provocará 409)
-      await mobilePage.getByLabel(`Editar ${areteDesktop}`).first().click();
+      await mobileEdit.click();
       await mobilePage.waitForURL('**/cattle/*/edit');
       await mobilePage.locator('#cattle-observaciones').fill('Edición Móvil Ganadora v3');
       await mobilePage.getByRole('button', { name: /Guardar Cambios/i }).click();
