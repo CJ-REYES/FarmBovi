@@ -12,6 +12,7 @@ import './index.css';
 import { PlatformBridge } from './platform';
 import { PwaInstallManager } from './pwa/install-manager';
 import { registerGanaBiviServiceWorker } from './pwa/registerSW';
+import { trackKeyboardViewport } from './platform/keyboard-viewport';
 import { DeviceCapabilitiesService } from './services/device/device-capabilities.service';
 import { DatabaseManager } from './lib/database/db';
 
@@ -20,6 +21,7 @@ PwaInstallManager.init();
 void PlatformBridge.initialize();
 DeviceCapabilitiesService.initialize();
 registerGanaBiviServiceWorker();
+trackKeyboardViewport();
 
 DatabaseManager.lockActiveDatabase();
 createRoot(document.getElementById('root')!).render(

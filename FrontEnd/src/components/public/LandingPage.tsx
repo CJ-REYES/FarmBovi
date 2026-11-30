@@ -153,12 +153,12 @@ export default function LandingPage() {
   const ActiveIcon = activeModule.icon;
 
   return (
-    <div className="h-screen overflow-y-auto scroll-smooth bg-surface-app text-brand-slate">
+    <div className="app-page-viewport overflow-y-auto scroll-smooth bg-surface-app text-brand-slate">
       {/* Navbar público con efecto vidrio */}
       <header className="sticky top-0 z-30 bg-surface-white/90 backdrop-blur-md border-b border-border-light">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1">
           <Link to="/" className="hover:opacity-90 transition-opacity">
-            <GanaBiviLogo variant="horizontal" tone="color" size={38} subtitle="Control Ganadero" />
+            <GanaBiviLogo variant="horizontal" tone="color" size={32} subtitle="Control Ganadero" />
           </Link>
 
           <nav className="hidden md:flex items-center gap-6 text-[13px] font-semibold text-brand-slate/75">
@@ -179,10 +179,10 @@ export default function LandingPage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2.5">
             <Link
               to="/install"
-              className="md:hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-primary/30 text-[12px] font-semibold text-brand-primary hover:bg-brand-primary/10 transition-colors"
+              className="md:hidden inline-flex min-h-11 items-center gap-1.5 px-2 rounded-lg border border-brand-primary/30 text-[12px] font-semibold text-brand-primary hover:bg-brand-primary/10 transition-colors"
             >
               <Download size={14} />
               <span>Instalar</span>
@@ -190,7 +190,7 @@ export default function LandingPage() {
             {isAuthenticated ? (
               <Link
                 to={authenticatedEntryPath}
-                className="inline-flex items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white px-4 py-2 rounded-lg text-[13px] font-semibold shadow-sm transition-colors"
+                className="inline-flex min-h-11 items-center gap-1.5 bg-brand-primary hover:bg-brand-dark text-white px-2 sm:px-4 rounded-lg text-[13px] font-semibold shadow-sm transition-colors"
               >
                 <span>Ir al Panel ({session?.nombre.split(' ')[0]})</span>
                 <ArrowRight size={15} />
@@ -199,7 +199,7 @@ export default function LandingPage() {
               <>
                 <Link
                   to="/login"
-                  className="px-3.5 py-2 rounded-lg text-[13px] font-semibold text-brand-slate hover:bg-surface-secondary transition-colors"
+                  className="inline-flex min-h-11 items-center rounded-lg px-2 text-[13px] font-semibold text-brand-slate hover:bg-surface-secondary transition-colors"
                 >
                   Iniciar Sesión
                 </Link>

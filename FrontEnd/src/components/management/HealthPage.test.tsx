@@ -62,7 +62,7 @@ async function seedWorld() {
 
 function renderHealthPage() {
   return render(
-    <MemoryRouter initialEntries={['/health']}>
+    <MemoryRouter initialEntries={['/sanidad']}>
       <HealthPage />
     </MemoryRouter>
   );

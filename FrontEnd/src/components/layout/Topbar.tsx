@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import {
@@ -25,10 +25,17 @@ import { formatSyncTooltip } from '../../services/sync/sync-status-presenter';
 
 export interface TopbarProps {
   onMenuClick: () => void;
+  isMobileMenuOpen?: boolean;
+  menuButtonRef?: Ref<HTMLButtonElement>;
   onOpenSyncPanel?: () => void;
 }
 
-export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
+export default function Topbar({
+  onMenuClick,
+  isMobileMenuOpen = false,
+  menuButtonRef,
+  onOpenSyncPanel
+}: TopbarProps) {
   const navigate = useNavigate();
   const { cattle, ranches } = useSharedCattle();
   const sync = useSyncStatus();
@@ -81,18 +88,21 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
   };
 
   return (
-    <header className="h-[64px] min-h-[64px] bg-surface-white border-b border-border-light px-4 md:px-6 flex items-center justify-between sticky top-0 z-20 gap-2">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="min-h-16 shrink-0 bg-surface-white border-b border-border-light px-2 sm:px-4 md:px-6 flex items-center justify-between z-20 gap-1 sm:gap-2">
+      <div className="flex min-w-0 items-center gap-1 sm:gap-3">
         {/* Hamburger y símbolo compacto de marca para móvil */}
         <button
+          ref={menuButtonRef}
           type="button"
           onClick={onMenuClick}
           aria-label="Abrir menú de navegación"
-          className="lg:hidden p-2 -ml-2 text-brand-slate hover:bg-surface-secondary rounded-md"
+          aria-expanded={isMobileMenuOpen}
+          aria-controls={menuButtonRef ? 'mobile-navigation-drawer' : undefined}
+          className="grid size-11 shrink-0 place-items-center rounded-md text-brand-slate hover:bg-surface-secondary lg:hidden"
         >
-          <Menu size={22} />
+          <Menu size={22} aria-hidden="true" />
         </button>
-        <Link to="/dashboard" className="lg:hidden shrink-0" aria-label="GanaBivi">
+        <Link to="/dashboard" className="hidden size-11 shrink-0 place-items-center min-[360px]:grid lg:hidden" aria-label="GanaBivi">
           <GanaBiviLogo variant="compact" tone="color" size={30} />
         </Link>
 
@@ -116,7 +126,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
                     setActiveRanchId(e.target.value);
                   }
                 }}
-                className="bg-transparent text-[13px] font-semibold text-brand-slate leading-tight mt-0.5 max-w-[170px] truncate outline-none cursor-pointer"
+                className="bg-transparent text-[13px] font-semibold text-brand-slate leading-tight mt-0.5 max-w-[170px] truncate cursor-pointer"
               >
                 {authorizedRanches.map((r) => (
                   <option key={r.idRancho} value={r.idRancho}>
@@ -152,7 +162,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
           const trimmed = globalSearch.trim();
           navigate(trimmed ? `/cattle?q=${encodeURIComponent(trimmed)}` : '/cattle');
         }}
-        className="hidden xl:flex flex-1 max-w-sm mx-4 relative"
+        className="hidden xl:flex min-w-0 flex-1 max-w-sm mx-2 relative"
       >
         <Search
           size={18}
@@ -168,7 +178,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
         />
       </form>
 
-      <div className="flex items-center gap-2 md:gap-3 shrink-0">
+      <div className="flex shrink-0 items-center gap-1 md:gap-2">
         {/* Indicador real de conectividad y sincronización (fuente única: useSyncStatus) */}
         <div className="flex items-center gap-2 text-[12px] font-medium">
           <button
@@ -179,7 +189,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
             onClick={() =>
               onOpenSyncPanel ? onOpenSyncPanel() : navigate('/settings?tab=sincronizacion')
             }
-            className="cursor-pointer"
+            className="grid min-h-11 min-w-11 place-items-center rounded-full cursor-pointer"
             title={formatSyncTooltip(sync)}
             aria-label={`Centro de sincronización. ${connectivityLabel}, ${syncStateLabel}`}
           >
@@ -195,7 +205,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
                       : isSyncing
                         ? 'text-brand-primary bg-brand-primary/10 border-brand-primary/30'
                         : syncState === 'synced'
-                          ? 'text-status-success bg-status-success/10 border-status-success/25'
+                          ? 'text-green-800 bg-status-success/10 border-status-success/25'
                           : 'text-amber-800 bg-status-warning/15 border-amber-500/30'
               }`}
             >
@@ -238,7 +248,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
                 ? 'Revisar errores o conflictos de sincronización'
                 : 'Sincronizar cambios pendientes'
           }
-          className={`flex items-center gap-1.5 px-3 h-[38px] rounded-md font-semibold text-[12px] md:text-[13px] transition-colors border cursor-pointer disabled:opacity-60 ${
+          className={`relative flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 font-semibold text-[12px] md:text-[13px] transition-colors border cursor-pointer disabled:opacity-60 sm:px-3 ${
             hasActionableIssue
               ? 'bg-status-danger/10 border-status-danger/35 text-status-danger hover:bg-status-danger/15'
               : totalBadgeCount > 0
@@ -253,11 +263,12 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
           {totalBadgeCount > 0 && (
             <span
               data-testid="topbar-sync-count"
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white leading-none ${
+              aria-label={`${totalBadgeCount} pendientes o incidencias`}
+              className={`absolute -top-1 -right-1 rounded-full px-1 py-0.5 text-[10px] font-bold text-white leading-none sm:static sm:px-1.5 ${
                 hasActionableIssue ? 'bg-status-error' : 'bg-brand-forest'
               }`}
             >
-              {totalBadgeCount}
+              {totalBadgeCount > 99 ? '99+' : totalBadgeCount}
             </span>
           )}
         </button>
@@ -266,10 +277,11 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
         <button
           type="button"
           onClick={() => navigate('/cattle/new')}
-          className="flex items-center gap-2 bg-brand-primary hover:bg-brand-dark text-white px-3 md:px-4 h-[38px] rounded-md font-semibold text-[13px] md:text-[14px] transition-colors shadow-sm cursor-pointer"
+          aria-label="Nuevo Bovino"
+          className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md bg-brand-primary px-2 font-semibold text-[13px] text-white shadow-sm transition-colors hover:bg-brand-dark cursor-pointer xl:px-4 xl:text-[14px]"
         >
-          <Plus size={18} />
-          <span className="hidden md:inline">Nuevo Bovino</span>
+          <Plus size={18} aria-hidden="true" />
+          <span className="hidden xl:inline">Nuevo Bovino</span>
         </button>
 
         <div className="w-px h-6 bg-border-light hidden sm:block" />
@@ -283,13 +295,13 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
               ? `Tienes ${unreadAlertsCount} aviso(s) o notificación(es) por ver`
               : 'Alertas y recordatorios (sin avisos nuevos)'
           }
-          className="relative text-brand-slate/70 hover:text-brand-primary transition-colors cursor-pointer"
+          className="relative grid size-11 shrink-0 place-items-center rounded-md text-brand-slate/70 hover:text-brand-primary transition-colors cursor-pointer"
         >
-          <Bell size={20} />
+          <Bell size={20} aria-hidden="true" />
           {hasUnreadAlerts && (
             <span
               data-testid="topbar-alerts-dot"
-              className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-status-error border-2 border-white rounded-full"
+              className="absolute top-2 right-2 w-2.5 h-2.5 bg-status-error border-2 border-white rounded-full"
             />
           )}
         </button>
@@ -300,7 +312,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
             onClick={() => navigate('/profile')}
             aria-label={`Perfil de ${session.nombre}`}
             title={`${session.nombre} (${session.correo})`}
-            className="w-9 h-9 rounded-full bg-brand-forest text-white flex items-center justify-center font-bold text-[13px] uppercase overflow-hidden border border-border-light cursor-pointer"
+            className="size-11 shrink-0 rounded-full bg-brand-forest text-white flex items-center justify-center font-bold text-[13px] uppercase overflow-hidden border border-border-light cursor-pointer"
           >
             {showAvatarImage && resolvedAvatarUrl ? (
               <img
@@ -321,7 +333,7 @@ export default function Topbar({ onMenuClick, onOpenSyncPanel }: TopbarProps) {
             onClick={() => navigate('/login')}
             aria-label="Iniciar sesión"
             title="Iniciar sesión para sincronizar con el Backend"
-            className="inline-flex items-center gap-1.5 px-2.5 h-[34px] rounded-md bg-surface-secondary hover:bg-brand-primary hover:text-white text-brand-forest text-[12px] font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 min-h-11 min-w-11 justify-center rounded-md bg-surface-secondary hover:bg-brand-primary hover:text-white text-brand-forest text-[12px] font-semibold transition-colors cursor-pointer"
           >
             <LogIn size={14} />
             <span className="hidden sm:inline">Entrar</span>

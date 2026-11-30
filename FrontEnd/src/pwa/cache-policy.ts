@@ -4,8 +4,9 @@
  * automatizadas verifiquen exactamente las mismas reglas sin divergencias.
  */
 
-const PRIVATE_PATH_PREFIXES = ['/api/', '/auth/', '/uploads/', '/private/'] as const;
-const PRIVATE_EXACT_PATHS = new Set<string>(['/health', '/api', '/auth']);
+const PRIVATE_ROUTES = ['/api', '/auth', '/uploads', '/private', '/app_data', '/health'] as const;
+const PUBLIC_ASSET_PREFIXES = ['/assets/', '/brand/', '/icons/'] as const;
+const PUBLIC_ASSET_PATHS = new Set(['/boot.css', '/favicon.svg', '/apple-touch-icon.png']);
 const SENSITIVE_QUERY_KEYS = new Set<string>([
   'token',
   'access_token',
@@ -30,9 +31,8 @@ export function isPrivateOrApiRequest(desc: SwRequestDescriptor): boolean {
   if (desc.method.toUpperCase() !== 'GET') return true;
   if (desc.hasAuthorizationHeader) return true;
 
-  const pathname = desc.url.pathname;
-  if (PRIVATE_EXACT_PATHS.has(pathname)) return true;
-  if (PRIVATE_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+  const pathname = desc.url.pathname.toLowerCase();
+  if (PRIVATE_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
     return true;
   }
 
@@ -45,17 +45,17 @@ export function isPrivateOrApiRequest(desc: SwRequestDescriptor): boolean {
   return false;
 }
 
-/**
- * Fuentes tipográficas públicas elegibles para estrategia `CacheFirst` (solo HTTP 200).
- */
-export function isCacheableFontRequest(desc: SwRequestDescriptor): boolean {
-  return !isPrivateOrApiRequest(desc) && desc.destination === 'font';
+/** Fuentes tipográficas del build. */
+export function isCacheableFontRequest(desc: SwRequestDescriptor, swOrigin: string): boolean {
+  return (
+    desc.url.origin === swOrigin &&
+    !isPrivateOrApiRequest(desc) &&
+    desc.destination === 'font' &&
+    desc.url.pathname.startsWith('/assets/')
+  );
 }
 
-/**
- * Recursos estáticos públicos del mismo origen (imágenes y hojas de estilo) elegibles
- * para `StaleWhileRevalidate` (solo HTTP 200).
- */
+/** Imágenes y estilos explícitamente públicos del build. */
 export function isCacheablePublicStaticAsset(
   desc: SwRequestDescriptor,
   swOrigin: string
@@ -63,6 +63,8 @@ export function isCacheablePublicStaticAsset(
   return (
     desc.url.origin === swOrigin &&
     !isPrivateOrApiRequest(desc) &&
-    (desc.destination === 'image' || desc.destination === 'style')
+    (desc.destination === 'image' || desc.destination === 'style') &&
+    (PUBLIC_ASSET_PATHS.has(desc.url.pathname) ||
+      PUBLIC_ASSET_PREFIXES.some((prefix) => desc.url.pathname.startsWith(prefix)))
   );
 }

@@ -55,6 +55,23 @@ describe('Experiencia de instalación PWA-First de GanaBivi', () => {
     expect(screen.getByText(/Instalación aceptada/i)).toBeInTheDocument();
   });
 
+  it('usa el evento de instalación una sola vez y ofrece la guía al cancelar', async () => {
+    const user = userEvent.setup();
+    const promptSpy = vi.fn().mockResolvedValue(undefined);
+    PwaInstallManager.__setDeferredPromptForTests(Object.assign(new Event('beforeinstallprompt'), {
+      prompt: promptSpy,
+      userChoice: Promise.resolve({ outcome: 'dismissed' as const })
+    }));
+
+    render(<MemoryRouter><PwaInstallCard variant="card" /></MemoryRouter>);
+    await user.click(screen.getByRole('button', { name: 'Instalar GanaBivi' }));
+    expect(await screen.findByText(/Instalación pospuesta/i)).toBeInTheDocument();
+    expect(screen.getByText(/Instalación desde el menú del navegador/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Instalar GanaBivi' })).not.toBeInTheDocument();
+    await expect(PwaInstallManager.promptInstall()).resolves.toBe('unavailable');
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('2. Detecta modo standalone (app instalada) y oculta el botón de instalación', () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,

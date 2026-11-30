@@ -26,7 +26,7 @@ import PwaInstallCard, { IosInstallVisualGuide } from '../pwa/PwaInstallCard';
 export default function InstallPage() {
   const { isAuthenticated, isOnlineAuthenticated, isOfflineUnlocked, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
-  const { isInstalled, isSecureContext } = useInstallPrompt();
+  const { isInstalled, isSecureContext, isIOS } = useInstallPrompt();
   const { swState, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
     usePwaUpdate();
 
@@ -93,10 +93,10 @@ export default function InstallPage() {
   ];
 
   return (
-    <div className="h-screen overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
+    <div className="app-page-viewport overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
       {/* Navbar superior */}
       <header className="sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light shrink-0">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1">
           <Link to="/" className="hover:opacity-90 transition-opacity min-w-0">
             <GanaBiviLogo
               variant="horizontal"
@@ -109,14 +109,15 @@ export default function InstallPage() {
           <div className="flex items-center gap-2 shrink-0">
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-[#163B4D] hover:bg-surface-secondary transition-colors"
+              aria-label="Inicio"
+              className="inline-flex min-h-11 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold text-[#163B4D] hover:bg-surface-secondary transition-colors"
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Inicio</span>
             </Link>
             <Link
               to={isAuthenticated ? '/dashboard' : '/login'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1F6B4E] hover:bg-[#0E4D36] text-white text-xs font-semibold transition-colors"
+              className="inline-flex min-h-11 items-center gap-1.5 px-3.5 rounded-lg bg-[#1F6B4E] hover:bg-[#0E4D36] text-white text-xs font-semibold transition-colors"
             >
               <Globe size={14} />
               {isAuthenticated ? 'Ir al Panel' : 'Abrir GanaBivi'}
@@ -216,15 +217,15 @@ export default function InstallPage() {
                   <code>Archivo → Añadir al Dock…</code>
                 </li>
                 <li>
-                  <strong>Firefox escritorio:</strong> utiliza la versión web completa con
-                  acceso sin conexión sin necesidad de instalación.
+                  <strong>Firefox (Windows):</strong> pulsa el icono de aplicación web en la barra
+                  de direcciones si está disponible. En otros escritorios puedes usar Firefox en la web.
                 </li>
               </ol>
             </article>
           </div>
 
           {/* Guía visual dedicada iOS / iPadOS */}
-          <IosInstallVisualGuide />
+          {isSecureContext && !isIOS && <IosInstallVisualGuide />}
         </section>
 
         {/* Diagnóstico de los 5 estados independientes */}

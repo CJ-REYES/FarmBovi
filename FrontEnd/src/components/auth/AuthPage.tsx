@@ -152,9 +152,9 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const frameAnimClass = animDir === 'right' ? 'fb-anim-frame-right' : 'fb-anim-frame-left';
 
   return (
-    <div className="h-screen overflow-y-auto bg-surface-app flex flex-col lg:flex-row">
+    <div className="app-page-viewport overflow-y-auto bg-surface-app flex flex-col lg:flex-row">
       {/* Panel Izquierdo Institucional con Frame Animations */}
-      <aside className="relative lg:w-[44%] bg-gradient-to-br from-brand-forest via-brand-primary to-brand-dark text-white p-8 lg:p-12 flex flex-col justify-between overflow-hidden shrink-0">
+      <aside className="relative lg:w-[44%] bg-gradient-to-br from-brand-forest via-brand-primary to-brand-dark text-white p-5 sm:p-8 lg:p-12 flex flex-col justify-between overflow-hidden shrink-0">
         <div
           aria-hidden="true"
           className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-brand-yellow/15 blur-3xl pointer-events-none"
@@ -190,8 +190,8 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
       </aside>
 
       {/* Panel Derecho: Login y Crear Cuenta */}
-      <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
-        <div className="w-full max-w-md bg-surface-white border border-border-light rounded-2xl shadow-xl p-6 sm:p-8 space-y-6 fb-anim-fade-up">
+      <main className="flex flex-1 items-center justify-center p-4 sm:p-10">
+        <div className="w-full max-w-md bg-surface-white border border-border-light rounded-2xl shadow-xl p-5 sm:p-8 space-y-6 fb-anim-fade-up">
           {!isOnline && (
             <div
               role="status"

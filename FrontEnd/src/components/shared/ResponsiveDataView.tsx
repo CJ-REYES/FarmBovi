@@ -108,7 +108,7 @@ export default function ResponsiveDataView<T>({
               setActivePageSize(Number(e.target.value));
               setCurrentPage(1);
             }}
-            className="min-h-[34px] px-2 rounded-md border border-border-light bg-surface-app text-[12px] text-brand-slate font-semibold outline-none focus:border-brand-primary"
+            className="min-h-11 px-2 sm:min-h-9 rounded-md border border-border-light bg-surface-app text-[12px] text-brand-slate font-semibold outline-none focus:border-brand-primary"
           >
             {pageSizeOptions.map((opt) => (
               <option key={opt} value={opt}>
@@ -124,7 +124,7 @@ export default function ResponsiveDataView<T>({
             disabled={safePage <= 1}
             onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
             aria-label="Página anterior"
-            className="min-h-[34px] min-w-[34px] px-2.5 inline-flex items-center justify-center gap-1 rounded-md border border-border-light bg-surface-white hover:bg-surface-secondary disabled:opacity-45 font-semibold text-brand-slate cursor-pointer disabled:cursor-not-allowed"
+            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2.5 inline-flex items-center justify-center gap-1 rounded-md border border-border-light bg-surface-white hover:bg-surface-secondary disabled:opacity-45 font-semibold text-brand-slate cursor-pointer disabled:cursor-not-allowed"
           >
             <ChevronLeft size={14} aria-hidden="true" />
             <span className="hidden sm:inline">Anterior</span>
@@ -139,7 +139,7 @@ export default function ResponsiveDataView<T>({
             disabled={safePage >= totalPages}
             onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
             aria-label="Página siguiente"
-            className="min-h-[34px] min-w-[34px] px-2.5 inline-flex items-center justify-center gap-1 rounded-md border border-border-light bg-surface-white hover:bg-surface-secondary disabled:opacity-45 font-semibold text-brand-slate cursor-pointer disabled:cursor-not-allowed"
+            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 px-2.5 inline-flex items-center justify-center gap-1 rounded-md border border-border-light bg-surface-white hover:bg-surface-secondary disabled:opacity-45 font-semibold text-brand-slate cursor-pointer disabled:cursor-not-allowed"
           >
             <span className="hidden sm:inline">Siguiente</span>
             <ChevronRight size={14} aria-hidden="true" />
@@ -152,14 +152,14 @@ export default function ResponsiveDataView<T>({
   // En móvil renderiza tarjetas táctiles paginadas con `content-visibility: auto`
   if (formFactor === 'mobile') {
     return (
-      <div className="space-y-3">
+      <div className="min-w-0 space-y-3">
         {visibleItems.map((item) => (
           <article
             key={getKey(item)}
-            className="perf-list-card p-4 rounded-xl border border-border-light bg-surface-white shadow-sm space-y-2.5"
+            className="perf-list-card min-w-0 p-3 sm:p-4 rounded-xl border border-border-light bg-surface-white shadow-sm space-y-2.5"
           >
-            <div className="flex items-start justify-between gap-2 border-b border-border-light pb-2">
-              <div className="font-bold text-[14px] text-brand-slate">
+            <div className="flex min-w-0 items-start justify-between gap-2 border-b border-border-light pb-2">
+              <div className="min-w-0 flex-1 wrap-anywhere text-[14px] font-bold text-brand-slate">
                 {renderCardHeader(item)}
               </div>
               {renderCardActions && <div className="shrink-0">{renderCardActions(item)}</div>}
@@ -167,9 +167,9 @@ export default function ResponsiveDataView<T>({
 
             <dl className="grid grid-cols-1 gap-1.5 text-[12px]">
               {cardColumns.map((col) => (
-                <div key={col.key} className="flex items-center justify-between gap-3">
-                  <dt className="text-brand-slate/65 font-medium">{col.header}</dt>
-                  <dd className="text-brand-slate font-semibold text-right">
+                <div key={col.key} className="flex min-w-0 items-start justify-between gap-3">
+                  <dt className="min-w-0 wrap-anywhere text-brand-slate/75 font-medium">{col.header}</dt>
+                  <dd className="min-w-0 wrap-anywhere text-right font-semibold text-brand-slate">
                     {col.renderCell(item)}
                   </dd>
                 </div>
@@ -184,8 +184,8 @@ export default function ResponsiveDataView<T>({
 
   // En tableta y escritorio renderiza tabla paginada con foco y contraste accesible
   return (
-    <div className="space-y-3">
-      <div className="overflow-x-auto rounded-xl border border-border-light bg-surface-white shadow-sm">
+    <div className="min-w-0 space-y-3">
+      <div className="overflow-x-auto rounded-xl border border-border-light bg-surface-white shadow-sm" tabIndex={0} role="region" aria-label="Tabla de registros">
         <table className="w-full text-left border-collapse text-[13px]">
           <thead>
             <tr className="bg-surface-secondary/70 border-b border-border-light text-brand-slate/80">

@@ -97,28 +97,39 @@ export function registerGanaBiviServiceWorker(): void {
           updateViaCache: 'none'
         });
 
-        const activeVersion = await queryWorkerVersion(
-          registration.active ?? navigator.serviceWorker.controller
-        );
-        PwaUpdateManager.setRegistered(registration, activeVersion);
-
-        if (registration.waiting) {
-          PwaUpdateManager.setUpdateAvailable(registration);
-        }
-
-        registration.addEventListener('updatefound', () => {
-          const installingWorker = registration.installing;
-          if (!installingWorker) return;
-
-          installingWorker.addEventListener('statechange', () => {
-            if (
-              installingWorker.state === 'installed' &&
-              navigator.serviceWorker.controller
-            ) {
-              PwaUpdateManager.setUpdateAvailable(registration);
+        const publishActiveWorker = (worker: ServiceWorker) => {
+          PwaUpdateManager.setRegistered(registration, null);
+          void queryWorkerVersion(worker).then((version) => {
+            if (version && registration.active === worker) {
+              PwaUpdateManager.setSwVersion(version);
             }
           });
+        };
+
+        const watchInstallation = (worker: ServiceWorker) => {
+          const publishState = () => {
+            if (worker.state === 'installed' && registration.active && registration.active !== worker) {
+              PwaUpdateManager.setUpdateAvailable(registration);
+            } else if (worker.state === 'activated') {
+              publishActiveWorker(worker);
+            } else if (worker.state === 'redundant' && !registration.active) {
+              PwaUpdateManager.setRegistrationError('La copia offline de GanaBivi no se pudo preparar.');
+            }
+          };
+          worker.addEventListener('statechange', publishState);
+          publishState();
+        };
+
+        registration.addEventListener('updatefound', () => {
+          if (registration.installing) watchInstallation(registration.installing);
         });
+
+        if (registration.active?.state === 'activated') {
+          publishActiveWorker(registration.active);
+        } else if (registration.active) {
+          watchInstallation(registration.active);
+        }
+        if (registration.installing) watchInstallation(registration.installing);
 
         // Verificar actualizaciones de forma discreta al regresar a primer plano,
         // al recuperar conectividad y periódicamente para impedir versiones obsoletas indefinidas.

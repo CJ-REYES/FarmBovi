@@ -12,6 +12,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import { useInstallPrompt } from '../../hooks/useInstallPrompt';
+import type { BrowserFamilyHint } from '../../pwa/install-manager';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 
 export interface PwaInstallCardProps {
@@ -21,7 +22,7 @@ export interface PwaInstallCardProps {
   className?: string;
 }
 
-function getManualBrowserInstructions(browserFamily: string): {
+function getManualBrowserInstructions(browserFamily: BrowserFamilyHint): {
   title: string;
   steps: string[];
 } {
@@ -39,9 +40,9 @@ function getManualBrowserInstructions(browserFamily: string): {
       return {
         title: 'Uso en Firefox',
         steps: [
-          'Firefox en escritorio no soporta instalación automática (beforeinstallprompt); puedes usar GanaBivi completa como aplicación web offline.',
+          'En Firefox para Windows, pulsa el icono de aplicación web en la barra de direcciones si está disponible.',
           'En Firefox para Android, abre el menú (⋮) y selecciona "Instalar" o "Añadir a la pantalla de inicio".',
-          'Para instalación directa en escritorio, también puedes abrir GanaBivi en Chrome o Microsoft Edge.'
+          'En macOS y Linux, usa la versión web de Firefox o abre GanaBivi en Chrome o Microsoft Edge para instalarla.'
         ]
       };
     case 'samsung':
@@ -87,8 +88,7 @@ export function IosInstallVisualGuide() {
         </h4>
       </div>
       <p className="text-xs text-[#163B4D]/80 leading-relaxed">
-        Safari en iOS/iPadOS no habilita el cuadro automático <code>beforeinstallprompt</code>, pero
-        soporta instalación nativa en pantalla de inicio siguiendo estos 4 pasos:
+        Puedes añadir GanaBivi a la pantalla de inicio desde el menú Compartir.
       </p>
       <ol className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
         <li className="rounded-lg bg-white border border-border-light p-3 flex items-start gap-2.5">
@@ -98,8 +98,7 @@ export function IosInstallVisualGuide() {
           <div>
             <p className="font-bold text-[#143A2E]">Abre GanaBivi en Safari</p>
             <p className="text-[#163B4D]/75 mt-0.5">
-              Asegúrate de usar el navegador Safari (en iOS, solo Safari permite añadir PWAs a la
-              pantalla de inicio).
+              Usa Safari si tu navegador no ofrece «Añadir a pantalla de inicio».
             </p>
           </div>
         </li>
@@ -112,8 +111,7 @@ export function IosInstallVisualGuide() {
               Pulsa Compartir <Share size={13} className="text-[#1F6B4E]" aria-hidden="true" />
             </p>
             <p className="text-[#163B4D]/75 mt-0.5">
-              Toca el botón de cuadrado con flecha hacia arriba en la barra inferior de Safari (o
-              superior en iPad).
+              Toca el icono de compartir en la barra o búscalo en el menú de la página de Safari.
             </p>
           </div>
         </li>
@@ -138,8 +136,7 @@ export function IosInstallVisualGuide() {
           <div>
             <p className="font-bold text-[#143A2E]">Confirma en «Añadir»</p>
             <p className="text-[#163B4D]/75 mt-0.5">
-              Verás el ícono oficial de GanaBivi listo para abrirse en pantalla completa sin barra
-              del navegador.
+              Activa «Abrir como app web» si aparece. Abre GanaBivi con el icono de la pantalla de inicio.
             </p>
           </div>
         </li>
@@ -183,7 +180,10 @@ export default function PwaInstallCard({
       if (outcome === 'accepted') {
         setFeedbackMsg('Instalación aceptada. GanaBivi se añadirá a tu dispositivo.');
       } else if (outcome === 'dismissed') {
-        setFeedbackMsg('Instalación pospuesta. Puedes instalar GanaBivi cuando lo desees.');
+        setFeedbackMsg('Instalación pospuesta. Puedes instalar GanaBivi desde el menú del navegador.');
+      } else {
+        setFeedbackMsg('El instalador del navegador no está disponible. Consulta la guía manual.');
+        setShowManualGuide(true);
       }
     } finally {
       setInstalling(false);
@@ -267,7 +267,7 @@ export default function PwaInstallCard({
               <Download size={15} />
               {installing ? 'Abriendo instalador…' : 'Instalar GanaBivi'}
             </button>
-          ) : isIOS ? (
+          ) : isIOS && isSecureContext ? (
             <button
               type="button"
               onClick={() => setShowIosGuide((prev) => !prev)}
@@ -329,7 +329,7 @@ export default function PwaInstallCard({
         </div>
       )}
 
-      {!isInstalled && isIOS && showIosGuide && <IosInstallVisualGuide />}
+      {!isInstalled && isSecureContext && isIOS && showIosGuide && <IosInstallVisualGuide />}
 
       {!isInstalled && !canInstall && !isIOS && isSecureContext && showManualGuide && (
         <div className="rounded-xl bg-[#F4F8FA] border border-border-light p-4 space-y-2 text-xs text-[#163B4D]">

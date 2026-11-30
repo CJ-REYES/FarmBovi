@@ -89,6 +89,8 @@ describe('PWA Production Readiness — Manifiesto, Iconos, Caché, Actualizacion
       { url: `${origin}/api/animales`, method: 'GET', destination: '', hasAuthorizationHeader: false },
       { url: `${origin}/api/sync/operaciones`, method: 'POST', destination: '', hasAuthorizationHeader: true },
       { url: `${origin}/auth/login`, method: 'GET', destination: '', hasAuthorizationHeader: false },
+      { url: `${origin}/API?x=1`, method: 'GET', destination: 'document', hasAuthorizationHeader: false },
+      { url: `${origin}/private`, method: 'GET', destination: 'document', hasAuthorizationHeader: false },
       { url: `${origin}/health`, method: 'GET', destination: '', hasAuthorizationHeader: false },
       { url: `${origin}/uploads/fotos/perfil-1.jpg`, method: 'GET', destination: 'image', hasAuthorizationHeader: false },
       { url: `${origin}/brand/ganabivi-symbol.png`, method: 'GET', destination: 'image', hasAuthorizationHeader: true },
@@ -99,7 +101,7 @@ describe('PWA Production Readiness — Manifiesto, Iconos, Caché, Actualizacion
     for (const c of privateCases) {
       const desc = { ...c, url: new URL(c.url) };
       expect(isPrivateOrApiRequest(desc)).toBe(true);
-      expect(isCacheableFontRequest(desc)).toBe(false);
+      expect(isCacheableFontRequest(desc, origin)).toBe(false);
       expect(isCacheablePublicStaticAsset(desc, origin)).toBe(false);
     }
 
@@ -110,7 +112,7 @@ describe('PWA Production Readiness — Manifiesto, Iconos, Caché, Actualizacion
       hasAuthorizationHeader: false
     };
     expect(isPrivateOrApiRequest(fontDesc)).toBe(false);
-    expect(isCacheableFontRequest(fontDesc)).toBe(true);
+    expect(isCacheableFontRequest(fontDesc, origin)).toBe(true);
 
     const publicImg = {
       url: new URL(`${origin}/brand/ganabivi-symbol.png`),
@@ -127,6 +129,13 @@ describe('PWA Production Readiness — Manifiesto, Iconos, Caché, Actualizacion
       hasAuthorizationHeader: false
     };
     expect(isCacheablePublicStaticAsset(foreignImg, origin)).toBe(false);
+
+    const nonpublicImg = { ...publicImg, url: new URL(`${origin}/account/profile.jpg`) };
+    expect(isCacheablePublicStaticAsset(nonpublicImg, origin)).toBe(false);
+    expect(isCacheableFontRequest({
+      ...fontDesc,
+      url: new URL('https://cdn-externo.ejemplo.com/assets/font.woff2')
+    }, origin)).toBe(false);
   });
 
   it('4. PwaUpdateManager difiere SKIP_WAITING si hay una sincronización activa y aplica automáticamente al finalizar sin interrumpir operaciones', () => {

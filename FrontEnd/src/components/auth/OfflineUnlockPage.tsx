@@ -179,12 +179,12 @@ export default function OfflineUnlockPage() {
 
   return (
     <div
-      className="h-screen overflow-y-auto flex items-center justify-center p-4 sm:p-6"
+      className="app-page-viewport flex flex-col items-center overflow-y-auto p-4 sm:p-6"
       style={{
         background: 'linear-gradient(155deg, #143A2E 0%, #1F6B4E 48%, #0F2A38 100%)'
       }}
     >
-      <main className="w-full max-w-md bg-surface-white rounded-2xl border border-border-light shadow-2xl overflow-hidden my-auto">
+      <main className="w-full max-w-md bg-surface-white rounded-2xl border border-border-light shadow-2xl overflow-hidden my-auto shrink-0">
         <header className="bg-[#143A2E] text-white px-5 sm:px-6 py-5 border-b-2 border-[#E8B24D] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <GanaBiviLogo variant="symbol" tone="white" size={42} />

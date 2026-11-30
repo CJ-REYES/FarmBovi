@@ -68,9 +68,9 @@ interface CustomServiceWorkerScope {
   ): void;
 }
 
-const SW_VERSION = 'ganabivi-sw-4.1.0';
-const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v4';
-const FONT_ASSETS_CACHE = 'ganabivi-fonts-v4';
+const SW_VERSION = 'ganabivi-sw-4.2.0';
+const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v5';
+const FONT_ASSETS_CACHE = 'ganabivi-fonts-v5';
 const EXPECTED_CACHES = new Set<string>([STATIC_ASSETS_CACHE, FONT_ASSETS_CACHE]);
 
 const sw = self as unknown as CustomServiceWorkerScope;
@@ -84,12 +84,15 @@ function toDescriptor(url: URL, request: Request): SwRequestDescriptor {
   };
 }
 
-// 1. Precache del App Shell, tipografías locales, iconos y marca inyectados por vite-plugin-pwa
+// La red tiene prioridad sobre el precache y el fallback para solicitudes privadas.
+registerRoute(
+  ({ url, request }) => isPrivateOrApiRequest(toDescriptor(url, request)),
+  new NetworkOnly({ fetchOptions: { cache: 'no-store' } })
+);
+
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
-// 2. Fallback de navegación SPA offline para React Router (excluye API, auth, sonda y control PWA).
-//    Garantiza que la PWA abra sin conexión tras la primera carga precacheada.
 const appShellHandler = createHandlerBoundToURL('/index.html');
 const resilientNavigationHandler: ConstructorParameters<typeof NavigationRoute>[0] = async (
   options
@@ -98,38 +101,23 @@ const resilientNavigationHandler: ConstructorParameters<typeof NavigationRoute>[
     return await appShellHandler(options);
   } catch {
     return new Response(
-      '<!doctype html><html lang="es-MX"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" /><title>GanaBivi · Sin conexión</title></head><body style="margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#143A2E;color:#fff;font-family:system-ui,sans-serif;padding:24px;text-align:center"><div><h1 style="margin:0 0 8px">GanaBivi sin conexión</h1><p style="margin:0 0 16px;opacity:.85">Tus registros locales siguen seguros en IndexedDB. Recarga cuando tengas señal para actualizar la aplicación.</p><button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:8px;background:#E8B24D;color:#143A2E;font-weight:700;cursor:pointer">Reintentar</button></div></body></html>',
+      '<!doctype html><html lang="es-MX"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GanaBivi · Sin conexión</title></head><body><main><h1>GanaBivi sin conexión</h1><p>Conéctate a Internet para volver a cargar la aplicación.</p><a href="/">Reintentar</a></main></body></html>',
       {
-        status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        status: 503,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
       }
     );
   }
 };
 
-const navigationRoute = new NavigationRoute(resilientNavigationHandler, {
-  denylist: [
-    /^\/api\//,
-    /^\/auth\//,
-    /^\/uploads\//,
-    /^\/private\//,
-    /^\/health$/,
-    /^\/sw\.js$/,
-    /^\/manifest\.webmanifest$/
-  ]
-});
-registerRoute(navigationRoute);
-
-// 3. Política estricta NetworkOnly para /api/*, /auth/*, /uploads/* y toda solicitud con credenciales/mutación.
-//    Nunca se cachean respuestas 401, 403 ni datos privados del backend en Cache Storage.
-registerRoute(
-  ({ url, request }) => isPrivateOrApiRequest(toDescriptor(url, request)),
-  new NetworkOnly()
-);
+// Rutas de control y archivos del build no deben recibir HTML de la SPA.
+registerRoute(new NavigationRoute(resilientNavigationHandler, {
+  denylist: [/^\/(sw\.js|manifest\.webmanifest|boot\.css)(\?|$)/, /^\/(assets|icons|brand)\//]
+}));
 
 // 4. Caché controlada para fuentes tipográficas públicas (solo respuestas 200 válidas)
 registerRoute(
-  ({ request, url }) => isCacheableFontRequest(toDescriptor(url, request)),
+  ({ request, url }) => isCacheableFontRequest(toDescriptor(url, request), sw.location.origin),
   new CacheFirst({
     cacheName: FONT_ASSETS_CACHE,
     plugins: [
@@ -167,7 +155,7 @@ sw.addEventListener('activate', (event: SwExtendableEvent) => {
         cacheNames
           .filter(
             (cacheName) =>
-              !cacheName.startsWith('workbox-precache') &&
+              /^(farmbovi-|ganabivi-)/.test(cacheName) &&
               !EXPECTED_CACHES.has(cacheName)
           )
           .map((cacheName) => caches.delete(cacheName))

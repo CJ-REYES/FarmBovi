@@ -1,0 +1,29 @@
+/* Pantalla inicial antes de descargar y ejecutar React. */
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background-color: #143A2E;
+}
+
+.pwa-boot-splash {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background-color: #143A2E;
+  color: #FFFFFF;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.pwa-boot-splash img {
+  border-radius: 16px;
+}
+
+.pwa-boot-splash strong {
+  font-size: 18px;
+  letter-spacing: 0.04em;
+}

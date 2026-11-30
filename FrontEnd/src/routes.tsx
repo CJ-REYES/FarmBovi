@@ -118,7 +118,7 @@ export const APP_ROUTES: RouteObject[] = [
           { path: 'traceability', element: withRouteSuspense(TraceabilityPage) },
           { path: 'feeding', element: withRouteSuspense(FeedingPage) },
           { path: 'weighing', element: withRouteSuspense(WeighingPage) },
-          { path: 'health', element: withRouteSuspense(HealthPage) },
+          { path: 'sanidad', element: withRouteSuspense(HealthPage) },
           { path: 'reproduction', element: withRouteSuspense(ReproductionPage) },
           { path: 'genealogy', element: withRouteSuspense(GenealogyPage) },
           { path: 'boviscale', element: withRouteSuspense(BoviScalePage) },
