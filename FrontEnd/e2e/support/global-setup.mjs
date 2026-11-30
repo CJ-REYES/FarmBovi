@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = path.resolve(__dirname, '../..');
 const REPO_ROOT = path.resolve(FRONTEND_DIR, '..');
-const BACKEND_DLL = path.join(REPO_ROOT, 'BackEnd', 'bin', 'Debug', 'net10.0', 'FarmBovi.Api.dll');
+const BACKEND_DLL = process.env.E2E_BACKEND_DLL || path.join(REPO_ROOT, 'BackEnd', 'bin', 'Debug', 'net10.0', 'FarmBovi.Api.dll');
 const DIST_SW = path.join(FRONTEND_DIR, 'dist', 'sw.js');
 const RUNTIME_FILE = path.join(os.tmpdir(), 'farmbovi-e2e-runtime.json');
 
@@ -64,12 +64,13 @@ export default async function globalSetup() {
     fs.rmSync(RUNTIME_FILE, { force: true });
   }
 
-  if (!fs.existsSync(BACKEND_DLL)) {
-    execFileSync('dotnet', ['build', path.join(REPO_ROOT, 'BackEnd', 'FarmBovi.Api.csproj'), '--no-restore'], {
+  if (!process.env.E2E_BACKEND_DLL) {
+    execFileSync('dotnet', ['build', path.join(REPO_ROOT, 'BackEnd', 'FarmBovi.Api.csproj'), '--no-restore', '-warnaserror'], {
       cwd: REPO_ROOT,
       stdio: 'inherit'
     });
   }
+  if (!fs.existsSync(BACKEND_DLL)) throw new Error(`No existe el artefacto backend E2E: ${BACKEND_DLL}`);
 
   if (!fs.existsSync(DIST_SW)) {
     execFileSync('npm', ['run', 'build'], {
@@ -135,7 +136,7 @@ export default async function globalSetup() {
       [
         'CREATE DATABASE farmbovi_e2e CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
         "CREATE USER 'farmbovi_e2e'@'127.0.0.1' IDENTIFIED BY 'e2e_test_pass';",
-        "GRANT ALL PRIVILEGES ON *.* TO 'farmbovi_e2e'@'127.0.0.1' WITH GRANT OPTION;",
+        "GRANT ALL PRIVILEGES ON farmbovi_e2e.* TO 'farmbovi_e2e'@'127.0.0.1';",
         'FLUSH PRIVILEGES;'
       ].join(' ')
     ],
@@ -156,7 +157,8 @@ export default async function globalSetup() {
       Jwt__SigningKey: 'FarmBovi-E2E-Test-Signing-Key-Min-32-Chars-2026!',
       Jwt__Issuer: 'FarmBovi.E2E',
       Jwt__Audience: 'FarmBovi.E2E.Client',
-      Jwt__AccessTokenExpirationMinutes: '60',
+      Jwt__TokenMinutes: '60',
+      LocalStorage__KeyRingPath: path.join(runRoot, 'data-protection'),
       Cors__AllowedOrigins__0: `http://127.0.0.1:${APP_PORT}`,
       Cors__AllowedOrigins__1: `http://localhost:${APP_PORT}`,
       Cors__AllowLocalNetworkOrigins: 'false',

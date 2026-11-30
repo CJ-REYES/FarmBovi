@@ -54,6 +54,9 @@
             "context": "Dependency & Secret Security Audit"
           },
           {
+            "context": "Playwright PWA & Offline Integration"
+          },
+          {
             "context": "CI Quality Gate"
           }
         ]
