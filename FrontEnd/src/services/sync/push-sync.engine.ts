@@ -13,8 +13,11 @@ import {
 } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import { isValidGuid } from '../cattle.validation';
-import { SyncHttpClient, getOrCreateDeviceId } from './sync-http.client';
+import { SyncHttpClient, getOrCreateDeviceId, normalizeBackendPushPayload } from './sync-http.client';
 import { computeBackoffWithJitterMs } from './sync-error-classifier';
+import { hasUnconfirmedPushDependency } from './sync-dependencies';
+import { readSyncSession } from './sync-session';
+import { SyncCrossTabLock } from './sync-lock';
 import type {
   SyncOperationRequestDto,
   SyncOperationResultDto
@@ -54,6 +57,7 @@ export interface PushCycleSummary {
 const ENTITY_SYNC_PRIORITY: Record<SyncEntityName, number> = {
   ranches: 0,
   lots: 1,
+  pastures: 1,
   cattle: 2,
   genealogy: 3,
   movements: 4,
@@ -75,6 +79,7 @@ const ENTITY_SYNC_PRIORITY: Record<SyncEntityName, number> = {
 const BACKEND_PUSH_SUPPORTED_ENTITIES = new Set<SyncEntityName>([
   'ranches',
   'lots',
+  'pastures',
   'cattle',
   'genealogy',
   'weighings',
@@ -93,6 +98,8 @@ function getEntityTable(entidad: SyncEntityName): Table<BaseLocalEntity, string>
   switch (entidad) {
     case 'ranches':
       return db.ranches as unknown as Table<BaseLocalEntity, string>;
+    case 'pastures':
+      return db.pastures as unknown as Table<BaseLocalEntity, string>;
     case 'cattle':
       return db.cattle as unknown as Table<BaseLocalEntity, string>;
     case 'weighings':
@@ -201,41 +208,15 @@ async function resolveOperationRanchId(
     }
   }
 
-  // Último respaldo: primer rancho autorizado de la sesión activa o caché local
-  if (typeof window !== 'undefined') {
-    const rawCandidates = [
-      window.sessionStorage?.getItem('farmbovi_session_user'),
-      window.localStorage?.getItem('farmbovi_session_meta')
-    ];
-    for (const raw of rawCandidates) {
-      if (!raw) continue;
-      try {
-        const parsed = JSON.parse(raw) as {
-          idUsuario?: unknown;
-          ranchos?: Array<{ idRancho?: string }>;
-        };
-        if (typeof parsed.idUsuario === 'string') {
-          if (op.idUsuario && parsed.idUsuario !== op.idUsuario) {
-            // Nunca asignar el rancho de la sesión actual a una operación creada por otro usuario
-            return null;
-          }
-          const firstAuthRanch = parsed.ranchos?.find(
-            (r) => typeof r?.idRancho === 'string' && isValidGuid(r.idRancho)
-          )?.idRancho;
-          return firstAuthRanch ?? null;
-        }
-      } catch {
-        // Ignorar si no es JSON válido
-      }
-    }
+  // Compatibilidad con operaciones históricas sin idRancho explícito.
+  const session = readSyncSession();
+  if (session) {
+    if (op.idUsuario && session.userId !== op.idUsuario) return null;
+    return session.ranchIds.length === 1 ? session.ranchIds[0] : null;
   }
 
-  const fallbackRanch = await db.ranches.filter((r) => !r.deletedAt).first();
-  if (fallbackRanch && isValidGuid(fallbackRanch.id)) {
-    return fallbackRanch.id;
-  }
-
-  return null;
+  const localRanches = await db.ranches.filter((ranch) => !ranch.deletedAt && isValidGuid(ranch.id)).limit(2).toArray();
+  return localRanches.length === 1 ? localRanches[0].id : null;
 }
 
 interface ActiveSessionAuthContext {
@@ -249,52 +230,11 @@ interface ActiveSessionAuthContext {
  * (p. ej. entornos de pruebas unitarias sin auth).
  */
 function readActiveSessionAuthContext(): ActiveSessionAuthContext {
-  const activeDbUserId = DatabaseManager.getActiveUserId();
-  if (typeof window === 'undefined') {
-    return { userId: activeDbUserId, authorizedRanchIds: null };
-  }
-  const rawCandidates: Array<string | null> = [];
-  try {
-    if (window.sessionStorage) {
-      rawCandidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
-    }
-  } catch {
-    // Ignorar
-  }
-  try {
-    if (window.localStorage) {
-      rawCandidates.push(window.localStorage.getItem('farmbovi_session_meta'));
-    }
-  } catch {
-    // Ignorar
-  }
-
-  for (const raw of rawCandidates) {
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw) as {
-        idUsuario?: unknown;
-        ranchos?: Array<{ idRancho?: string }>;
-      };
-      if (typeof parsed.idUsuario !== 'string' || (activeDbUserId && parsed.idUsuario !== activeDbUserId)) continue;
-      const set = new Set<string>();
-      if (Array.isArray(parsed.ranchos)) {
-        for (const r of parsed.ranchos) {
-          if (typeof r?.idRancho === 'string' && isValidGuid(r.idRancho.trim())) {
-            set.add(r.idRancho.trim());
-          }
-        }
-      }
-      return {
-        userId: parsed.idUsuario.trim(),
-        authorizedRanchIds: set
-      };
-    } catch {
-      // Continuar con el siguiente origen
-    }
-  }
-
-  return { userId: activeDbUserId, authorizedRanchIds: null };
+  const session = readSyncSession();
+  return {
+    userId: session?.userId ?? DatabaseManager.getActiveUserId(),
+    authorizedRanchIds: session ? new Set(session.ranchIds) : null
+  };
 }
 
 function formatValidationErrorMessage(result: SyncOperationResultDto): string {
@@ -356,12 +296,31 @@ export const PushSyncEngine = {
   async pushPendingOperations(options?: {
     ignoreReconciliationBackoff?: boolean;
     isSessionStillValid?: () => boolean;
+    cycleOwnsLock?: boolean;
   }): Promise<PushCycleSummary> {
     if (activePushPromise) {
       return await activePushPromise;
     }
 
-    activePushPromise = this.executePushCycle(options).finally(() => {
+    const task = async (): Promise<PushCycleSummary> => {
+      if (options?.cycleOwnsLock) return this.executePushCycle(options);
+      const isCurrent = DatabaseManager.captureContext();
+      const lock = await SyncCrossTabLock.runExclusive(() => this.executePushCycle({
+        ...options,
+        isSessionStillValid: () => isCurrent() && (options?.isSessionStillValid?.() ?? true)
+      }), { userId: DatabaseManager.getActiveUserId() });
+      return lock.value ?? {
+        status: 'already_running',
+        confirmedCount: 0,
+        alreadyProcessedCount: 0,
+        conflictCount: 0,
+        validationErrorCount: 0,
+        transientErrorCount: 0,
+        skippedBlockedByOrderCount: 0
+      };
+    };
+
+    activePushPromise = task().finally(() => {
       activePushPromise = null;
     });
 
@@ -754,6 +713,9 @@ export const PushSyncEngine = {
           summary.alreadyProcessedCount++;
           const idx = unconfirmedEntityOps.findIndex((item) => item.idOperacion === op.idOperacion);
           if (idx !== -1) unconfirmedEntityOps.splice(idx, 1);
+        } else if (outcome === 'DEFERRED_DEPENDENCY') {
+          summary.skippedBlockedByOrderCount++;
+          blockedByEarlierUnconfirmed = true;
         } else if (outcome === 'AUTH_ERROR') {
           summary.authErrorCount = (summary.authErrorCount ?? 0) + 1;
           summary.status = 'auth_required';
@@ -823,6 +785,7 @@ export const PushSyncEngine = {
     | 'AUTH_ERROR'
     | 'OFFLINE_INTERRUPTED'
     | 'NETWORK_DOWN'
+    | 'DEFERRED_DEPENDENCY'
     | 'FOREIGN_RANCH_SKIPPED'
     | 'FOREIGN_USER_SKIPPED'
   > {
@@ -836,16 +799,26 @@ export const PushSyncEngine = {
     let dispatchedToNetwork = false;
 
     try {
+      const entityTable = getEntityTable(op.entidad);
+      const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
+      const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
+      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
+      if (op.tipoOperacion !== 'DELETE') {
+        const dto = SyncHttpClient.serializeOperationDto(op, latestEntity?.remoteId ?? null, resolvedRanchId);
+        const waiting = await hasUnconfirmedPushDependency(
+          op.entidad, op.idEntidad, resolvedRanchId, normalizeBackendPushPayload(dto)
+        );
+        if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
+        if (waiting) return 'DEFERRED_DEPENDENCY';
+      }
+
       const acquired = await OutboxRepository.markInProgress(op.idOperacion);
       if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       if (!acquired) {
         return 'TRANSIENT_ERROR';
       }
 
-      const entityTable = getEntityTable(op.entidad);
-      const latestEntity = entityTable ? await entityTable.get(op.idEntidad) : undefined;
-
-      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
       const effectiveVersionBase =
         op.versionBase !== null && op.versionBase !== undefined
           ? op.versionBase
@@ -875,9 +848,6 @@ export const PushSyncEngine = {
         });
         return 'VALIDATION_ERROR';
       }
-
-      const resolvedRanchId = await resolveOperationRanchId(op, latestEntity);
-      if (!isCurrent()) return 'FOREIGN_USER_SKIPPED';
 
       if (
         authorizedRanchIds !== null &&

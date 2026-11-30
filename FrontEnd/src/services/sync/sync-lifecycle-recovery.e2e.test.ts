@@ -499,6 +499,8 @@ describe('SyncScheduler — Ciclo de vida, recuperación automática, locks, rat
         expiresAt: Date.now() + 30_000
       })
     );
+    SyncCrossTabLock.releaseOwnedLocalLease();
+    expect(SyncCrossTabLock.getActiveLease()?.ownerId).toBe('pestana-hermana-activa');
     const contended = await SyncScheduler.triggerManualSync();
     expect(contended).toBeNull();
     expect(SyncScheduler.getSnapshot().state).not.toBe('error');

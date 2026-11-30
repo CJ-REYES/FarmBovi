@@ -45,6 +45,7 @@ public sealed partial class SincronizacionController(
             [nameof(Animal)] = new(StringComparer.OrdinalIgnoreCase)
             {
                 nameof(Animal.IdLote),
+                nameof(Animal.IdPotrero),
                 nameof(Animal.Arete),
                 nameof(Animal.Raza),
                 nameof(Animal.Sexo),
@@ -61,6 +62,12 @@ public sealed partial class SincronizacionController(
                 nameof(Lote.Nombre),
                 nameof(Lote.Ubicacion),
                 nameof(Lote.Estado)
+            },
+            [nameof(Potrero)] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                nameof(Potrero.Nombre),
+                nameof(Potrero.Ubicacion),
+                nameof(Potrero.Estado)
             },
             [nameof(Rancho)] = new(StringComparer.OrdinalIgnoreCase)
             {
@@ -715,6 +722,22 @@ public sealed partial class SincronizacionController(
         }
 
         db.Add(entidadNueva);
+        if (entidadNueva is Animal { IdPotrero: not null } animalConPotrero)
+        {
+            db.MovimientosAnimales.Add(new MovimientoAnimal
+            {
+                IdAnimal = animalConPotrero.IdAnimal,
+                IdLoteDestino = animalConPotrero.IdLote,
+                IdPotreroDestino = animalConPotrero.IdPotrero,
+                Tipo = "Alta",
+                Fecha = animalConPotrero.FechaIngreso,
+                OrigenExterno = ProcedenciaAnimalCatalog.BuildMovementOriginSummary(
+                    animalConPotrero.Procedencia, animalConPotrero.ProcedenciaDetalle),
+                Motivo = "Registro inicial del animal",
+                IdAutor = idUsuarioJwt,
+                CreadoEn = ahora
+            });
+        }
         if (entidadNueva is Rancho nuevoRancho)
         {
             db.UsuarioRanchos.Add(new UsuarioRancho
@@ -938,8 +961,12 @@ public sealed partial class SincronizacionController(
         var ahora = DateTime.UtcNow;
         if (operacionEstandar == "Actualizar")
         {
-            if (existente is Pesaje { OrigenPesaje: "boviscale_ia" })
-                return this.ForbiddenProblem("El pesaje fue generado por un servicio del servidor.");
+            if (existente is Pesaje { OrigenPesaje: not Pesaje.OrigenManual })
+                return this.ForbiddenProblem("Solo los pesajes de báscula admiten edición manual.");
+
+            if (existente is MovimientoAnimal movOriginal &&
+                (movOriginal.IdPotreroOrigen.HasValue || movOriginal.IdPotreroDestino.HasValue))
+                return this.ForbiddenProblem("El historial de ubicación se registra desde el expediente.");
 
             if (payload.ValueKind != JsonValueKind.Object)
             {
@@ -947,6 +974,7 @@ public sealed partial class SincronizacionController(
                 return this.ValidationError("El payload debe ser un objeto JSON válido para Actualizar.", nameof(OperacionSyncRequest.Payload));
             }
 
+            var potreroAnterior = (existente as Animal)?.IdPotrero;
             try
             {
                 ApplyPartialUpdate(existente, payload);
@@ -969,6 +997,12 @@ public sealed partial class SincronizacionController(
                 if (tx is not null) await tx.RollbackAsync(ct);
                 db.ChangeTracker.Clear();
                 return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
+            }
+
+            if (existente is Animal cambioUbicacion && potreroAnterior != cambioUbicacion.IdPotrero)
+            {
+                db.MovimientosAnimales.Add(FarmDomainValidationService.PastureMovement(
+                    cambioUbicacion, potreroAnterior, idUsuarioJwt, ahora));
             }
         }
         else
@@ -1385,6 +1419,7 @@ public sealed partial class SincronizacionController(
         name.Equals("idAutor", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idAnimal", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idLote", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("idPotrero", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idRancho", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idEventoSanitario", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idTratamiento", StringComparison.OrdinalIgnoreCase) ||
@@ -1452,6 +1487,23 @@ public sealed partial class SincronizacionController(
                     return ForbidRanchMismatch();
                 return null;
 
+            case Potrero p:
+            {
+                if (p.IdRancho != expectedRanchoId)
+                    return ForbidRanchMismatch();
+                p.Nombre = p.Nombre?.Trim() ?? string.Empty;
+                p.Ubicacion = string.IsNullOrWhiteSpace(p.Ubicacion) ? null : p.Ubicacion.Trim();
+                if (p.Nombre.Length is < 1 or > 120)
+                    return this.ValidationError("El nombre del potrero admite entre 1 y 120 caracteres.", "nombre");
+                if (p.Ubicacion?.Length > 250)
+                    return this.ValidationError("La ubicación del potrero admite hasta 250 caracteres.", "ubicacion");
+                if (p.Estado is not ("Activo" or "Inactivo"))
+                    return this.ValidationError("El estado del potrero debe ser Activo o Inactivo.", "estado");
+                if (p.Estado == "Inactivo" && await HasActiveAnimalsInPastureAsync(p.IdPotrero, ct))
+                    return this.ValidationError("Reubica a los animales activos antes de desactivar el potrero.", "estado");
+                return null;
+            }
+
             case Animal a:
             {
                 if (a.IdRancho != expectedRanchoId)
@@ -1466,6 +1518,9 @@ public sealed partial class SincronizacionController(
                     if (!loteOk)
                         return this.ValidationError("El lote asignado al animal no existe o no pertenece al rancho autorizado.", "idLote");
                 }
+                var pastureError = await new FarmDomainValidationService(db).ValidateAnimalPastureAsync(a, ct);
+                if (pastureError is not null)
+                    return this.ValidationError(pastureError, "idPotrero");
                 if (!ProcedenciaAnimalCatalog.TryNormalize(a.Procedencia, out var canonicalProc))
                 {
                     return this.ValidationError("La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.", "procedencia");
@@ -1530,6 +1585,8 @@ public sealed partial class SincronizacionController(
 
             case MovimientoAnimal mov:
             {
+                if (isCreate && string.Equals(mov.Tipo, "CambioPotrero", StringComparison.OrdinalIgnoreCase))
+                    return this.ValidationError("Registra la asignación de potrero en el expediente.", "tipo");
                 mov.Fecha = ApiProblemResults.EnsureUtc(mov.Fecha);
                 if (mov.IdLoteOrigen.HasValue && mov.IdLoteDestino.HasValue &&
                     mov.IdLoteOrigen.Value != Guid.Empty && mov.IdLoteOrigen == mov.IdLoteDestino)
@@ -1570,9 +1627,14 @@ public sealed partial class SincronizacionController(
             case Pesaje pesaje:
             {
                 pesaje.Fecha = ApiProblemResults.EnsureUtc(pesaje.Fecha);
-                var pesoError = FarmDomainValidationService.ValidatePesaje(pesaje.PesoRealKg);
-                if (pesoError is not null)
-                    return this.ValidationError(pesoError, "pesoRealKg");
+                if (pesaje.OrigenPesaje == Pesaje.OrigenManual)
+                {
+                    var pesoError = FarmDomainValidationService.ValidatePesaje(pesaje.PesoRealKg);
+                    if (pesoError is not null)
+                        return this.ValidationError(pesoError, "pesoRealKg");
+                    if (Pesaje.TieneIndiciosHistoricosBoviScale(pesaje.FuenteBascula, pesaje.Observaciones))
+                        return this.ValidationError("Registra el peso medido y la báscula utilizada para crear un pesaje real.", "fuenteBascula");
+                }
 
                 var animalRancho = await db.Animales.AsNoTracking()
                     .Where(a => a.IdAnimal == pesaje.IdAnimal && a.EliminadoEn == null)
@@ -1698,6 +1760,15 @@ public sealed partial class SincronizacionController(
     {
         switch (entity)
         {
+            case MovimientoAnimal mov when mov.IdPotreroOrigen.HasValue || mov.IdPotreroDestino.HasValue:
+                return this.ForbiddenProblem("Los movimientos automáticos del historial de ubicación no admiten eliminación.");
+            case Potrero potrero when await HasActiveAnimalsInPastureAsync(potrero.IdPotrero, ct):
+                return SyncIntegrityConflictProblem(
+                    tipoConflicto: "CONSTRAINT_VIOLATION",
+                    detail: "Reubica a los animales activos antes de eliminar el potrero.",
+                    idOperacion: idOperacion,
+                    entidad: entidadNormalizada,
+                    idRegistro: idRegistro);
             case Lote lote:
             {
                 var hasActiveAnimals = await db.Animales.AsNoTracking()
@@ -1725,7 +1796,8 @@ public sealed partial class SincronizacionController(
                                  && ur.IdUsuario != currentUserId
                                  && ur.FechaBaja == null
                                  && ur.Estado.ToLower() == "activo", ct);
-                if (hasActiveLots || hasActiveAnimals || hasOtherActiveUsers)
+                if (hasActiveLots || hasActiveAnimals || hasOtherActiveUsers || await db.Potreros.AsNoTracking()
+                    .AnyAsync(p => p.IdRancho == rancho.IdRancho && p.EliminadoEn == null, ct))
                 {
                     return SyncIntegrityConflictProblem(
                         tipoConflicto: "CONSTRAINT_VIOLATION",
@@ -1773,6 +1845,10 @@ public sealed partial class SincronizacionController(
                 return null;
         }
     }
+
+    private Task<bool> HasActiveAnimalsInPastureAsync(Guid idPotrero, CancellationToken ct) =>
+        db.Animales.AsNoTracking().AnyAsync(a =>
+            a.IdPotrero == idPotrero && a.EliminadoEn == null && a.Estado == "Activo", ct);
 
     private async Task<IActionResult?> DetectPreCreateConflictAsync(
         string entidadNormalizada,
@@ -1978,6 +2054,7 @@ public sealed partial class SincronizacionController(
         {
             nameof(Animal) => await db.Animales.FindAsync([idRegistro], ct),
             nameof(Lote) => await db.Lotes.FindAsync([idRegistro], ct),
+            nameof(Potrero) => await db.Potreros.FindAsync([idRegistro], ct),
             nameof(Rancho) => await db.Ranchos.FindAsync([idRegistro], ct),
             nameof(EventoSanitario) => await db.EventosSanitarios.FindAsync([idRegistro], ct),
             nameof(Tratamiento) => await db.Tratamientos.FindAsync([idRegistro], ct),
@@ -1995,6 +2072,7 @@ public sealed partial class SincronizacionController(
         {
             nameof(Animal) => await db.Animales.AsNoTracking().FirstOrDefaultAsync(x => x.IdAnimal == idRegistro, ct),
             nameof(Lote) => await db.Lotes.AsNoTracking().FirstOrDefaultAsync(x => x.IdLote == idRegistro, ct),
+            nameof(Potrero) => await db.Potreros.AsNoTracking().FirstOrDefaultAsync(x => x.IdPotrero == idRegistro, ct),
             nameof(Rancho) => await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(x => x.IdRancho == idRegistro, ct),
             nameof(EventoSanitario) => await db.EventosSanitarios.AsNoTracking().FirstOrDefaultAsync(x => x.IdEventoSanitario == idRegistro, ct),
             nameof(Tratamiento) => await db.Tratamientos.AsNoTracking().FirstOrDefaultAsync(x => x.IdTratamiento == idRegistro, ct),
@@ -2019,6 +2097,7 @@ public sealed partial class SincronizacionController(
     {
         nameof(Animal) => new Animal(),
         nameof(Lote) => new Lote(),
+        nameof(Potrero) => new Potrero(),
         nameof(Rancho) => new Rancho(),
         nameof(EventoSanitario) => new EventoSanitario(),
         nameof(Tratamiento) => new Tratamiento(),
@@ -2063,6 +2142,15 @@ public sealed partial class SincronizacionController(
                 if (string.IsNullOrWhiteSpace(l.Estado)) l.Estado = "Activo";
                 l.VersionRegistro = 1;
                 l.EliminadoEn = null;
+                break;
+
+            case Potrero p:
+                p.IdPotrero = targetId;
+                p.IdRancho = request.IdRancho;
+                p.IdAutor = idUsuarioJwt;
+                p.CreadoEn = ahora;
+                p.VersionRegistro = 1;
+                p.EliminadoEn = null;
                 break;
 
             case Rancho r:
@@ -2129,7 +2217,7 @@ public sealed partial class SincronizacionController(
                 pesaje.Fecha = pesaje.Fecha == default ? ahora : ApiProblemResults.EnsureUtc(pesaje.Fecha);
                 if (string.IsNullOrWhiteSpace(pesaje.FuenteBascula)) pesaje.FuenteBascula = "Báscula registrada en campo";
                 if (string.IsNullOrWhiteSpace(pesaje.Responsable)) pesaje.Responsable = "Operador de campo";
-                pesaje.OrigenPesaje = "manual";
+                pesaje.OrigenPesaje = Pesaje.OrigenManual;
                 pesaje.CreadoEn = ahora;
                 pesaje.VersionRegistro = 1;
                 pesaje.EliminadoEn = null;
@@ -2163,6 +2251,7 @@ public sealed partial class SincronizacionController(
         {
             Animal a => a.IdAnimal,
             Lote l => l.IdLote,
+            Potrero p => p.IdPotrero,
             Rancho r => r.IdRancho,
             EventoSanitario e => e.IdEventoSanitario,
             Tratamiento t => t.IdTratamiento,
@@ -2180,6 +2269,7 @@ public sealed partial class SincronizacionController(
         {
             Animal a => a.VersionRegistro,
             Lote l => l.VersionRegistro,
+            Potrero p => p.VersionRegistro,
             Rancho r => r.VersionRegistro,
             EventoSanitario e => e.VersionRegistro,
             Tratamiento t => t.VersionRegistro,
@@ -2198,6 +2288,7 @@ public sealed partial class SincronizacionController(
         {
             case Animal a: a.VersionRegistro = version; break;
             case Lote l: l.VersionRegistro = version; break;
+            case Potrero p: p.VersionRegistro = version; break;
             case Rancho r: r.VersionRegistro = version; break;
             case EventoSanitario e: e.VersionRegistro = version; break;
             case Tratamiento t: t.VersionRegistro = version; break;
@@ -2215,6 +2306,7 @@ public sealed partial class SincronizacionController(
         {
             Animal a => a.EliminadoEn,
             Lote l => l.EliminadoEn,
+            Potrero p => p.EliminadoEn,
             Rancho r => r.EliminadoEn,
             EventoSanitario e => e.EliminadoEn,
             Tratamiento t => t.EliminadoEn,
@@ -2233,6 +2325,7 @@ public sealed partial class SincronizacionController(
         {
             case Animal a: a.EliminadoEn = deletedAt; break;
             case Lote l: l.EliminadoEn = deletedAt; break;
+            case Potrero p: p.EliminadoEn = deletedAt; break;
             case Rancho r: r.EliminadoEn = deletedAt; break;
             case EventoSanitario e: e.EliminadoEn = deletedAt; break;
             case Tratamiento t: t.EliminadoEn = deletedAt; break;
@@ -2252,6 +2345,7 @@ public sealed partial class SincronizacionController(
         {
             "animal" or "animales" or "cattle" => nameof(Animal),
             "lote" or "lotes" or "lots" => nameof(Lote),
+            "potrero" or "potreros" or "pastures" => nameof(Potrero),
             "rancho" or "ranchos" or "ranches" => nameof(Rancho),
             "eventosanitario" or "eventos-sanitarios" or "healthrecords" => nameof(EventoSanitario),
             "tratamiento" or "tratamientos" or "treatments" => nameof(Tratamiento),

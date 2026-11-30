@@ -1,6 +1,9 @@
 import type { Cattle } from '../types/cattle';
+import { hasBoviScaleEvidence } from '../lib/database/weighing-origin';
+import { isScaleWeighing } from '../types/weighing';
 import type {
   AnimalLastWeightSummary,
+  ScaleWeighing,
   Weighing,
   WeighingDelta,
   WeighingInput,
@@ -91,7 +94,7 @@ export function validateWeighingInput(
   }
 
   // Regla 14: Pesaje.pesoRealKg > 0 proviene de báscula.
-  if (!Number.isFinite(pesoRealKg) || pesoRealKg <= 0) {
+  if (!Number.isFinite(pesoRealKg) || Math.round(pesoRealKg * 1000) <= 0) {
     errors.pesoRealKg = 'El peso real de báscula (kg) debe ser un número positivo mayor que cero.';
   } else if (pesoRealKg > WEIGHING_FIELD_LIMITS.pesoMaxKg) {
     errors.pesoRealKg = `El peso no puede exceder ${WEIGHING_FIELD_LIMITS.pesoMaxKg} kg. Verifica la unidad.`;
@@ -120,6 +123,8 @@ export function validateWeighingInput(
     errors.fuenteBascula = 'La fuente o báscula utilizada es obligatoria.';
   } else if (fuenteBascula.length > WEIGHING_FIELD_LIMITS.fuenteBasculaMax) {
     errors.fuenteBascula = `La fuente de báscula no puede exceder ${WEIGHING_FIELD_LIMITS.fuenteBasculaMax} caracteres.`;
+  } else if (hasBoviScaleEvidence(fuenteBascula, observaciones)) {
+    errors.fuenteBascula = 'Registra el peso medido y la báscula utilizada.';
   }
 
   if (!responsable) {
@@ -155,7 +160,7 @@ function compareAsc(a: Weighing, b: Weighing): number {
 }
 
 export interface WeightAnalyticsResult {
-  latestWeighing: Weighing | null;
+  latestWeighing: ScaleWeighing | null;
   deltaByWeighingId: Map<string, WeighingDelta>;
   averageGdpKgDay: number | null;
   evolutionPoints: WeightEvolutionPoint[];
@@ -172,11 +177,12 @@ export function computeWeightAnalytics(
   selectedAnimalId?: string
 ): WeightAnalyticsResult {
   const activeWeighings = weighings
-    .filter((w) => !w.deletedAt && Number.isFinite(w.pesoRealKg) && w.pesoRealKg > 0)
+    .filter(isScaleWeighing)
+    .filter((w) => !w.deletedAt)
     .sort(compareAsc);
 
   const animalById = new Map(animals.map((a) => [a.id, a]));
-  const byAnimal = new Map<string, Weighing[]>();
+  const byAnimal = new Map<string, ScaleWeighing[]>();
   for (const w of activeWeighings) {
     const list = byAnimal.get(w.idAnimal) ?? [];
     list.push(w);

@@ -13,6 +13,8 @@ import {
   isTokenOrExpiryExpired
 } from '../lib/auth-storage';
 import { DatabaseManager, db, LocalDatabaseLockedError } from '../lib/database/db';
+import { getOnlineDomainKey, linkOnlineDomainKey, requireSecureStorage } from '../lib/security/domain-data-key';
+import { setAuthSessionContext } from '../lib/auth-session-context';
 import { MigrationService } from '../lib/database/migration-service';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -46,16 +48,9 @@ const SESSION_ACTIVITY_PREFIX = 'farmbovi_session_activity:';
 const ACTIVE_RANCH_PREFIX = 'farmbovi_active_ranch_';
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_REFRESH_RETRY_MS = 60_000;
+const REVOKED_OFFLINE_SESSION_CODES = new Set(['AUTH_ACCOUNT_INACTIVE', 'AUTH_DEVICE_REVOKED', 'AUTH_SESSION_REVOKED']);
 
-interface PersistedSessionMeta {
-  expiraEn: string;
-  idUsuario: string;
-  nombre: string;
-  correo: string;
-  ranchos: LoginRanchoDto[];
-  fotoPerfilUrl: string | null;
-  configuracion: UserConfig;
-}
+type PersistedSessionMeta = Pick<AuthSession, 'expiraEn' | 'idUsuario'>;
 
 type AuthListener = () => void;
 const listeners = new Set<AuthListener>();
@@ -107,7 +102,6 @@ function readPersistedMeta(): PersistedSessionMeta | null {
     const parsed = JSON.parse(rawMeta) as Partial<PersistedSessionMeta>;
     if (
       typeof parsed.idUsuario !== 'string' ||
-      typeof parsed.nombre !== 'string' ||
       typeof parsed.expiraEn !== 'string'
     ) {
       return null;
@@ -117,15 +111,7 @@ function readPersistedMeta(): PersistedSessionMeta | null {
       clearPersistedMeta();
       return null;
     }
-    return {
-      expiraEn: parsed.expiraEn,
-      idUsuario: parsed.idUsuario,
-      nombre: parsed.nombre,
-      correo: typeof parsed.correo === 'string' ? parsed.correo : '',
-      ranchos: Array.isArray(parsed.ranchos) ? parsed.ranchos : [],
-      fotoPerfilUrl: typeof parsed.fotoPerfilUrl === 'string' ? parsed.fotoPerfilUrl : null,
-      configuracion: normalizeUserConfig(parsed.configuracion)
-    };
+    return { expiraEn: parsed.expiraEn, idUsuario: parsed.idUsuario };
   } catch {
     return null;
   }
@@ -222,6 +208,9 @@ function readStoredSession(): AuthSession | null {
     return {
       token: storedToken ?? '',
       authMode: storedToken ? 'bearer' : 'cookie',
+      nombre: '',
+      correo: '',
+      ranchos: [],
       ...meta
     };
   }
@@ -279,9 +268,9 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
   const remainingMs = expiresMs - Date.now();
   if (remainingMs <= 0) {
     if (next.authMode === 'offline-local') {
-      OfflineUnlockService.markRevalidationRequired(
+      void OfflineUnlockService.markRevalidationRequired(
         'Tu autorización de acceso offline ha caducado. Conéctate a Internet para revalidar.'
-      );
+      ).catch((error) => console.error('No fue posible conservar el bloqueo local.', sanitizeErrorForLog(error)));
       AuthService.logout({ skipServerCall: true });
       return;
     }
@@ -294,9 +283,9 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
     expirationTimerId = null;
     if (currentSession && isSessionExpired(currentSession)) {
       if (currentSession.authMode === 'offline-local') {
-        OfflineUnlockService.markRevalidationRequired(
+        void OfflineUnlockService.markRevalidationRequired(
           'Tu autorización de acceso offline ha caducado. Conéctate a Internet para revalidar.'
-        );
+        ).catch((error) => console.error('No fue posible conservar el bloqueo local.', sanitizeErrorForLog(error)));
         AuthService.logout({ skipServerCall: true });
         return;
       }
@@ -340,9 +329,9 @@ function persistSessionToStorage(next: AuthSession | null): void {
   if (window.sessionStorage) {
     try {
       if (next && next.token) {
-        const sanitizedSession: AuthSession = { ...next, token: '' };
+        const sanitizedSession: PersistedSessionMeta = { idUsuario: next.idUsuario, expiraEn: next.expiraEn };
         window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sanitizedSession));
-      } else if (!next) {
+      } else {
         window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       }
     } catch {
@@ -356,12 +345,7 @@ function persistSessionToStorage(next: AuthSession | null): void {
       if (next) {
         const meta: PersistedSessionMeta = {
           expiraEn: next.expiraEn,
-          idUsuario: next.idUsuario,
-          nombre: next.nombre,
-          correo: next.correo,
-          ranchos: next.ranchos,
-          fotoPerfilUrl: next.fotoPerfilUrl ?? null,
-          configuracion: normalizeUserConfig(next.configuracion)
+          idUsuario: next.idUsuario
         };
         window.localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify(meta));
       } else {
@@ -389,6 +373,7 @@ function notifyAuthListeners(): void {
 function emit(next: AuthSession | null, persist = true): void {
   const previousUserId = currentSession?.idUsuario ?? null;
   currentSession = next;
+  setAuthSessionContext(next);
   if (next && next.authMode !== 'offline-local') {
     needsOnlineRevalidationFlag = false;
   }
@@ -439,10 +424,21 @@ function endServerSession(refreshToken: string | null): Promise<unknown> {
   return request;
 }
 
-async function prepareOnlineAccount(userId: string, epoch: number): Promise<void> {
+async function prepareOnlineAccount(session: AuthSession, epoch: number, retainedKey?: CryptoKey | null): Promise<void> {
   assertAccountEpoch(epoch);
-  const target = DatabaseManager.activateForUser(userId);
-  await MigrationService.importOwnedHistory(target, userId);
+  const userId = session.idUsuario;
+  const key = DatabaseManager.getDataKey(userId) ??
+    await getOnlineDomainKey(userId, session.token || undefined, retainedKey ?? undefined, () => accountEpoch === epoch);
+  assertAccountEpoch(epoch);
+  const target = DatabaseManager.activateForUser(userId, key);
+  try {
+    await target.protectExistingRows();
+    await MigrationService.importOwnedHistory(target, userId);
+    await MigrationService.protectOwnedArchive(target, userId);
+  } catch (error) {
+    if (epoch === accountEpoch) DatabaseManager.lockActiveDatabase();
+    throw error;
+  }
   assertAccountEpoch(epoch);
 }
 
@@ -507,6 +503,7 @@ async function reconcileLocalCacheForUser(
     [
       db.ranches,
       db.lots,
+      db.pastures,
       db.cattle,
       db.weighings,
       db.healthRecords,
@@ -536,7 +533,7 @@ async function reconcileLocalCacheForUser(
       if (unauthorizedRanchIds.length > 0) {
         await db.syncCheckpoints.clear();
         await db.syncMetadata.clear();
-        SyncCrossTabLock.forceReleaseLocalLease();
+        SyncCrossTabLock.releaseOwnedLocalLease();
 
         const unauthorizedSet = new Set(unauthorizedRanchIds);
         const cattleRanchLookup = new Map<string, string | undefined>();
@@ -572,6 +569,7 @@ async function reconcileLocalCacheForUser(
 
         const [
           staleLots,
+          stalePastures,
           staleCattle,
           staleWeighings,
           staleHealth,
@@ -585,6 +583,7 @@ async function reconcileLocalCacheForUser(
           staleJobs
         ] = await Promise.all([
           db.lots.filter((x) => shouldPruneRow('lots', x)).primaryKeys(),
+          db.pastures.filter((x) => shouldPruneRow('pastures', x)).primaryKeys(),
           db.cattle.filter((x) => shouldPruneRow('cattle', x)).primaryKeys(),
           db.weighings.filter((x) => shouldPruneRow('weighings', x)).primaryKeys(),
           db.healthRecords.filter((x) => shouldPruneRow('healthRecords', x)).primaryKeys(),
@@ -605,6 +604,7 @@ async function reconcileLocalCacheForUser(
         ]);
 
         if (staleLots.length > 0) await db.lots.bulkDelete(staleLots);
+        if (stalePastures.length > 0) await db.pastures.bulkDelete(stalePastures);
         if (staleCattle.length > 0) await db.cattle.bulkDelete(staleCattle);
         if (staleWeighings.length > 0) await db.weighings.bulkDelete(staleWeighings);
         if (staleHealth.length > 0) await db.healthRecords.bulkDelete(staleHealth);
@@ -915,7 +915,7 @@ export const AuthService = {
     account: NonNullable<OfflineUnlockOutcome['account']>
   ): Promise<AuthSession> {
     AuthTokenStore.clearAccessToken();
-    DatabaseManager.activateForUser(account.userId);
+    if (!DatabaseManager.getDataKey(account.userId)) throw new LocalDatabaseLockedError();
     const epoch = accountEpoch;
     const localSession = buildOfflineLocalSession(account);
     const downloaded = await this.refreshDownloadedRanchIds();
@@ -936,6 +936,7 @@ export const AuthService = {
       null;
 
     currentSession = localSession;
+    setAuthSessionContext(localSession);
     activeRanchId = preferred;
     this.rememberLastActivityAt(localSession.idUsuario, Date.now());
     needsOnlineRevalidationFlag =
@@ -1015,7 +1016,7 @@ export const AuthService = {
           }
           revokedRanches = Array.isArray(reval.ranchosRevocados) ? reval.ranchosRevocados : [];
           info = {
-            expiraEn: offlineSession.expiraEn,
+            expiraEn: reval.expiraEn ?? offlineSession.expiraEn,
             idUsuario: reval.idUsuario,
             nombre: reval.nombre,
             correo: reval.correo,
@@ -1050,6 +1051,10 @@ export const AuthService = {
       }
 
       const refreshed = buildSessionFromServerInfo(info);
+      const key = DatabaseManager.getDataKey(refreshed.idUsuario);
+      if (!key) return false;
+      await linkOnlineDomainKey(refreshed.idUsuario, key, () => currentSession === offlineSession);
+      if (currentSession !== offlineSession) return false;
       await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
       if (currentSession !== offlineSession) return false;
       emit(refreshed);
@@ -1070,6 +1075,14 @@ export const AuthService = {
       return true;
     } catch (err) {
       if (currentSession === offlineSession && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (err.errorCode && REVOKED_OFFLINE_SESSION_CODES.has(err.errorCode)) {
+          const revoked = OfflineUnlockService.markRevalidationRequired(
+            'El servidor revocó la autorización de acceso de este dispositivo.', offlineSession.idUsuario
+          );
+          closeAccountContext();
+          await revoked;
+          return false;
+        }
         AuthTokenStore.clearAccessToken();
         needsOnlineRevalidationFlag = true;
         await OfflineUnlockService.recordSecurityEvent(
@@ -1154,15 +1167,8 @@ export const AuthService = {
 
       if (epoch !== accountEpoch) return null;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        const offlineSnap = await OfflineUnlockService.initialize(false);
-        if (epoch !== accountEpoch) return null;
-        if (offlineSnap.enrolledAccounts.some((acc) => acc.userId === local.idUsuario) &&
-            !AuthTokenStore.hasValidAccessToken()) {
-          return null;
-        }
-        await prepareOnlineAccount(local.idUsuario, epoch);
-        emit(local);
-        return local;
+        await OfflineUnlockService.initialize(false);
+        return null;
       }
 
       try {
@@ -1178,7 +1184,7 @@ export const AuthService = {
           await OfflineUnlockService.initialize(false);
           return null;
         }
-        await prepareOnlineAccount(refreshed.idUsuario, epoch);
+        await prepareOnlineAccount(refreshed, epoch);
         await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
         assertAccountEpoch(epoch);
         await this.refreshDownloadedRanchIds();
@@ -1201,8 +1207,7 @@ export const AuthService = {
           await OfflineUnlockService.initialize(false);
           return null;
         }
-        await OfflineUnlockService.initialize(true);
-        // Error de red/servidor temporal: mantener sesión offline-first hasta expiración
+        await OfflineUnlockService.initialize(Boolean(currentSession));
         return currentSession;
       }
     })();
@@ -1311,15 +1316,14 @@ export const AuthService = {
       if (!currentSession || !isCurrent()) return false;
 
       const roleByRanch = new Map(currentSession.ranchos.map((r) => [r.idRancho, r.rol]));
-      const syncedList: LoginRanchoDto[] = fullRanches.map((r) => ({
-        idRancho: r.idRancho,
-        nombre: r.nombre,
-        rol: roleByRanch.get(r.idRancho) || 'Admin'
-      }));
+      const syncedList: LoginRanchoDto[] = fullRanches.flatMap((r) => {
+        const rol = roleByRanch.get(r.idRancho);
+        return rol ? [{ idRancho: r.idRancho, nombre: r.nombre, rol }] : [];
+      });
       await reconcileLocalCacheForUser(syncedList);
       if (!currentSession || !isCurrent()) return false;
       emit({ ...currentSession, ranchos: syncedList });
-      return fullRanches.length > 0;
+      return syncedList.length > 0;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         return false;
@@ -1334,15 +1338,18 @@ export const AuthService = {
    * Inicia sesión contra `POST /api/auth/login` delegando todas las validaciones al Backend.
    */
   async login(correo: string, contrasena: string): Promise<LoginFlowResult> {
+    requireSecureStorage();
     const cleanEmail = correo.trim().toLowerCase();
     const idDispositivo = getOrCreateDeviceId();
+    const priorUserId = currentSession?.idUsuario;
+    const priorKey = priorUserId ? DatabaseManager.getDataKey(priorUserId) : null;
 
     const epoch = closeAccountContext();
     if (serverLogout) await serverLogout;
     assertAccountEpoch(epoch);
     const res = await authApi.login({ correo: cleanEmail, contrasena, idDispositivo });
     const session = buildSessionFromLoginResponse(res, cleanEmail);
-    await prepareOnlineAccount(session.idUsuario, epoch);
+    await prepareOnlineAccount(session, epoch, session.idUsuario === priorUserId ? priorKey : null);
     await hydrateRanchesToIndexedDb(session.ranchos, session.idUsuario);
     assertAccountEpoch(epoch);
     await OfflineUnlockService.clearLocalSessionLock(session.idUsuario);
@@ -1380,6 +1387,7 @@ export const AuthService = {
    * Crea el usuario sin iniciar sesión automáticamente para que el usuario ingrese desde Iniciar Sesión.
    */
   async registerUser(input: RegisterUserInput): Promise<RegisterUserResult> {
+    requireSecureStorage();
     const cleanEmail = input.correo.trim().toLowerCase();
     const res = await authApi.register({
       nombre: input.nombre.trim(),
@@ -1481,7 +1489,7 @@ export const AuthService = {
           const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
           if (currentSession && currentSession.idUsuario !== refreshedSession.idUsuario) return false;
           if (await OfflineUnlockService.isLocalSessionLocked(refreshedSession.idUsuario)) return false;
-          await prepareOnlineAccount(refreshedSession.idUsuario, epoch);
+          await prepareOnlineAccount(refreshedSession, epoch);
           if (AuthTokenStore.getRefreshToken() !== refreshToken) return false;
           if (res.refreshToken) AuthTokenStore.setRefreshToken(res.refreshToken);
           emit(refreshedSession);

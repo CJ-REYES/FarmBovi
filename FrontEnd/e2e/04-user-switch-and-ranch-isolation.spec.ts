@@ -150,8 +150,11 @@ test('mantiene el bloqueo local al recargar y conserva el expediente tras desblo
   await page.getByRole('button', { name: 'Desbloquear datos locales' }).click();
   await expect(page.getByRole('heading', { name: /Resumen del Rancho/i })).toBeVisible();
   await expect.poll(persistedLock).toBe(false);
-  expect((await readUserIndexedDb(page, user.idUsuario)).cattle)
-    .toContainEqual(expect.objectContaining({ id: idAnimal, arete, ranchId: user.idRancho }));
+  const persistedAnimal = (await readUserIndexedDb(page, user.idUsuario)).cattle.find((item) => item.id === idAnimal);
+  expect(persistedAnimal).toMatchObject({ id: idAnimal, ranchId: user.idRancho });
+  expect(persistedAnimal).not.toHaveProperty('arete');
+  await page.getByRole('link', { name: /Bovinos/ }).click();
+  await expect(page.getByText(arete)).toBeVisible();
 });
 
 test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Rancho', () => {
@@ -174,6 +177,7 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     await page.locator('#cattle-raza-select').selectOption('Angus');
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    const firstId = new URL(page.url()).pathname.split('/').at(-1);
     await page.goto('/cattle');
     await waitForZeroPendingOutbox(page, userA.idUsuario);
     await expect(page.getByText(areteA)).toBeVisible();
@@ -189,10 +193,10 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
     const pendingId = new URL(page.url()).pathname.split('/').at(-1);
     expect((await readUserIndexedDb(page, userA.idUsuario)).outbox)
-      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, idUsuario: userA.idUsuario, estado: 'pending' }));
+      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, estado: 'pending' }));
 
     // 2. Usuario A cierra sesión desde Mi Perfil
-    await page.goto('/profile');
+    await page.getByRole('link', { name: 'Mi Perfil' }).click();
     await page.getByRole('button', { name: 'Cerrar sesión', exact: true }).click();
     await page.waitForURL('**/login');
     await setNetworkOnlineState(context, [page], true);
@@ -206,11 +210,11 @@ test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Ranc
     await expect(page.getByText(areteA)).toHaveCount(0);
     const snapB = await readUserIndexedDb(page, userB.idUsuario);
     expect(snapB.dbName).toBe(`FarmBoviLocalDB_${userB.idUsuario}`);
-    expect(snapB.cattle.some((c) => c.arete === areteA)).toBe(false);
+    expect(snapB.cattle.some((c) => c.id === firstId)).toBe(false);
     expect(snapB.cattle.some((c) => c.id === pendingId)).toBe(false);
     expect(snapB.outbox.some((op) => op.idEntidad === pendingId)).toBe(false);
     expect((await readUserIndexedDb(page, userA.idUsuario)).outbox)
-      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, idUsuario: userA.idUsuario, estado: 'pending' }));
+      .toContainEqual(expect.objectContaining({ idEntidad: pendingId, estado: 'pending' }));
 
     // Usuario B crea su propio animal en Rancho B
     await page.goto('/cattle/new');

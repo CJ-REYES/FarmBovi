@@ -107,8 +107,32 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
                 return "El lote asignado debe pertenecer al mismo rancho del animal.";
         }
 
-        return null;
+        return await ValidateAnimalPastureAsync(animal, ct);
     }
+
+    public async Task<string?> ValidateAnimalPastureAsync(Animal animal, CancellationToken ct)
+    {
+        if (animal.IdPotrero is not { } pastureId)
+            return null;
+
+        var available = await db.Potreros.AsNoTracking().AnyAsync(
+            p => p.IdPotrero == pastureId && p.IdRancho == animal.IdRancho &&
+                 p.Estado == "Activo" && p.EliminadoEn == null, ct);
+        return available ? null : "El potrero asignado no está disponible en el rancho del animal.";
+    }
+
+    public static MovimientoAnimal PastureMovement(
+        Animal animal, Guid? previousPastureId, Guid actorId, DateTime now) => new()
+    {
+        IdAnimal = animal.IdAnimal,
+        IdPotreroOrigen = previousPastureId,
+        IdPotreroDestino = animal.IdPotrero,
+        Tipo = "CambioPotrero",
+        Fecha = now,
+        Motivo = "Actualización de ubicación en el expediente",
+        IdAutor = actorId,
+        CreadoEn = now
+    };
 
     internal async Task<string?> ValidateOriginParentsAsync(
         Animal animal, ProcedenciaAnimal procedencia, ProcedenciaDetalleDto? detail, CancellationToken ct)
@@ -363,10 +387,12 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
     }
 
     // Regla 14: Pesaje.pesoRealKg > 0 proviene de báscula y nunca se sustituye con EstimacionPeso.
-    public static string? ValidatePesaje(decimal pesoRealKg) =>
-        pesoRealKg <= 0
+    public static string? ValidatePesaje(decimal? pesoRealKg) =>
+        pesoRealKg is null or <= 0 || decimal.Round(pesoRealKg.Value, 3) <= 0
             ? "El peso real de báscula (pesoRealKg) debe ser mayor que cero."
-            : null;
+            : pesoRealKg > 2500
+                ? "El peso real de báscula (pesoRealKg) no puede exceder 2500 kg."
+                : null;
 
     private static readonly HashSet<string> SexosMachoRepro = new(StringComparer.OrdinalIgnoreCase)
     {

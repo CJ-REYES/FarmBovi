@@ -1,3 +1,5 @@
+import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
+import { getOnlineDomainKey } from '../lib/security/domain-data-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
@@ -42,6 +44,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
 
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
     Object.defineProperty(window.navigator, 'userAgent', {
       configurable: true,
@@ -50,7 +53,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     window.sessionStorage.clear();
     window.localStorage.clear();
     AuthService.logout({ skipServerCall: true });
-    DatabaseManager.activateForUser(USER_ID);
+    const active = DatabaseManager.activateForUser(USER_ID, await getOnlineDomainKey(USER_ID));
+    await active.protectExistingRows();
     await Promise.all([
       db.ranches.clear(),
       db.cattle.clear(),

@@ -1147,13 +1147,13 @@ async function renderIndividualAnimalPage(
     ...filters,
     animalId: animal.id,
     categoria: '',
-    potreroId: ''
+    loteId: ''
   });
 
   const category = animalReports.animalCategoryById[animal.id] || 'Sin clasificar';
   const lotLabel = animal.idLote
-    ? animalReports.lotNameById[animal.idLote] || `Potrero (${animal.idLote.slice(0, 8)})`
-    : 'Sin potrero asignado';
+    ? animalReports.lotNameById[animal.idLote] || `Lote (${animal.idLote.slice(0, 8)})`
+    : 'Sin lote asignado';
   const ageText = animal.fechaNacimiento ? calculateAnimalAge(animal.fechaNacimiento) : 'No registrada';
 
   drawPageHeader(doc, {
@@ -1269,7 +1269,7 @@ async function renderIndividualAnimalPage(
     ['Nacimiento', formatDateShort(animal.fechaNacimiento)],
     ['Fecha de ingreso', formatDateShort(animal.fechaIngreso)],
     ['Procedencia', animal.procedencia || 'No registrada'],
-    ['Potrero / Lote', lotLabel],
+    ['Lote', lotLabel],
     [
       'Ultimo peso real',
       animalReports.kpis.pesoPromedioKg !== null
@@ -1347,7 +1347,7 @@ async function renderIndividualAnimalPage(
       maxBars: 4,
       footerNote:
         animalReports.alimentacion.totalActividades > 0
-          ? `Por potrero: ${animalReports.alimentacion.porLote} | Individuales: ${animalReports.alimentacion.porAnimal}`
+          ? `Por lote: ${animalReports.alimentacion.porLote} | Individuales: ${animalReports.alimentacion.porAnimal}`
           : undefined
     }
   );
@@ -1540,7 +1540,7 @@ function drawLotAnimalsSummaryTable(
     if (cursorY + rowH > PAGE_H - 16) {
       doc.addPage();
       drawPageHeader(doc, {
-        title: `Lote / Potrero: ${opts.lotName} (Continuacion)`,
+        title: `Lote: ${opts.lotName} (Continuacion)`,
         subtitle: `Listado completo de animales del lote (${animals.length} cabezas)`,
         ranchName: opts.ranchName,
         rightBadge: 'RESUMEN DE LOTE',
@@ -1641,20 +1641,20 @@ export const ReportsPdfService = {
    */
   async generateLotReportPdf(
     dataset: ReportDataset,
-    potreroId: string,
+    loteId: string,
     filters: ReportFilters = INITIAL_REPORT_FILTERS,
     context?: PdfGenerationContext
   ): Promise<PdfGenerationResult> {
-    const isUnassigned = potreroId === UNASSIGNED_LOT_FILTER_VALUE;
+    const isUnassigned = loteId === UNASSIGNED_LOT_FILTER_VALUE;
     const lot: Lot | undefined = isUnassigned
       ? undefined
-      : dataset.lots.find((l) => l.id === potreroId || l.idLote === potreroId);
+      : dataset.lots.find((l) => l.id === loteId || l.idLote === loteId);
 
     if (!isUnassigned && !lot) {
       throw new Error('El potrero o lote seleccionado no existe en el conjunto de datos actual.');
     }
 
-    const lotName = isUnassigned ? 'Sin potrero asignado' : lot!.nombre;
+    const lotName = isUnassigned ? 'Sin lote asignado' : lot!.nombre;
     const lotSubtitle = isUnassigned
       ? `Animales sin asignacion de potrero | ${buildFilterLabel(filters)}`
       : `${lot!.ubicacion ? `Ubicacion: ${lot!.ubicacion} | ` : ''}Estado: ${lot!.estado} | ${buildFilterLabel(filters)}`;
@@ -1662,7 +1662,7 @@ export const ReportsPdfService = {
     const lotFilters: ReportFilters = {
       ...filters,
       animalId: '',
-      potreroId
+      loteId
     };
     const lotReports = ReportsService.computeReports(dataset, lotFilters);
     const { genealogy, media, ranchName } = await resolveDefaultContext(dataset, context);
@@ -1914,12 +1914,12 @@ export const ReportsPdfService = {
       51,
       halfW,
       60,
-      reports.porPotrero,
+      reports.porLote,
       {
-        title: 'Animales por Potrero',
-        badge: `${reports.porPotrero.length} grupos`,
+        title: 'Animales por Lote',
+        badge: `${reports.porLote.length} grupos`,
         barColor: COLORS.forest,
-        emptyText: 'Sin distribucion por potrero.',
+        emptyText: 'Sin distribucion por lote.',
         maxBars: 6
       }
     );

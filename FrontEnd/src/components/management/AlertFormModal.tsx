@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { Cattle, RanchOption } from '../../types/cattle';
@@ -274,12 +275,9 @@ export default function AlertFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="alert-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="alert-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto"
@@ -495,7 +493,7 @@ export default function AlertFormModal({
                   [
                     { id: 'rancho', label: 'General del Rancho' },
                     { id: 'animal', label: 'Por Animal' },
-                    { id: 'lote', label: 'Por Potrero / Lote' }
+                    { id: 'lote', label: 'Por Lote' }
                   ] as const
                 ).map((tab) => (
                   <button
@@ -540,7 +538,7 @@ export default function AlertFormModal({
                   htmlFor="alert-lote"
                   className="block text-[13px] font-semibold text-brand-slate mb-1.5"
                 >
-                  Potrero / Lote
+                  Lote
                 </label>
                 <select
                   id="alert-lote"
@@ -561,7 +559,7 @@ export default function AlertFormModal({
                       : 'border-border-light focus:border-brand-primary'
                   }`}
                 >
-                  <option value="">Selecciona un potrero o lote</option>
+                  <option value="">Selecciona un lote</option>
                   {scopedLots.map((lot) => (
                     <option key={lot.id} value={lot.id}>
                       {lot.nombre}
@@ -704,6 +702,6 @@ export default function AlertFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

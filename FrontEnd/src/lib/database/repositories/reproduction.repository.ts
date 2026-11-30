@@ -42,7 +42,7 @@ export interface ReproductionQueryOptions {
 
 class ReproductionTransactionalRepository extends BaseTransactionalRepository<LocalReproductionRecord> {
   constructor() {
-    super('reproductionRecords', db.reproductionRecords);
+    super('reproductionRecords');
   }
 
   async getAllWithOptions(options?: ReproductionQueryOptions): Promise<LocalReproductionRecord[]> {
@@ -62,8 +62,9 @@ class ReproductionTransactionalRepository extends BaseTransactionalRepository<Lo
       items = items.filter((r) => Boolean(r.ranchId && allowed.has(r.ranchId)));
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
-      items = items.filter((r) => !r.deletedAt);
+      items = items.filter((r) => !r.deletedAt && !r.scopeRemoved);
     }
 
     if (options?.tipo && options.tipo.trim().length > 0) {

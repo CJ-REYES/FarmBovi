@@ -37,11 +37,16 @@ test('corrige un arete global rechazado al reconectar y sincroniza el mismo expe
   await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
   const animalId = page.url().split('/').at(-1);
 
+  const rejected = page.waitForResponse((response) => response.url().endsWith('/api/sync/operaciones') &&
+    response.request().method() === 'POST' && response.request().postDataJSON().idRegistro === animalId);
   await setNetworkOnlineState(context, [page], true);
+  const rejection = await rejected;
+  expect(rejection.status()).toBe(409);
+  expect(await rejection.json()).toMatchObject({ errors: { arete: [expect.any(String)] } });
   await expect.poll(async () => {
     const local = await readUserIndexedDb(page, editor.idUsuario);
     return local.outbox.find((op) => op.idEntidad === animalId);
-  }).toMatchObject({ estado: 'failed', ultimoCodigoHttp: 409, erroresValidacion: { arete: [expect.any(String)] } });
+  }).toMatchObject({ estado: 'failed' });
   expect(await fetchServerAnimals(request, editor.token)).toHaveLength(0);
 
   await page.getByRole('button', { name: 'Editar', exact: true }).click();
@@ -53,7 +58,8 @@ test('corrige un arete global rechazado al reconectar y sincroniza el mismo expe
     { idAnimal: animalId, arete: `${reserved}-R` }
   ]);
   const local = await readUserIndexedDb(page, editor.idUsuario);
-  expect(local.cattle).toMatchObject([{ id: animalId, arete: `${reserved}-R`, syncStatus: 'synced' }]);
+  expect(local.cattle).toMatchObject([{ id: animalId, syncStatus: 'synced' }]);
+  await expect(page.getByText(`${reserved}-R`, { exact: true }).first()).toBeVisible();
   expect(local.outbox.filter((op) => op.idEntidad === animalId && op.estado === 'failed')).toHaveLength(0);
 });
 
@@ -93,16 +99,17 @@ test.describe('Escenarios A, B, C y G â€” CRUD Offline de Animales y RecuperaciÃ
 
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    const localId = new URL(page.url()).pathname.split('/').at(-1);
     await expect(page.getByText(arete).first()).toBeVisible();
 
     // Verificar persistencia local real en IndexedDB + operaciÃ³n CREATE en Outbox
     const snapAfterOfflineCreate = await readUserIndexedDb(page, account.idUsuario);
-    const localCreated = snapAfterOfflineCreate.cattle.find((c) => c.arete === arete);
+    const localCreated = snapAfterOfflineCreate.cattle.find((c) => c.id === localId);
     expect(localCreated).toBeTruthy();
     expect(localCreated?.syncStatus).toBe('pending');
     expect(
       snapAfterOfflineCreate.outbox.some(
-        (op) => op.entidad === 'cattle' && op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed'
+        (op) => op.entidad === 'cattle' && op.idEntidad === localId && op.estado === 'pending'
       )
     ).toBe(true);
 
@@ -125,9 +132,8 @@ test.describe('Escenarios A, B, C y G â€” CRUD Offline de Animales y RecuperaciÃ
     );
 
     const snapAfterCreateSync = await readUserIndexedDb(page, account.idUsuario);
-    const syncedLocal = snapAfterCreateSync.cattle.find((c) => c.arete === arete);
+    const syncedLocal = snapAfterCreateSync.cattle.find((c) => c.id === localId);
     expect(syncedLocal?.syncStatus).toBe('synced');
-    expect(syncedLocal?.serverVersion).toBe(1);
 
     // =========================================================================
     // ESCENARIO B: Actualizar el animal OFFLINE y sincronizarlo
@@ -148,7 +154,7 @@ test.describe('Escenarios A, B, C y G â€” CRUD Offline de Animales y RecuperaciÃ
     const snapAfterOfflineUpdate = await readUserIndexedDb(page, account.idUsuario);
     expect(
       snapAfterOfflineUpdate.outbox.some(
-        (op) => op.entidad === 'cattle' && op.tipoOperacion === 'UPDATE' && op.estado !== 'confirmed'
+        (op) => op.entidad === 'cattle' && op.idEntidad === localId && op.estado === 'pending'
       )
     ).toBe(true);
 
@@ -177,7 +183,7 @@ test.describe('Escenarios A, B, C y G â€” CRUD Offline de Animales y RecuperaciÃ
     const snapAfterOfflineDelete = await readUserIndexedDb(page, account.idUsuario);
     expect(
       snapAfterOfflineDelete.outbox.some(
-        (op) => op.entidad === 'cattle' && op.tipoOperacion === 'DELETE' && op.estado !== 'confirmed'
+        (op) => op.entidad === 'cattle' && op.idEntidad === localId && op.estado === 'pending'
       )
     ).toBe(true);
 

@@ -59,16 +59,20 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       // Crear un animal offline para comprobar que la actualización del SW conserva intactos IndexedDB y Outbox
       const areteSw = `SW-KEEP-${Date.now().toString().slice(-5)}`;
       await page.goto('/cattle/new');
+      await expect(page.locator('#cattle-arete')).toBeVisible();
       await setNetworkOnlineState(context, [page], false);
       await page.locator('#cattle-arete').fill(areteSw);
       await page.locator('#cattle-sexo').selectOption('Hembra');
       await page.locator('#cattle-raza-select').selectOption('Angus');
       await page.getByRole('button', { name: /Registrar Animal/i }).click();
       await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+      const animalId = new URL(page.url()).pathname.split('/').at(-1);
 
       // Verificar en IndexedDB que el animal offline y su operación Outbox fueron guardados antes de actualizar SW
       const preUpdateSnap = await readUserIndexedDb(page, account.idUsuario);
-      expect(preUpdateSnap.cattle.some((c) => c.arete === areteSw)).toBe(true);
+      const storedAnimal = preUpdateSnap.cattle.find((c) => c.id === animalId);
+      expect(storedAnimal).toMatchObject({ _ganabiviEncrypted: { version: 1 } });
+      expect(storedAnimal).not.toHaveProperty('arete');
       expect(
         preUpdateSnap.outbox.some((op) => op.entidad === 'cattle' && op.estado !== 'confirmed')
       ).toBe(true);
@@ -142,7 +146,9 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
 
       // Verificar que el registro sobrevivió en IndexedDB tras la actualización + recarga del SW y existe en MariaDB
       const postUpdateSnap = await readUserIndexedDb(page, account.idUsuario);
-      expect(postUpdateSnap.cattle.some((c) => c.arete === areteSw)).toBe(true);
+      expect(postUpdateSnap.cattle.some((c) => c.id === animalId)).toBe(true);
+      await page.getByRole('link', { name: 'Bovinos' }).click();
+      await expect(page.getByText(areteSw)).toBeVisible();
       const serverAnimals = await fetchServerAnimals(request, account.token);
       expect(serverAnimals.some((a) => a.arete === areteSw)).toBe(true);
     } finally {
@@ -156,7 +162,14 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     request
   }) => {
     const account = await provisionIsolatedAccount(request, { prefix: 'long-off' });
+    const startedAt = Date.now() - 6 * 60 * 60 * 1000;
+    await page.clock.setFixedTime(startedAt);
     await loginViaUi(page, account.correo, account.contrasena);
+    await page.goto('/profile');
+    await page.getByLabel('PIN local (6-12 dígitos)').fill('482913');
+    await page.getByLabel('Confirmar PIN').fill('482913');
+    await page.getByRole('button', { name: 'Activar desbloqueo offline' }).click();
+    await expect(page.getByRole('button', { name: 'Bloquear ahora' })).toBeVisible();
 
     await expect
       .poll(
@@ -173,6 +186,8 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     await page.goto('/lots');
     await page.goto('/cattle');
     await waitForZeroPendingOutbox(page, account.idUsuario);
+    await page.goto('/lots');
+    await expect(page.getByRole('heading', { name: /Gestión de (?:Lotes|Potreros)/i })).toBeVisible();
 
     // =========================================================================
     // ESCENARIO M: Trabajo prolongado (+6 horas simuladas) sin conexión
@@ -180,71 +195,65 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     await setNetworkOnlineState(context, [page], false);
 
     const suffix = Date.now().toString().slice(-5);
-    const lotName = `Potrero Offline ${suffix}`;
+    const lotName = `Lote Offline ${suffix}`;
+    const pastureName = `Potrero Offline ${suffix}`;
     const arete1 = `H6-A-${suffix}`;
     const arete2 = `H6-B-${suffix}`;
 
     // 1. Crear Lote offline
-    await page.goto('/lots');
-    await page.getByRole('button', { name: /Crear Potrero|Nuevo Potrero/i }).first().click();
-    const lotDialog = page.getByRole('dialog');
-    await lotDialog.getByLabel(/Nombre del Potrero/i).fill(lotName);
-    await lotDialog.getByRole('button', { name: /Crear Potrero/i }).click();
+    await page.getByRole('button', { name: 'Crear Lote', exact: true }).first().click();
+    const lotDialog = page.getByRole('dialog', { name: 'Registrar Lote' });
+    await lotDialog.getByLabel(/Nombre del Lote/i).fill(lotName);
+    await lotDialog.getByRole('button', { name: 'Crear Lote' }).click();
     await expect(lotDialog).toBeHidden();
     await expect(page.getByText(lotName)).toBeVisible();
 
+    await page.getByRole('button', { name: 'Crear potrero', exact: true }).click();
+    const pastureDialog = page.getByRole('dialog', { name: 'Nuevo potrero' });
+    await pastureDialog.getByLabel('Nombre del potrero').fill(pastureName);
+    await pastureDialog.getByRole('button', { name: 'Guardar potrero' }).click();
+    await expect(pastureDialog).toBeHidden();
+    await expect(page.getByText(pastureName)).toBeVisible();
+
     // 2. Crear 2 animales offline (vinculados al nuevo lote creado offline!)
-    await page.goto('/cattle/new');
+    await page.getByRole('link', { name: 'Bovinos' }).click();
+    await page.locator('a[href="/cattle/new"]').first().click();
     await page.locator('#cattle-arete').fill(arete1);
     await page.locator('#cattle-sexo').selectOption('Hembra');
     await page.locator('#cattle-raza-select').selectOption('Angus');
     await page.locator('#cattle-lote').selectOption({ label: lotName });
+    const pastureId = await page.locator('#cattle-potrero').selectOption({ label: pastureName });
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
 
-    await page.goto('/cattle/new');
+    await page.getByRole('link', { name: 'Bovinos' }).click();
+    await page.locator('a[href="/cattle/new"]').first().click();
     await page.locator('#cattle-arete').fill(arete2);
     await page.locator('#cattle-sexo').selectOption('Macho');
     await page.locator('#cattle-raza-select').selectOption('Brahman');
     await page.locator('#cattle-lote').selectOption({ label: lotName });
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
-    await page.goto('/cattle');
+    await page.getByRole('link', { name: 'Bovinos' }).click();
 
-    // 3. Simular paso de 6 horas sin conexión en las marcas temporales del Outbox real y recargar OFFLINE
+    // 3. Adelantar el reloj de la aplicación seis horas y recargar offline.
     const beforeReloadSnap = await readUserIndexedDb(page, account.idUsuario);
-    await page.evaluate(async (targetDbName) => {
-      const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open(targetDbName);
-        req.onerror = () => reject(req.error);
-        req.onsuccess = () => resolve(req.result);
-      });
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction('outbox', 'readwrite');
-        const store = tx.objectStore('outbox');
-        const getAllReq = store.getAll();
-        getAllReq.onsuccess = () => {
-          for (const op of (getAllReq.result as Array<Record<string, unknown>>) || []) {
-            if (op.estado !== 'confirmed') {
-              store.put({ ...op, fechaCreacion: sixHoursAgo });
-            }
-          }
-        };
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      db.close();
-    }, beforeReloadSnap.dbName);
+    const operationIds = beforeReloadSnap.outbox.filter((op) => op.estado !== 'confirmed').map((op) => op.idOperacion);
+    expect(operationIds).toHaveLength(4);
+    await page.clock.setFixedTime(startedAt + 6 * 60 * 60 * 1000);
 
     // Recargar la SPA estando SIN CONEXIÓN (el Service Worker sirve el App Shell precacheado)
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveURL(/\/unlock$/);
+    await page.getByLabel(/PIN local/i).fill('482913');
+    await page.getByRole('button', { name: 'Desbloquear datos locales' }).click();
+    await page.getByRole('link', { name: 'Bovinos' }).click();
     await expect(page.getByText(arete1)).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(arete2)).toBeVisible();
 
     const offlineSnap = await readUserIndexedDb(page, account.idUsuario);
     const queuedBeforeReconnect = offlineSnap.outbox.filter((op) => op.estado !== 'confirmed');
-    expect(queuedBeforeReconnect.length).toBeGreaterThanOrEqual(3); // 1 lote + 2 animales
+    expect(queuedBeforeReconnect.map((op) => op.idOperacion)).toEqual(operationIds);
 
     // =========================================================================
     // ESCENARIO N: Reconectar y recuperar todas las operaciones en orden topológico
@@ -265,6 +274,8 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     const syncedA1 = serverAnimals.find((a) => a.arete === arete1);
     const syncedA2 = serverAnimals.find((a) => a.arete === arete2);
     expect(syncedA1?.idLote).toBe(syncedLot?.idLote);
+    expect(syncedA1?.idPotrero).toBe(pastureId[0]);
     expect(syncedA2?.idLote).toBe(syncedLot?.idLote);
+    expect(syncedA2?.idPotrero).toBeNull();
   });
 });

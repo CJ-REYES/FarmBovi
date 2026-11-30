@@ -443,7 +443,9 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 "ExpandAnimalProcedenciaCatalog",
                 "HardenDatabaseIntegrityAndAudit",
                 "InitialMySqlModels",
-                "ReservePurgedAnimalEarTags"
+                "ReservePurgedAnimalEarTags",
+                "SeparateBoviScaleWeights",
+                "SeparatePasturesFromLots"
             ],
             migrationTypes);
 

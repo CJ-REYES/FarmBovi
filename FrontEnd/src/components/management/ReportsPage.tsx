@@ -29,6 +29,7 @@ import {
   X
 } from 'lucide-react';
 import { useConnectivity } from '../../hooks/useConnectivity';
+import { useAuth } from '../../hooks/useAuth';
 import {
   buildReportCsv,
   buildReportJson,
@@ -42,6 +43,7 @@ import {
   REPORT_BACKEND_DEPENDENCIES,
   REPORT_CATEGORIES,
   UNASSIGNED_LOT_FILTER_VALUE,
+  UNASSIGNED_PASTURE_FILTER_VALUE,
   type ReportDataset,
   type ReportExportSection,
   type ReportFilters
@@ -64,6 +66,7 @@ function formatShortDate(raw: string | null | undefined): string {
 export default function ReportsPage() {
   const navigate = useNavigate();
   const { isOnline } = useConnectivity();
+  const { activeRanchId } = useAuth();
 
   const [dataset, setDataset] = useState<ReportDataset | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -82,7 +85,7 @@ export default function ReportsPage() {
     let active = true;
     void (async () => {
       try {
-        const next = await ReportsService.loadDataset({ includeDeleted: false });
+        const next = await ReportsService.loadDataset({ includeDeleted: false, ranchId: activeRanchId ?? undefined });
         if (active) {
           setDataset(next);
           setErrorMsg(null);
@@ -104,7 +107,7 @@ export default function ReportsPage() {
     return () => {
       active = false;
     };
-  }, [refreshTick]);
+  }, [activeRanchId, refreshTick]);
 
   const handleRefresh = useCallback(() => {
     setLoading(true);
@@ -130,6 +133,7 @@ export default function ReportsPage() {
     if (filters.fechaHasta) count += 1;
     if (filters.animalId) count += 1;
     if (filters.categoria) count += 1;
+    if (filters.loteId) count += 1;
     if (filters.potreroId) count += 1;
     return count;
   }, [filters]);
@@ -168,7 +172,7 @@ export default function ReportsPage() {
   const effectivePdfAnimalId = pdfAnimalId || filters.animalId || dataset?.cattle[0]?.id || '';
   const effectivePdfLotId =
     pdfLotId ||
-    filters.potreroId ||
+    filters.loteId ||
     dataset?.lots[0]?.idLote ||
     (dataset && dataset.cattle.some((c) => !c.idLote) ? UNASSIGNED_LOT_FILTER_VALUE : '');
 
@@ -204,7 +208,7 @@ export default function ReportsPage() {
         );
       } else if (type === 'lote') {
         if (!effectivePdfLotId) {
-          throw new Error('Selecciona un lote o potrero para generar el reporte por lote en PDF.');
+          throw new Error('Selecciona un lote para generar el reporte por lote en PDF.');
         }
         result = await ReportsPdfService.generateLotReportPdf(
           dataset,
@@ -366,7 +370,7 @@ export default function ReportsPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div>
             <label
               htmlFor="report-filter-from"
@@ -460,21 +464,36 @@ export default function ReportsPage() {
               htmlFor="report-filter-lot"
               className="block text-[11px] font-bold uppercase tracking-wider text-brand-slate/65 mb-1"
             >
-              Potrero / Lote
+              Lote
             </label>
             <select
               id="report-filter-lot"
-              value={filters.potreroId}
-              onChange={(e) => setFilters((prev) => ({ ...prev, potreroId: e.target.value }))}
+              value={filters.loteId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, loteId: e.target.value }))}
               className="w-full h-[38px] px-3 rounded-lg bg-surface-app border border-border-light text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
-              <option value="">Todos los potreros</option>
-              <option value={UNASSIGNED_LOT_FILTER_VALUE}>Sin potrero asignado</option>
+              <option value="">Todos los lotes</option>
+              <option value={UNASSIGNED_LOT_FILTER_VALUE}>Sin lote asignado</option>
               {(dataset?.lots ?? []).map((lot) => (
                 <option key={lot.id} value={lot.idLote}>
                   {lot.nombre}
                 </option>
               ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="report-filter-pasture" className="block text-[11px] font-bold uppercase tracking-wider text-brand-slate/65 mb-1">
+              Potrero
+            </label>
+            <select
+              id="report-filter-pasture"
+              value={filters.potreroId ?? ''}
+              onChange={(e) => setFilters((prev) => ({ ...prev, potreroId: e.target.value }))}
+              className="w-full min-h-11 px-3 rounded-lg bg-surface-app border border-border-light text-[13px] text-brand-slate"
+            >
+              <option value="">Todos los potreros</option>
+              <option value={UNASSIGNED_PASTURE_FILTER_VALUE}>Sin potrero asignado</option>
+              {(dataset?.pastures ?? []).map((pasture) => <option key={pasture.id} value={pasture.id}>{pasture.nombre}</option>)}
             </select>
           </div>
         </div>
@@ -653,12 +672,12 @@ export default function ReportsPage() {
                 </div>
               </div>
 
-              {/* Reporte Completo por Lote / Potrero en PDF */}
+              {/* Reporte Completo por Lote en PDF */}
               <div className="p-4 rounded-xl bg-surface-app border border-border-light space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-brand-forest font-bold text-[14px]">
                     <Layers size={16} className="text-brand-primary" />
-                    <span>Reporte Completo por Lote / Potrero (PDF)</span>
+                    <span>Reporte Completo por Lote (PDF)</span>
                   </div>
                   {effectivePdfLotId && (
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-brand-primary/10 text-brand-primary">
@@ -673,7 +692,7 @@ export default function ReportsPage() {
                 </p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <select
-                    aria-label="Lote o potrero para reporte PDF"
+                    aria-label="Lote para reporte PDF"
                     value={effectivePdfLotId}
                     onChange={(e) => setPdfLotId(e.target.value)}
                     disabled={
@@ -688,7 +707,7 @@ export default function ReportsPage() {
                       </option>
                     ))}
                     {(dataset?.cattle.some((c) => !c.idLote) ?? false) && (
-                      <option value={UNASSIGNED_LOT_FILTER_VALUE}>Sin potrero asignado</option>
+                      <option value={UNASSIGNED_LOT_FILTER_VALUE}>Sin lote asignado</option>
                     )}
                   </select>
                   <button
@@ -740,7 +759,7 @@ export default function ReportsPage() {
                 data-testid="kpi-categorias-potreros"
                 className="text-3xl font-condensed font-bold text-brand-forest mt-1.5 tabular-nums"
               >
-                {reports.porCategoria.length} / {reports.porPotrero.length}
+                {reports.porCategoria.length} / {reports.porLote.length}
               </p>
               <p className="text-[12px] text-brand-slate/65 mt-1 truncate">
                 {reports.porCategoria[0]
@@ -873,7 +892,7 @@ export default function ReportsPage() {
             </article>
           </section>
 
-          {/* Fila 1: Animales por Categoría + Animales por Potrero */}
+          {/* Fila 1: Animales por Categoría + Animales por Lote */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <section className="bg-surface-white border border-border-light rounded-xl shadow-sm overflow-hidden flex flex-col">
               <div className="px-5 py-4 border-b border-border-light bg-surface-app/30 flex items-center justify-between gap-2">
@@ -899,13 +918,22 @@ export default function ReportsPage() {
             <section className="bg-surface-white border border-border-light rounded-xl shadow-sm overflow-hidden flex flex-col">
               <div className="px-5 py-4 border-b border-border-light bg-surface-app/30 flex items-center justify-between gap-2">
                 <h2 className="font-bold text-[16px] text-brand-slate flex items-center gap-2">
-                  <MapPin size={18} className="text-brand-primary" /> Animales por Potrero
+                  <MapPin size={18} className="text-brand-primary" /> Animales por Lote
                 </h2>
                 <span className="text-[12px] text-brand-slate/65 font-semibold">
                   {reports.kpis.totalAnimales} total
                 </span>
               </div>
               <div className="p-5 flex-1">
+                <HorizontalBarChart
+                  items={reports.porLote}
+                  emptyTitle="Sin distribución por lote"
+                  emptyMessage="No se encontraron animales para los criterios seleccionados."
+                  emptyIcon={MapPin}
+                  barColorClass="bg-brand-primary"
+                  unitLabel="cab."
+                />
+                <h3 className="mt-5 mb-3 text-[14px] font-semibold text-brand-slate">Animales por potrero</h3>
                 <HorizontalBarChart
                   items={reports.porPotrero}
                   emptyTitle="Sin distribución por potrero"
@@ -1069,7 +1097,7 @@ export default function ReportsPage() {
                 {reports.alimentacion.totalActividades > 0 && (
                   <div className="grid grid-cols-2 gap-2 text-[12px]">
                     <div className="p-2.5 rounded-lg bg-surface-app border border-border-light/60">
-                      <span className="text-brand-slate/60 block">Por potrero / animal</span>
+                      <span className="text-brand-slate/60 block">Por lote / animal</span>
                       <strong className="text-brand-slate">
                         {reports.alimentacion.porLote} / {reports.alimentacion.porAnimal}
                       </strong>

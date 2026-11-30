@@ -8,6 +8,7 @@ public sealed class Animal
     public Guid IdAnimal { get; set; } = Guid.NewGuid();
     public Guid IdRancho { get; set; }
     public Guid? IdLote { get; set; }
+    public Guid? IdPotrero { get; set; }
     public string Arete { get; set; } = string.Empty;
     public string Raza { get; set; } = string.Empty;
     public string Sexo { get; set; } = string.Empty;

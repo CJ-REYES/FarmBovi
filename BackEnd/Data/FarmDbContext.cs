@@ -33,6 +33,7 @@ public sealed class FarmDbContext(
     public DbSet<Animal> Animales => Set<Animal>();
     public DbSet<GenealogiaAnimal> GenealogiasAnimales => Set<GenealogiaAnimal>();
     public DbSet<Lote> Lotes => Set<Lote>();
+    public DbSet<Potrero> Potreros => Set<Potrero>();
     public DbSet<Rancho> Ranchos => Set<Rancho>();
     public DbSet<Usuario> Usuarios => Set<Usuario>();
     public DbSet<UsuarioRancho> UsuarioRanchos => Set<UsuarioRancho>();
@@ -106,10 +107,7 @@ public sealed class FarmDbContext(
         var ahora = DateTime.UtcNow;
         StampAuditTimestamps(ahora);
 
-        if (TryEnqueuePendingPushMetadata())
-            return;
-
-        var apiEntries = GetSynchronizableEntries();
+        var apiEntries = GetSynchronizableEntries(TryEnqueuePendingPushMetadata());
         if (apiEntries.Count == 0) return;
 
         foreach (var entry in apiEntries)
@@ -126,10 +124,7 @@ public sealed class FarmDbContext(
         var ahora = DateTime.UtcNow;
         StampAuditTimestamps(ahora);
 
-        if (TryEnqueuePendingPushMetadata())
-            return;
-
-        var apiEntries = GetSynchronizableEntries();
+        var apiEntries = GetSynchronizableEntries(TryEnqueuePendingPushMetadata());
         if (apiEntries.Count == 0) return;
 
         foreach (var entry in apiEntries)
@@ -165,10 +160,10 @@ public sealed class FarmDbContext(
         }
     }
 
-    private bool TryEnqueuePendingPushMetadata()
+    private PushTraceMetadata? TryEnqueuePendingPushMetadata()
     {
         if (_pendingPushMetadata is not { } pushMeta)
-            return false;
+            return null;
 
         _pendingPushMetadata = null;
         CambiosServidor.Add(new CambioServidor
@@ -188,13 +183,15 @@ public sealed class FarmDbContext(
             Datos = pushMeta.DatosPullJson
         });
 
-        return true;
+        return pushMeta;
     }
 
-    private List<EntityEntry> GetSynchronizableEntries() =>
+    private List<EntityEntry> GetSynchronizableEntries(PushTraceMetadata? push) =>
         ChangeTracker.Entries()
             .Where(e => IsSynchronizableEntity(e.Entity)
-                     && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+                     && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                     && (push is null || e.Entity is MovimientoAnimal && e.State == EntityState.Added &&
+                         push.Entidad == nameof(Animal)))
             .ToList();
 
     private void EnqueueApiChangeRecord(EntityEntry entry, Guid idRancho, DateTime ahora)
@@ -215,7 +212,7 @@ public sealed class FarmDbContext(
     }
 
     private static bool IsSynchronizableEntity(object entity) =>
-        entity is Animal or Lote or Rancho or Alimentacion or MovimientoAnimal
+        entity is Animal or Lote or Potrero or Rancho or Alimentacion or MovimientoAnimal
             or Pesaje or EventoSanitario or EventoReproductivo or Tratamiento or Recordatorio or GenealogiaAnimal;
 
     private CambioServidor? BuildApiChangeRecord(EntityEntry entry, Guid idRancho, DateTime ahora)
@@ -496,6 +493,26 @@ public sealed class FarmDbContext(
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<Potrero>(e =>
+        {
+            e.ToTable("Potrero", t =>
+            {
+                t.HasCheckConstraint("CK_Potrero_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+            });
+            e.HasKey(x => x.IdPotrero);
+            e.Property(x => x.IdPotrero).HasColumnType("char(36)").ValueGeneratedNever();
+            e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.Nombre).HasMaxLength(120).IsRequired();
+            e.Property(x => x.Ubicacion).HasMaxLength(250);
+            e.Property(x => x.Estado).HasMaxLength(20).IsRequired();
+            e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
+            e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
+            e.Property(x => x.VersionRegistro).IsConcurrencyToken();
+            e.HasIndex(x => new { x.IdRancho, x.Nombre }).IsUnique();
+            e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<Animal>(e =>
         {
             e.ToTable("Animal", t =>
@@ -506,6 +523,7 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdRancho).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.IdLote).HasColumnType("char(36)");
+            e.Property(x => x.IdPotrero).HasColumnType("char(36)");
             e.Property(x => x.Arete).HasMaxLength(AnimalEarTag.MaxLength).IsRequired();
             e.Property<string>(AnimalEarTag.NormalizedColumn)
                 .HasMaxLength(AnimalEarTag.MaxLength)
@@ -528,6 +546,10 @@ public sealed class FarmDbContext(
             e.HasIndex(x => x.Procedencia);
             e.HasOne<Rancho>().WithMany().HasForeignKey(x => x.IdRancho).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLote).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Potrero>().WithMany()
+                .HasForeignKey(x => new { x.IdRancho, x.IdPotrero })
+                .HasPrincipalKey(x => new { x.IdRancho, x.IdPotrero })
+                .OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -570,6 +592,8 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.IdLoteOrigen).HasColumnType("char(36)");
             e.Property(x => x.IdLoteDestino).HasColumnType("char(36)");
+            e.Property(x => x.IdPotreroOrigen).HasColumnType("char(36)");
+            e.Property(x => x.IdPotreroDestino).HasColumnType("char(36)");
             e.Property(x => x.Tipo).HasMaxLength(30).IsRequired();
             e.Property(x => x.OrigenExterno).HasMaxLength(250);
             e.Property(x => x.DestinoExterno).HasMaxLength(250);
@@ -582,6 +606,8 @@ public sealed class FarmDbContext(
             e.HasOne<Animal>().WithMany().HasForeignKey(x => x.IdAnimal).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLoteOrigen).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Lote>().WithMany().HasForeignKey(x => x.IdLoteDestino).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Potrero>().WithMany().HasForeignKey(x => x.IdPotreroOrigen).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Potrero>().WithMany().HasForeignKey(x => x.IdPotreroDestino).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Usuario>().WithMany().HasForeignKey(x => x.IdAutor).OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -793,14 +819,23 @@ public sealed class FarmDbContext(
         {
             e.ToTable("Pesaje", t =>
             {
-                t.HasCheckConstraint("CK_Pesaje_PesoRealKg_Positivo", "`PesoRealKg` > 0");
+                t.HasCheckConstraint("CK_Pesaje_PesoPorOrigen", """
+                    (`OrigenPesaje` = 'manual' AND `PesoRealKg` IS NOT NULL AND `PesoRealKg` > 0
+                        AND `PesoEstimadoKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL)
+                    OR (`OrigenPesaje` = 'boviscale_ia' AND `PesoEstimadoKg` IS NOT NULL AND `PesoEstimadoKg` > 0
+                        AND `PesoRealKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL)
+                    OR (`OrigenPesaje` = 'historico_sin_verificar' AND `PesoOrigenNoConfirmadoKg` IS NOT NULL
+                        AND `PesoOrigenNoConfirmadoKg` > 0 AND `PesoRealKg` IS NULL AND `PesoEstimadoKg` IS NULL)
+                    """);
                 t.HasCheckConstraint("CK_Pesaje_ConfianzaModelo_Rango", "`ConfianzaModelo` IS NULL OR (`ConfianzaModelo` >= 0 AND `ConfianzaModelo` <= 1)");
                 t.HasCheckConstraint("CK_Pesaje_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
             });
             e.HasKey(x => x.IdPesaje);
             e.Property(x => x.IdPesaje).HasColumnType("char(36)").ValueGeneratedNever();
             e.Property(x => x.IdAnimal).HasColumnType("char(36)").IsRequired();
-            e.Property(x => x.PesoRealKg).HasPrecision(10, 3).IsRequired();
+            e.Property(x => x.PesoRealKg).HasPrecision(10, 3);
+            e.Property(x => x.PesoEstimadoKg).HasPrecision(10, 3);
+            e.Property(x => x.PesoOrigenNoConfirmadoKg).HasPrecision(10, 3);
             e.Property(x => x.Fecha).IsRequired();
             e.Property(x => x.FuenteBascula).HasMaxLength(150).IsRequired();
             e.Property(x => x.Responsable).HasMaxLength(180).IsRequired();

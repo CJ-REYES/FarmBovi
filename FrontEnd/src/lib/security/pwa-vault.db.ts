@@ -55,6 +55,8 @@ export interface VaultAccountRecord {
   passkeyCredential: StoredPasskeyCredential | null;
   passkeyPrfEnvelope: PrfWrappedKeyEnvelope | null;
   encryptedPrivatePayload: EncryptedBlobPayload;
+  offlineDomainKey?: EncryptedBlobPayload;
+  legacySnapshotArchive?: EncryptedBlobPayload;
   /**
    * Copia histórica conservada para migración autorizada. El desbloqueo usa el perfil cifrado.
    */
@@ -64,6 +66,11 @@ export interface VaultAccountRecord {
 export interface VaultMetaRecord {
   key: string;
   value: string;
+}
+
+export interface VaultOnlineDomainKey {
+  userId: string;
+  envelope: string | null;
 }
 
 export interface VaultAuditEventRecord {
@@ -78,6 +85,7 @@ export interface VaultAuditEventRecord {
 class GanaBiviSecurityVaultDB extends Dexie {
   accounts!: Table<VaultAccountRecord, string>;
   meta!: Table<VaultMetaRecord, string>;
+  domainKeys!: Table<VaultOnlineDomainKey, string>;
   auditEvents!: Table<VaultAuditEventRecord, number>;
 
   constructor() {
@@ -87,6 +95,7 @@ class GanaBiviSecurityVaultDB extends Dexie {
       meta: 'key',
       auditEvents: '++id, timestampUtcMs, eventType, userId'
     });
+    this.version(2).stores({ domainKeys: 'userId' });
   }
 }
 

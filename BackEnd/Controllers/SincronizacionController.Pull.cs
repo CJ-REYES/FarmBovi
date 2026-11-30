@@ -16,6 +16,7 @@ public sealed partial class SincronizacionController
             ["ranches"] = [nameof(Rancho)],
             ["cattle"] = [nameof(Animal)],
             ["lots"] = [nameof(Lote)],
+            ["pastures"] = [nameof(Potrero)],
             ["genealogy"] = [nameof(GenealogiaAnimal)],
             ["weighings"] = [nameof(Pesaje)],
             ["healthRecords"] = [nameof(EventoSanitario)],
@@ -174,6 +175,13 @@ public sealed partial class SincronizacionController
         CambioServidor change,
         CancellationToken ct)
     {
+        if (change.Operacion == "RetirarAmbito")
+        {
+            return (new CambioPullResponse(
+                change.IdRegistro, null, "DELETE", change.Version, null, false,
+                DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc), RetiradoDelRancho: true), null);
+        }
+
         var deleted = PullDeleteOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase);
         if (!deleted && !PullUpsertOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase))
             return (null, ("OPERACION_DESCONOCIDA", $"La operación '{change.Operacion}' no se puede sincronizar."));
@@ -369,11 +377,41 @@ public sealed partial class SincronizacionController
             return (null, ("REFERENCIA_INEXISTENTE",
                 $"El animal {animalId} del pesaje no existe en el rancho solicitado."));
 
-        if (!PullTryGetDecimalAny(source, out var pesoRealKg, "PesoRealKg", "pesoRealKg", "peso"))
-            return (null, ("DATOS_INCOMPLETOS", "El pesaje no indica un pesoRealKg válido."));
+        var origenPesaje = PullTryGetStringAny(source, "OrigenPesaje", "origenPesaje") ?? Pesaje.OrigenManual;
+        var hasReal = PullTryGetDecimalAny(source, out var pesoRealKg, "PesoRealKg", "pesoRealKg", "peso");
+        var hasEstimate = PullTryGetDecimalAny(source, out var pesoEstimadoKg, "PesoEstimadoKg", "pesoEstimadoKg");
+        var hasUnverified = PullTryGetDecimalAny(source, out var pesoNoConfirmadoKg, "PesoOrigenNoConfirmadoKg", "pesoOrigenNoConfirmadoKg");
+        var fuenteBascula = PullTryGetStringAny(source, "FuenteBascula", "fuenteBascula");
+        var observaciones = PullTryGetStringAny(source, "Observaciones", "observaciones");
 
-        if (pesoRealKg <= 0m)
-            return (null, ("DATOS_INVALIDOS", "El peso real de báscula (pesoRealKg) debe ser mayor que cero."));
+        // Las instantáneas publicadas antes de la migración tenían un solo campo para los tres orígenes.
+        if (hasReal && !hasEstimate && !hasUnverified)
+        {
+            if (origenPesaje == Pesaje.OrigenBoviScale)
+            {
+                pesoEstimadoKg = pesoRealKg;
+                hasEstimate = true;
+                hasReal = false;
+            }
+            else if (origenPesaje != Pesaje.OrigenManual ||
+                Pesaje.TieneIndiciosHistoricosBoviScale(fuenteBascula, observaciones))
+            {
+                origenPesaje = Pesaje.OrigenHistorico;
+                pesoNoConfirmadoKg = pesoRealKg;
+                hasUnverified = true;
+                hasReal = false;
+            }
+        }
+
+        var validWeight = origenPesaje switch
+        {
+            Pesaje.OrigenManual => hasReal && pesoRealKg > 0 && !hasEstimate && !hasUnverified,
+            Pesaje.OrigenBoviScale => hasEstimate && pesoEstimadoKg > 0 && !hasReal && !hasUnverified,
+            Pesaje.OrigenHistorico => hasUnverified && pesoNoConfirmadoKg > 0 && !hasReal && !hasEstimate,
+            _ => false
+        };
+        if (!validWeight)
+            return (null, ("DATOS_INVALIDOS", "El peso debe ser positivo y corresponder a su origen."));
 
         var fecha = PullTryGetStringAny(source, "Fecha", "fecha", "date");
         if (string.IsNullOrWhiteSpace(fecha))
@@ -384,13 +422,14 @@ public sealed partial class SincronizacionController
             ["ranchId"] = ranchId,
             ["idAnimal"] = animalId,
             ["cattleId"] = animalId,
-            ["pesoRealKg"] = pesoRealKg,
-            ["peso"] = pesoRealKg,
+            ["pesoRealKg"] = hasReal ? pesoRealKg : null,
+            ["pesoEstimadoKg"] = hasEstimate ? pesoEstimadoKg : null,
+            ["pesoOrigenNoConfirmadoKg"] = hasUnverified ? pesoNoConfirmadoKg : null,
             ["fecha"] = fecha,
-            ["origenPesaje"] = PullTryGetStringAny(source, "OrigenPesaje", "origenPesaje") ?? "manual"
+            ["origenPesaje"] = origenPesaje
         };
+        if (hasReal) payload["peso"] = pesoRealKg;
 
-        var fuenteBascula = PullTryGetStringAny(source, "FuenteBascula", "fuenteBascula");
         if (!string.IsNullOrWhiteSpace(fuenteBascula))
             payload["fuenteBascula"] = fuenteBascula;
 
@@ -666,6 +705,7 @@ public sealed partial class SincronizacionController
                 Copy("fechaSalida", "FechaSalida", "fechaSalida");
                 Copy("observaciones", "Observaciones", "observaciones");
                 Copy("loteId", "IdLote", "loteId", "lotId");
+                Copy("potreroId", "IdPotrero", "potreroId", "pastureId");
                 Copy("procedenciaDetalle", "ProcedenciaDetalle", "procedenciaDetalle");
                 if (!data.ContainsKey("procedenciaDetalle") || data["procedenciaDetalle"].ValueKind == JsonValueKind.Null)
                 {
@@ -688,6 +728,11 @@ public sealed partial class SincronizacionController
                 Copy("nombre", "Nombre", "nombre", "name");
                 Copy("capacidad", "Capacidad", "capacidad", "capacity");
                 Copy("ubicacion", "Ubicacion", "ubicacion", "location");
+                Copy("estado", "Estado", "estado");
+                break;
+            case "pastures":
+                Copy("nombre", "Nombre", "nombre");
+                Copy("ubicacion", "Ubicacion", "ubicacion");
                 Copy("estado", "Estado", "estado");
                 break;
             case "healthrecords":
@@ -727,6 +772,8 @@ public sealed partial class SincronizacionController
                 Copy("motivo", "Motivo", "motivo", "reason");
                 Copy("origenLotId", "IdLoteOrigen", "origenLotId", "originLotId");
                 Copy("destinoLotId", "IdLoteDestino", "destinoLotId", "destinationLotId");
+                Copy("origenPotreroId", "IdPotreroOrigen", "origenPotreroId");
+                Copy("destinoPotreroId", "IdPotreroDestino", "destinoPotreroId");
                 Copy("origenExterno", "OrigenExterno", "origenExterno");
                 Copy("destinoExterno", "DestinoExterno", "destinoExterno");
                 break;

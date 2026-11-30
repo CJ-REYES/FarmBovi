@@ -113,7 +113,8 @@ public sealed record RevalidateSessionResponse(
     string EstadoDispositivo,
     IReadOnlyList<LoginRancho> Ranchos,
     IReadOnlyList<Guid> RanchosRevocados,
-    DateTime FechaServidorUtc);
+    DateTime FechaServidorUtc,
+    DateTime ExpiraEn);
 
 public sealed record SecurityEventResponse(
     Guid IdEvento,
@@ -199,7 +200,7 @@ public sealed class AuthController(
                 null,
                 null,
                 "LOGIN_FAILED",
-                $"Intento de inicio de sesión rechazado para '{correo}' (cuenta inexistente o inactiva).",
+                "Intento de inicio de sesión rechazado para una cuenta inexistente o inactiva.",
                 ResolveClientIp(),
                 ct);
             return this.UnauthorizedProblem("Correo o contraseña incorrectos.", "AUTH_INVALID_CREDENTIALS");
@@ -270,14 +271,9 @@ public sealed class AuthController(
             }
         }
 
-        var expClaim = User.FindFirstValue(JwtRegisteredClaimNames.Exp) ?? User.FindFirstValue("exp");
-        var expiraEn = long.TryParse(expClaim, out var expSeconds)
-            ? DateTimeOffset.FromUnixTimeSeconds(expSeconds).UtcDateTime
-            : TokenService.ResolveFallbackExpiration();
-
         var ranchos = await LoadActiveRanchesAsync(usuario.IdUsuario, ct);
         return Ok(new SessionInfoResponse(
-            ExpiraEn: expiraEn,
+            ExpiraEn: CurrentTokenExpiration(),
             IdUsuario: usuario.IdUsuario,
             Nombre: usuario.Nombre,
             Ranchos: ranchos,
@@ -620,7 +616,16 @@ public sealed class AuthController(
             EstadoDispositivo: device?.Estado ?? "Activo",
             Ranchos: authorizedRanches,
             RanchosRevocados: revokedRanches,
-            FechaServidorUtc: DateTime.UtcNow));
+            FechaServidorUtc: DateTime.UtcNow,
+            ExpiraEn: CurrentTokenExpiration()));
+    }
+
+    private DateTime CurrentTokenExpiration()
+    {
+        var claim = User.FindFirstValue(JwtRegisteredClaimNames.Exp);
+        return long.TryParse(claim, out var seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+            : TokenService.ResolveFallbackExpiration();
     }
 
     [HttpGet("security-events")]

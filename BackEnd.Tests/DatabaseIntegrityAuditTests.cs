@@ -40,13 +40,15 @@ public sealed class DatabaseIntegrityAuditTests
             "El modelo EF Core tiene cambios pendientes sin migración.");
 
         var migrations = db.Database.GetMigrations().ToList();
-        Assert.Equal(14, migrations.Count);
+        Assert.Equal(16, migrations.Count);
         Assert.Equal("20261116071310_InitialMySqlModels", migrations[0]);
         Assert.Equal("20261116232038_AddSincronizacionYAuditoriaModels", migrations[1]);
         Assert.Equal("20261127085725_ExpandAnimalProcedenciaCatalog", migrations[10]);
         Assert.Equal("20261129070643_HardenDatabaseIntegrityAndAudit", migrations[11]);
         Assert.Equal("20261129224724_EnforceGlobalAnimalEarTag", migrations[12]);
         Assert.Equal("20261129232000_ReservePurgedAnimalEarTags", migrations[13]);
+        Assert.Equal("20261130062412_SeparateBoviScaleWeights", migrations[14]);
+        Assert.Equal("20261130063731_SeparatePasturesFromLots", migrations[15]);
 
         // Orden cronológico estricto sin duplicados
         Assert.Equal(migrations.Count, migrations.Distinct(StringComparer.Ordinal).Count());
@@ -59,7 +61,7 @@ public sealed class DatabaseIntegrityAuditTests
         using var db = CreateMySqlDesignContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
 
-        Assert.Equal(20, entityTypes.Count);
+        Assert.Equal(21, entityTypes.Count);
 
         // Ninguna tabla duplicada
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToList();
@@ -103,6 +105,7 @@ public sealed class DatabaseIntegrityAuditTests
             typeof(UsuarioRancho),
             typeof(Rancho),
             typeof(Lote),
+            typeof(Potrero),
             typeof(Animal),
             typeof(Alimentacion),
             typeof(MovimientoAnimal),
@@ -162,8 +165,9 @@ public sealed class DatabaseIntegrityAuditTests
             "Recordatorio.CK_Recordatorio_Target_NoAmbos",
             "GenealogiaAnimal.CK_GenealogiaAnimal_ProgenitoresValidos",
             "ArchivoMultimedia.CK_ArchivoMultimedia_TamanoBytes_NoNegativo",
-            "Pesaje.CK_Pesaje_PesoRealKg_Positivo",
+            "Pesaje.CK_Pesaje_PesoPorOrigen",
             "Pesaje.CK_Pesaje_ConfianzaModelo_Rango",
+            "Potrero.CK_Potrero_VersionRegistro_Positiva",
             "EventoReproductivo.CK_EventoReproductivo_SementalDistinto",
             "CambioServidor.CK_CambioServidor_Version_Positiva",
             "RegistroSyncServidor.CK_RegistroSyncServidor_VersionResultante_Positiva"
@@ -628,7 +632,7 @@ public sealed class MariaDbDatabaseIntegrityIntegrationTests
                 await Assert.ThrowsAsync<MySqlException>(() => cmd.ExecuteNonQueryAsync());
             }
 
-            // 1. Pesaje con peso <= 0 rechazado por CK_Pesaje_PesoRealKg_Positivo
+            // 1. Pesaje con peso <= 0 rechazado por CK_Pesaje_PesoPorOrigen.
             await AssertMySqlRejectsAsync(conn, $"""
                 INSERT INTO `Pesaje` (`IdPesaje`, `IdAnimal`, `PesoRealKg`, `Fecha`, `FuenteBascula`, `Responsable`, `OrigenPesaje`, `IdAutor`, `CreadoEn`, `ActualizadoEn`, `VersionRegistro`)
                 VALUES (UUID(), '{animalId:D}', 0, UTC_TIMESTAMP(6), 'B', 'R', 'manual', '{userId:D}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1);

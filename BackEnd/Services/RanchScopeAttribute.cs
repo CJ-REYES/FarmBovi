@@ -9,6 +9,7 @@ public enum RanchResource
 {
     Rancho,
     Lote,
+    Potrero,
     Animal,
     EventoSanitario,
     EventoReproductivo,

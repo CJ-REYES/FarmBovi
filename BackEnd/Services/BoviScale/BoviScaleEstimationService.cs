@@ -77,8 +77,6 @@ public sealed class BoviScaleEstimationService(
     IOptions<BoviScalePythonOptions> optionsAccessor,
     ILogger<BoviScaleEstimationService> logger)
 {
-    private const string OrigenBoviScaleIa = "boviscale_ia";
-
     public async Task<BoviScaleServiceOutcome> GetBySolicitudAsync(
         Guid userId,
         Guid idSolicitud,
@@ -97,6 +95,8 @@ public sealed class BoviScaleEstimationService(
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
                               where p.IdSolicitud == idSolicitud && p.IdAutor == userId &&
+                                    p.EliminadoEn == null && a.EliminadoEn == null &&
+                                    p.OrigenPesaje == Pesaje.OrigenBoviScale &&
                                     activeRanches.Contains(a.IdRancho)
                               select new { Pesaje = p, a.IdRancho })
             .FirstOrDefaultAsync(ct);
@@ -212,12 +212,15 @@ public sealed class BoviScaleEstimationService(
                 nameof(request.IdArchivo));
         }
 
-        if (media.IdAnimal.HasValue && media.IdAnimal.Value != animal.IdAnimal)
+        if (media.IdAnimal != animal.IdAnimal)
         {
             return ValidationFail(
-                "La fotografía seleccionada está asociada a otro bovino.",
+                "La fotografía seleccionada debe estar asociada al bovino indicado.",
                 nameof(request.IdArchivo));
         }
+
+        if (media.MimeType is not ("image/jpeg" or "image/png" or "image/webp"))
+            return ValidationFail("Selecciona una fotografía en formato JPEG, PNG o WebP.", nameof(request.IdArchivo));
 
         // 5. Leer binario privado desde IMediaStorageProvider y codificar según formato acordado
         var mediaStreamResult = await mediaStorage.OpenReadAsync(media.RutaArchivo, media.MimeType, ct);
@@ -282,16 +285,27 @@ public sealed class BoviScaleEstimationService(
 
         var estimated = pythonResult.Data;
 
-        // Doble validación de dominio antes de persistir Pesaje (Regla 14)
-        var domainWeightError = FarmDomainValidationService.ValidatePesaje(estimated.EstimatedWeightKg);
-        if (domainWeightError is not null ||
-            estimated.EstimatedWeightKg < opts.EffectiveMinWeightKg ||
+        if (estimated.EstimatedWeightKg < opts.EffectiveMinWeightKg ||
             estimated.EstimatedWeightKg > opts.EffectiveMaxWeightKg)
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status502BadGateway,
                 ErrorTitle: "Respuesta inválida del modelo de estimación.",
-                ErrorDetail: domainWeightError ?? "El peso devuelto por el modelo está fuera del rango permitido.");
+                ErrorDetail: "El peso devuelto por el modelo está fuera del rango permitido.");
+        }
+
+        // Una inferencia lenta puede terminar después de una revocación, un traslado o una baja.
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct) ||
+            !await db.Animales.AsNoTracking().AnyAsync(a =>
+                a.IdAnimal == animal.IdAnimal && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct) ||
+            !await db.ArchivosMultimedia.AsNoTracking().AnyAsync(m =>
+                m.IdArchivo == media.IdArchivo && m.IdAnimal == animal.IdAnimal &&
+                m.IdRancho == animal.IdRancho && m.EliminadoEn == null &&
+                m.Estado == EstadosArchivoMultimedia.Disponible, ct))
+        {
+            return new BoviScaleServiceOutcome(
+                StatusCodes.Status403Forbidden,
+                ErrorTitle: "El acceso a la fotografía o al bovino cambió durante la estimación.");
         }
 
         // 7. Resolver nombre del responsable y persistir en la tabla existente Pesaje
@@ -318,12 +332,12 @@ public sealed class BoviScaleEstimationService(
         {
             IdPesaje = Guid.NewGuid(),
             IdAnimal = animal.IdAnimal,
-            PesoRealKg = estimated.EstimatedWeightKg,
+            PesoEstimadoKg = estimated.EstimatedWeightKg,
             Fecha = fechaPesajeUtc,
             FuenteBascula = fuenteBascula,
             Responsable = responsable,
             Observaciones = observaciones,
-            OrigenPesaje = OrigenBoviScaleIa,
+            OrigenPesaje = Pesaje.OrigenBoviScale,
             IdSolicitud = request.IdSolicitud,
             IdArchivoMultimedia = media.IdArchivo,
             ConfianzaModelo = estimated.Confidence,
@@ -391,7 +405,7 @@ public sealed class BoviScaleEstimationService(
             request.IdSolicitud,
             animal.IdRancho,
             animal.IdAnimal,
-            pesaje.PesoRealKg);
+            pesaje.PesoEstimadoKg);
 
         return new BoviScaleServiceOutcome(
             StatusCodes.Status201Created,
@@ -421,6 +435,7 @@ public sealed class BoviScaleEstimationService(
                 ErrorTitle: "Conflicto de solicitud.", ErrorDetail: "No se pudo usar el identificador solicitado.");
 
         if (existing.Pesaje.EliminadoEn is not null ||
+            existing.Pesaje.OrigenPesaje != Pesaje.OrigenBoviScale ||
             existing.Pesaje.IdAnimal != request.IdAnimal ||
             (existing.Pesaje.IdArchivoMultimedia.HasValue && existing.Pesaje.IdArchivoMultimedia.Value != request.IdArchivo) ||
             (request.IdRancho.HasValue && request.IdRancho.Value != existing.IdRancho))
@@ -497,7 +512,7 @@ public sealed class BoviScaleEstimationService(
             IdRancho: idRancho,
             IdAnimal: p.IdAnimal,
             IdArchivoMultimedia: p.IdArchivoMultimedia,
-            PesoEstimadoKg: p.PesoRealKg,
+            PesoEstimadoKg: p.PesoEstimadoKg!.Value,
             UnidadPeso: "kg",
             ConfianzaModelo: p.ConfianzaModelo,
             VersionModelo: p.VersionModelo,

@@ -78,6 +78,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdAnimal = id,
             IdRancho = dto.IdRancho,
             IdLote = dto.IdLote,
+            IdPotrero = dto.IdPotrero,
             Arete = AnimalEarTag.Normalize(dto.Arete),
             Raza = dto.Raza.Trim(),
             Sexo = dto.Sexo.Trim(),
@@ -110,6 +111,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdAnimal = item.IdAnimal,
             IdLoteOrigen = null,
             IdLoteDestino = item.IdLote,
+            IdPotreroDestino = item.IdPotrero,
             Tipo = "Alta",
             Fecha = item.FechaIngreso,
             OrigenExterno = ProcedenciaAnimalCatalog.BuildMovementOriginSummary(item.Procedencia, item.ProcedenciaDetalle),
@@ -183,6 +185,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdAnimal = item.IdAnimal,
             IdRancho = item.IdRancho,
             IdLote = dto.IdLote,
+            IdPotrero = dto.IncluyeIdPotrero ? dto.IdPotrero : item.IdPotrero,
             Arete = AnimalEarTag.Normalize(dto.Arete),
             Raza = dto.Raza.Trim(),
             Sexo = dto.Sexo.Trim(),
@@ -205,9 +208,11 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             : null;
 
         var loteAnterior = item.IdLote;
+        var potreroAnterior = item.IdPotrero;
         var estadoAnterior = item.Estado;
 
         item.IdLote = candidate.IdLote;
+        item.IdPotrero = candidate.IdPotrero;
         item.Arete = candidate.Arete;
         item.Raza = candidate.Raza;
         item.Sexo = candidate.Sexo;
@@ -261,6 +266,12 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             });
         }
 
+        if (potreroAnterior != item.IdPotrero)
+        {
+            db.MovimientosAnimales.Add(FarmDomainValidationService.PastureMovement(
+                item, potreroAnterior, authorId, DateTime.UtcNow));
+        }
+
         try
         {
             await db.SaveChangesAsync(ct);
@@ -300,6 +311,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
     private static bool MatchesAnimal(Animal existing, AnimalCreateDto dto) =>
         existing.IdRancho == dto.IdRancho &&
         existing.IdLote == dto.IdLote &&
+        existing.IdPotrero == dto.IdPotrero &&
         AnimalEarTag.MatchesCreateReplay(existing.Arete, dto.Arete) &&
         ApiProblemResults.SameText(existing.Raza, dto.Raza) &&
         ApiProblemResults.SameText(existing.Sexo, dto.Sexo) &&
@@ -332,6 +344,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         IdAnimal = a.IdAnimal,
         IdRancho = a.IdRancho,
         IdLote = a.IdLote,
+        IdPotrero = a.IdPotrero,
         Arete = a.Arete,
         Raza = a.Raza,
         Sexo = a.Sexo,

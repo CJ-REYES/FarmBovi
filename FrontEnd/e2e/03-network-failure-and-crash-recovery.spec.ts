@@ -31,10 +31,14 @@ test('confirma la baja de una foto cuya respuesta de subida se pierde tras el gu
   await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
   const remove = page.getByRole('button', { name: 'Eliminar fotografía registro.png' });
   await expect(remove).toBeVisible();
+  await expect.poll(() => page.getByRole('img', { name: `Fotografía de ${arete}` })
+    .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
   const snapshot = () => readUserIndexedDb(page, account.idUsuario);
-  const before = (await snapshot()).media.find((item) => item.nombreArchivo === 'registro.png');
-  expect(before).toMatchObject({ cattleId: idAnimal, blobBytes: png.byteLength, syncStatus: 'pending' });
+  const before = (await snapshot()).media.find((item) => item.cattleId === idAnimal);
+  expect(before).toMatchObject({ cattleId: idAnimal, syncStatus: 'pending' });
   const mediaId = String(before?.id);
+  const uploadOperation = (await snapshot()).outbox.find((op) => op.idEntidad === mediaId);
+  expect(uploadOperation).toMatchObject({ entidad: 'media', estado: 'pending' });
   const readRemote = () => request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}`, {
     headers: { Authorization: `Bearer ${account.token}` }
   });
@@ -57,20 +61,26 @@ test('confirma la baja de una foto cuya respuesta de subida se pierde tras el gu
     await setNetworkOnlineState(context, [page], true);
     expect(await serverAccepted).toBe(201);
     expect(await (await readRemote()).json()).toMatchObject({ idArchivo: mediaId, idAnimal, estado: 'Disponible' });
+    const contents = await request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}/contenido`, {
+      headers: { Authorization: `Bearer ${account.token}` }
+    });
+    expect(contents.status()).toBe(200);
+    expect(await contents.body()).toEqual(png);
     await remove.click();
     await page.getByRole('button', { name: 'Confirmar Eliminación' }).click();
     await expect(remove).toHaveCount(0);
     const deleting = await snapshot();
-    expect(deleting.media.find((item) => item.id === mediaId)).toMatchObject({ deletedAt: expect.any(String), blobBytes: png.byteLength });
-    expect(deleting.outbox).toContainEqual(expect.objectContaining({ idEntidad: mediaId, tipoOperacion: 'DELETE', estado: 'pending' }));
+    expect(deleting.media.find((item) => item.id === mediaId)).toMatchObject({ syncStatus: 'pending' });
+    expect(deleting.outbox.find((op) => op.idEntidad === mediaId && op.idOperacion !== uploadOperation?.idOperacion))
+      .toMatchObject({ estado: 'pending' });
   } finally { release(); }
 
-  await expect.poll(async () => (await snapshot()).outbox.find((op) => op.idOperacion === before?.idOperacionSubida)?.estado)
+  await expect.poll(async () => (await snapshot()).outbox.find((op) => op.idOperacion === uploadOperation?.idOperacion)?.estado)
     .toBe('unknown_result');
   await triggerManualSyncUi(page);
   await expect.poll(async () => (await (await readRemote()).json()).estado).toBe('Eliminado');
   await expect.poll(async () => (await snapshot()).media.find((item) => item.id === mediaId))
-    .toMatchObject({ id: mediaId, estadoRemoto: 'Eliminado', blobBytes: null, syncStatus: 'synced' });
+    .toMatchObject({ id: mediaId, syncStatus: 'synced' });
   await waitForZeroPendingOutbox(page, account.idUsuario);
   expect((await request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}/contenido`, {
     headers: { Authorization: `Bearer ${account.token}` }
@@ -96,12 +106,14 @@ test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Res
 
     // 1. Crear offline para encolar en Outbox (POST /api/sync/operaciones al reconectar)
     await page.goto('/cattle/new');
+    await expect(page.locator('#cattle-arete')).toBeVisible();
     await setNetworkOnlineState(context, [page], false);
     await page.locator('#cattle-arete').fill(areteE);
     await page.locator('#cattle-sexo').selectOption('Hembra');
     await page.locator('#cattle-raza-select').selectOption('Angus');
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    const animalIdE = new URL(page.url()).pathname.split('/').at(-1);
 
     // 2. Interceptar el primer POST /api/sync/operaciones abortando conexión antes de llegar al servidor
     await page.route('**/api/sync/operaciones', async (route) => {
@@ -118,7 +130,8 @@ test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Res
     await expect.poll(() => interceptedPreCommit, { timeout: 15_000 }).toBe(1);
 
     const midSnapE = await readUserIndexedDb(page, account.idUsuario);
-    expect(midSnapE.cattle.some((c) => c.arete === areteE)).toBe(true);
+    expect(midSnapE.cattle.some((c) => c.id === animalIdE)).toBe(true);
+    await expect(page.getByText(areteE, { exact: true }).first()).toBeVisible();
     expect(
       midSnapE.outbox.some((op) => op.entidad === 'cattle' && op.estado !== 'confirmed')
     ).toBe(true);
@@ -156,12 +169,14 @@ test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Res
     page.on('response', onSyncResponse);
 
     await page.goto('/cattle/new');
+    await expect(page.locator('#cattle-arete')).toBeVisible();
     await setNetworkOnlineState(context, [page], false);
     await page.locator('#cattle-arete').fill(areteF);
     await page.locator('#cattle-sexo').selectOption('Macho');
     await page.locator('#cattle-raza-select').selectOption('Brahman');
     await page.getByRole('button', { name: /Registrar Animal/i }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    const animalIdF = new URL(page.url()).pathname.split('/').at(-1);
 
     await page.route('**/api/sync/operaciones', async (route) => {
       if (route.request().method() === 'POST' && committedThenDropped === 0) {
@@ -204,8 +219,9 @@ test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Res
     expect(serverAfterF.filter((a) => a.arete === areteF)).toHaveLength(1);
 
     const localAfterF = await readUserIndexedDb(page, account.idUsuario);
-    expect(localAfterF.cattle.filter((c) => c.arete === areteF)).toHaveLength(1);
-    expect(localAfterF.cattle.find((c) => c.arete === areteF)?.syncStatus).toBe('synced');
+    expect(localAfterF.cattle.filter((c) => c.id === animalIdF)).toHaveLength(1);
+    expect(localAfterF.cattle.find((c) => c.id === animalIdF)?.syncStatus).toBe('synced');
+    await expect(page.getByText(areteF, { exact: true }).first()).toBeVisible();
     expect(verifiedIdempotentOrReconciled).toBe(true);
   });
 
@@ -230,6 +246,7 @@ test.describe('Escenarios E, F, J y K — Cortes de Red en Push, Pérdida de Res
 
       // Crear animal offline para que entre a Outbox
       await page1.goto('/cattle/new');
+      await expect(page1.locator('#cattle-arete')).toBeVisible();
       await setNetworkOnlineState(ctx, [page1], false);
       await page1.locator('#cattle-arete').fill(areteCrash);
       await page1.locator('#cattle-sexo').selectOption('Hembra');

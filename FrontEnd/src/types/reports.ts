@@ -5,8 +5,10 @@ import type { Lot } from './lot';
 import type { Movement } from './movement';
 import type { ReproductionEvent } from './reproduction';
 import type { AnimalLastWeightSummary, Weighing, WeightEvolutionPoint } from './weighing';
+import type { LocalPasture } from '../lib/database/schema';
 
-export const UNASSIGNED_LOT_FILTER_VALUE = '__SIN_POTRERO__' as const;
+export const UNASSIGNED_LOT_FILTER_VALUE = '__SIN_LOTE__' as const;
+export const UNASSIGNED_PASTURE_FILTER_VALUE = '__SIN_POTRERO__' as const;
 
 export const REPORT_CATEGORIES = [
   'Vaca',
@@ -37,7 +39,8 @@ export interface ReportFilters {
   fechaHasta: string;
   animalId: string;
   categoria: string;
-  potreroId: string;
+  loteId: string;
+  potreroId?: string;
 }
 
 export const INITIAL_REPORT_FILTERS: ReportFilters = {
@@ -45,6 +48,7 @@ export const INITIAL_REPORT_FILTERS: ReportFilters = {
   fechaHasta: '',
   animalId: '',
   categoria: '',
+  loteId: '',
   potreroId: ''
 };
 
@@ -90,6 +94,7 @@ export const REPORT_BACKEND_DEPENDENCIES: readonly ReportBackendDependency[] = [
 export interface ReportDataset {
   cattle: Cattle[];
   lots: Lot[];
+  pastures?: LocalPasture[];
   weighings: Weighing[];
   healthEvents: HealthEvent[];
   treatments: Treatment[];
@@ -146,6 +151,7 @@ export interface ReportWeightSummary {
 export interface ComputedReports {
   kpis: ReportKpis;
   porCategoria: DistributionItem[];
+  porLote: DistributionItem[];
   porPotrero: DistributionItem[];
   porSexo: DistributionItem[];
   porEstado: DistributionItem[];
@@ -163,6 +169,7 @@ export interface ComputedReports {
   filteredReproduction: ReproductionEvent[];
   filteredMovements: Movement[];
   lotNameById: Record<string, string>;
+  pastureNameById: Record<string, string>;
   animalAreteById: Record<string, string>;
   animalCategoryById: Record<string, ReportCategory>;
 }

@@ -64,6 +64,7 @@ export interface PullOptions {
 export const PULL_ENTITY_ORDER: readonly SyncEntityName[] = [
   'ranches',
   'lots',
+  'pastures',
   'cattle',
   'genealogy',
   'reproductionRecords',
@@ -143,6 +144,9 @@ export const SyncPullEngine = {
     if (params.entidad !== 'lots') {
       tables.push(db.lots as unknown as Table<unknown, string>);
     }
+    if (params.entidad === 'cattle' || params.entidad === 'movements') {
+      tables.push(db.pastures as unknown as Table<unknown, string>);
+    }
     if (params.entidad !== 'healthRecords') {
       tables.push(db.healthRecords as unknown as Table<unknown, string>);
     }
@@ -159,6 +163,11 @@ export const SyncPullEngine = {
 
       for (const change of params.response.cambios) {
         const existing = await this.findExistingLocalRecord(entityTable, change, params.entidad);
+        if (change.retiradoDelRancho &&
+            (!existing || existing.ranchId !== params.ranchId ||
+             Number(existing.serverVersion) > Number(change.versionServidor))) {
+          continue;
+        }
         const pendingOps = existing
           ? await this.findUnconfirmedOutboxOps(params.entidad, existing.id)
           : [];
@@ -172,6 +181,25 @@ export const SyncPullEngine = {
           ) || pendingOps.length > 0;
 
         const isRemoteDelete = change.eliminado === true || change.operacion === 'DELETE';
+
+        if (change.retiradoDelRancho && existing) {
+          if (hasPendingLocalChanges) {
+            for (const operation of pendingOps) {
+              await db.outbox.update(operation.idOperacion, {
+                estado: 'failed',
+                categoriaError: 'FORBIDDEN',
+                ultimoError: 'El expediente cambió de rancho. El cambio local se conserva en la cola.',
+                requiereIntervencion: true,
+                proximoIntento: null
+              });
+            }
+            await entityTable.update(existing.id, { scopeRemoved: true, syncStatus: 'error' });
+          } else {
+            await entityTable.delete(existing.id);
+          }
+          deletedCount++;
+          continue;
+        }
 
         if (hasPendingLocalChanges && existing) {
           const outcome = await this.handlePendingLocalCollision({

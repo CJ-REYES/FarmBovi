@@ -360,6 +360,8 @@ public sealed class TenantIsolationIntegrationTests
             Assert.Equal(db.Database.GetMigrations(), history);
             Assert.Equal(0, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
 
+            // Simular el fallo en la fecha de esta migración, antes de aplicar cambios posteriores.
+            await db.GetService<IMigrator>().MigrateAsync(ReservedEarTags);
             await db.Database.ExecuteSqlRawAsync("DROP TRIGGER TR_Animal_AreteReservado_Update");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"DELETE FROM `__EFMigrationsHistory` WHERE MigrationId = {ReservedEarTags}");
@@ -471,6 +473,7 @@ public sealed class TenantIsolationIntegrationTests
         await WithTenantsAsync(async world =>
         {
             var db = world.Db;
+            await db.GetService<IMigrator>().MigrateAsync(ReservedEarTags);
             var database = db.Database.GetDbConnection().Database;
             var account = $"ear_definer_{Guid.NewGuid():N}"[..28];
             var target = $"`{account}`@`%`";
@@ -605,6 +608,95 @@ public sealed class TenantIsolationIntegrationTests
         idAnimal = animalId, idRancho = ranch.IdRancho, arete = tag, raza = "Angus", sexo = "Hembra",
         fechaIngreso = "2026-11-29", procedencia = "PROPIO", estado = "Activo"
     };
+
+    [MySqlIntegrationFact]
+    public async Task TrasladoPotrero_MantieneLoteSeparadoYRetiraElAmbitoDelRanchoOrigen()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            db.UsuarioRanchos.Add(Member(world.OwnerA, world.RanchB, "Admin"));
+            await db.SaveChangesAsync();
+            using var owner = await world.LoginAsync(world.OwnerA, "pastures-admin");
+            using var sourceReader = await world.LoginAsync(world.ReaderA, "pastures-reader");
+            using var destinationReader = await world.LoginAsync(world.OwnerB, "pastures-destination");
+            var sourcePasture = Guid.NewGuid();
+            var destinationPasture = Guid.NewGuid();
+
+            async Task RegisterPasture(Guid id, Rancho ranch)
+            {
+                using var response = await owner.PostAsJsonAsync("/api/sync/operaciones", NewOperation(
+                    ranch, "pastures-admin", "Potrero", id, new { nombre = "Pasto Rotacional", estado = "Activo" }));
+                Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            }
+
+            await RegisterPasture(sourcePasture, world.RanchA);
+            await RegisterPasture(destinationPasture, world.RanchB);
+            var newAnimalId = Guid.NewGuid();
+            OperacionSyncRequest CreateAnimal(Guid pastureId) => NewOperation(
+                world.RanchA, "pastures-admin", "Animal", newAnimalId, new {
+                    idLote = world.LotA.IdLote, idPotrero = pastureId, arete = $"PT-{newAnimalId:N}",
+                    raza = "Angus", sexo = "Hembra", fechaIngreso = "2026-11-29",
+                    procedencia = "PROPIO", estado = "Activo"
+                });
+            using var rejected = await owner.PostAsJsonAsync("/api/sync/operaciones", CreateAnimal(destinationPasture));
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.False(await db.Animales.AnyAsync(a => a.IdAnimal == newAnimalId));
+            using var created = await owner.PostAsJsonAsync("/api/sync/operaciones", CreateAnimal(sourcePasture));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+            async Task<CambiosPullResponse> Pull(HttpClient client, Rancho ranch, string entity, string? cursor = null)
+            {
+                var url = $"/api/sync/cambios?entidad={entity}&idRancho={ranch.IdRancho}";
+                if (cursor is not null) url += $"&cursorOpaco={Uri.EscapeDataString(cursor)}";
+                return (await client.GetFromJsonAsync<CambiosPullResponse>(url))!;
+            }
+
+            var catalog = await Pull(sourceReader, world.RanchA, "pastures");
+            Assert.Equal(sourcePasture, Assert.Single(catalog.Cambios).RemoteId);
+            var prior = await Pull(sourceReader, world.RanchA, "cattle");
+            var assigned = Assert.Single(prior.Cambios, c => c.RemoteId == newAnimalId);
+            Assert.Equal(sourcePasture, assigned.Datos!.Value.GetProperty("potreroId").GetGuid());
+            Assert.Equal(world.LotA.IdLote, assigned.Datos!.Value.GetProperty("loteId").GetGuid());
+            var alta = await db.MovimientosAnimales.AsNoTracking().SingleAsync(m => m.IdAnimal == newAnimalId);
+            Assert.Equal(sourcePasture, alta.IdPotreroDestino);
+
+            var weighingId = Guid.NewGuid();
+            using var measured = await owner.PostAsJsonAsync("/api/sync/operaciones", NewOperation(
+                world.RanchA, "pastures-admin", "Pesaje", weighingId,
+                new { idAnimal = newAnimalId, pesoRealKg = 381.4m, fecha = "2026-11-29T12:00:00Z" }));
+            Assert.Equal(HttpStatusCode.Created, measured.StatusCode);
+            var priorWeights = await Pull(sourceReader, world.RanchA, "weighings");
+            Assert.Contains(priorWeights.Cambios, c => c.RemoteId == weighingId && !c.Eliminado);
+
+            using var transferred = await owner.PostAsJsonAsync("/api/movimientos-animales/traslado-rancho/animal",
+                new { idAnimal = newAnimalId, idRanchoDestino = world.RanchB.IdRancho, idPotreroDestino = destinationPasture });
+            Assert.Equal(HttpStatusCode.OK, transferred.StatusCode);
+            var originChanges = await Pull(sourceReader, world.RanchA, "cattle", prior.SiguienteCursorOpaco);
+            var retired = Assert.Single(originChanges.Cambios, c => c.RemoteId == newAnimalId);
+            Assert.True(retired.RetiradoDelRancho);
+            Assert.False(retired.Eliminado);
+            Assert.Null(retired.Datos);
+            var destination = await Pull(destinationReader, world.RanchB, "cattle");
+            var received = Assert.Single(destination.Cambios, c => c.RemoteId == newAnimalId);
+            Assert.Equal(destinationPasture, received.Datos!.Value.GetProperty("potreroId").GetGuid());
+            var persisted = await db.Animales.AsNoTracking().SingleAsync(a => a.IdAnimal == newAnimalId);
+            Assert.Null(persisted.EliminadoEn);
+            Assert.Null(persisted.IdLote);
+            Assert.Equal(destinationPasture, persisted.IdPotrero);
+            var movement = await db.MovimientosAnimales.AsNoTracking()
+                .SingleAsync(m => m.IdAnimal == newAnimalId && m.Tipo == "Traslado");
+            Assert.Equal(sourcePasture, movement.IdPotreroOrigen);
+            Assert.Equal(destinationPasture, movement.IdPotreroDestino);
+            var carriedHistory = await Pull(destinationReader, world.RanchB, "movements");
+            Assert.Contains(carriedHistory.Cambios, c => c.RemoteId == alta.IdMovimiento);
+            var weightsAtDestination = await Pull(destinationReader, world.RanchB, "weighings");
+            var weightAtDestination = Assert.Single(weightsAtDestination.Cambios, c => c.RemoteId == weighingId);
+            Assert.Equal(381.4m, weightAtDestination.Datos!.Value.GetProperty("pesoRealKg").GetDecimal());
+            var weightsAtOrigin = await Pull(sourceReader, world.RanchA, "weighings", priorWeights.SiguienteCursorOpaco);
+            Assert.Contains(weightsAtOrigin.Cambios, c => c.RemoteId == weighingId && c.RetiradoDelRancho && !c.Eliminado);
+        });
+    }
 
     [MySqlIntegrationFact]
     public async Task AccesoPorIdDistingueRolLocalSinRevelarRegistrosFueraDelRancho()

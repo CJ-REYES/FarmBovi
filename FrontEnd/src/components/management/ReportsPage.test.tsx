@@ -293,7 +293,7 @@ describe('ReportsPage â€” Indicadores reales, filtros, modo offline, estado vacÃ
     ).toBeInTheDocument();
 
     // Filtrar por Potrero El Cedro (solo ANIMAL_1)
-    await user.selectOptions(screen.getByLabelText(/Potrero \/ Lote/i), LOT_A);
+    await user.selectOptions(screen.getByRole('combobox', { name: /^Lote$/i }), LOT_A);
     await waitFor(() => {
       expect(screen.getByTestId('kpi-total-animales')).toHaveTextContent('1');
     });

@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useRef, type FormEvent } from 'react';
 import { AlertCircle, Info, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { RanchOption } from '../../types/cattle';
@@ -79,7 +80,7 @@ export default function LotFormModal({
 
     if (Object.keys(validationErrors).length > 0) {
       setFieldErrors(validationErrors);
-      setFormError('Revisa los campos marcados antes de guardar el potrero.');
+      setFormError('Revisa los campos marcados antes de guardar el lote.');
       return;
     }
 
@@ -97,7 +98,7 @@ export default function LotFormModal({
       } else if (err instanceof Error) {
         setFormError(err.message);
       } else {
-        setFormError('Ocurrió un error inesperado al guardar el potrero.');
+        setFormError('Ocurrió un error inesperado al guardar el lote.');
       }
     } finally {
       submitLockRef.current = false;
@@ -106,12 +107,9 @@ export default function LotFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="lot-form-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="lot-form-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-xl"
@@ -120,10 +118,10 @@ export default function LotFormModal({
         <div className="px-5 py-4 border-b border-border-light flex items-center justify-between gap-2">
           <div>
             <span className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
-              {isEditMode ? 'Edición de Potrero / Lote' : 'Nuevo Potrero / Lote'}
+              {isEditMode ? 'Edición de Lote' : 'Nuevo Lote'}
             </span>
             <h2 id="lot-form-modal-title" className="text-[18px] font-bold text-brand-forest">
-              {isEditMode ? `Actualizar ${initialLot?.nombre}` : 'Registrar Potrero / Lote'}
+              {isEditMode ? `Actualizar ${initialLot?.nombre}` : 'Registrar Lote'}
             </h2>
           </div>
           <button
@@ -145,7 +143,7 @@ export default function LotFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el potrero se guardará en este dispositivo y se sincronizará al reconectar.
+                Modo sin conexión: el lote se guardará en este dispositivo y se sincronizará al reconectar.
               </span>
             </div>
           )}
@@ -215,7 +213,7 @@ export default function LotFormModal({
 
             {isEditMode && (
               <p className="text-[11px] text-brand-slate/55">
-                El rancho de pertenencia no se modifica después de crear el potrero.
+                El rancho de pertenencia no se modifica después de crear el lote.
               </p>
             )}
             {fieldErrors.idRancho && (
@@ -228,7 +226,7 @@ export default function LotFormModal({
           {/* Nombre */}
           <div className="space-y-1.5">
             <label htmlFor="lot-nombre" className="block text-[13px] font-semibold text-brand-slate">
-              Nombre del Potrero / Lote <span className="text-status-error">*</span>
+              Nombre del Lote <span className="text-status-error">*</span>
             </label>
             <input
               id="lot-nombre"
@@ -241,7 +239,7 @@ export default function LotFormModal({
                 setFormData((prev) => ({ ...prev, nombre: e.target.value }));
                 clearFieldError('nombre');
               }}
-              placeholder="Ej. Potrero La Ceiba"
+              placeholder="Ej. Lote La Ceiba"
               aria-invalid={Boolean(fieldErrors.nombre)}
               className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
             />
@@ -333,11 +331,11 @@ export default function LotFormModal({
                 ? 'Guardando…'
                 : isEditMode
                   ? 'Guardar Cambios'
-                  : 'Crear Potrero'}
+                  : 'Crear Lote'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

@@ -1,11 +1,13 @@
 import type Dexie from 'dexie';
 import { generateUuid } from '../uuid';
+import { classifyStoredWeighing } from './weighing-origin';
 import type {
   LocalCattle,
   LocalMedia,
   LocalOutboxQueue,
   LocalSyncCheckpoint,
   LocalSyncMetadata,
+  LocalWeighing,
   OutboxOperationState,
   OutboxOperationType,
   SyncEntityName,
@@ -639,4 +641,19 @@ export function configureMigrations(db: Dexie): void {
         }
       });
     });
+
+  db.version(10).stores({}).upgrade(async (tx) => {
+    await tx.table<LocalWeighing, string>('weighings').toCollection().modify((row) => {
+      const amount = classifyStoredWeighing(row, row.origenPesaje, row.fuenteBascula, row.observaciones);
+      delete row.peso;
+      delete row.pesoEstimadoKg;
+      delete row.pesoOrigenNoConfirmadoKg;
+      Object.assign(row, amount);
+    });
+  });
+
+  db.version(11).stores({
+    pastures: 'id, localNumericId, remoteId, ranchId, estado, syncStatus, updatedAt',
+    cattle: 'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, potreroId, estado, syncStatus, updatedAt, createdAt'
+  });
 }

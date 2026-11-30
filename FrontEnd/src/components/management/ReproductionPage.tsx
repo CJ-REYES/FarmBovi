@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -984,12 +985,9 @@ export default function ReproductionPage() {
 
       {/* Modal de confirmación de desactivación */}
       {confirmDeactivate && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-deactivate-repro-title"
-          onClick={() => !isDeactivating && setConfirmDeactivate(null)}
+        <ModalOverlay
+          labelledBy="confirm-deactivate-repro-title"
+          onDismiss={() => !isDeactivating && setConfirmDeactivate(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1025,7 +1023,7 @@ export default function ReproductionPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

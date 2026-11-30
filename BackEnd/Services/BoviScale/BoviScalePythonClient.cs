@@ -31,7 +31,7 @@ public sealed class BoviScalePythonClient(
     {
         var opts = optionsAccessor.Value;
 
-        if (!TryBuildTargetUri(opts, out var targetUri))
+        if (!TryBuildTargetUri(opts, out var targetUri) || opts.EffectiveWeightUnit != "kg")
         {
             logger.LogWarning(
                 "BoviScale Python no configurado correctamente. RequestId={RequestId} AnimalId={AnimalId} RanchId={RanchId}",
@@ -77,7 +77,7 @@ public sealed class BoviScalePythonClient(
         {
             response = await httpClient.SendAsync(
                 httpRequest,
-                HttpCompletionOption.ResponseHeadersRead,
+                HttpCompletionOption.ResponseContentRead,
                 timeoutCts.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -229,13 +229,9 @@ public sealed class BoviScalePythonClient(
 
         if (status is HttpStatusCode.UnprocessableEntity or HttpStatusCode.BadRequest)
         {
-            var detail = !string.IsNullOrWhiteSpace(parsedError?.Message)
-                ? parsedError!.Message!.Trim()
-                : "El modelo de estimación no pudo procesar la fotografía enviada.";
-
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.ModelRejected,
-                detail,
+                "El modelo de estimación no pudo procesar la fotografía enviada.",
                 parsedError?.Code);
         }
 
@@ -259,13 +255,12 @@ public sealed class BoviScalePythonClient(
         BoviScalePythonOptions opts,
         long elapsedMs)
     {
-        if (parsed.RequestId.HasValue && parsed.RequestId.Value != Guid.Empty &&
-            parsed.RequestId.Value != request.RequestId)
+        if ((parsed.RequestId.HasValue && parsed.RequestId.Value != request.RequestId) ||
+            (parsed.AnimalId.HasValue && parsed.AnimalId.Value != request.AnimalId))
         {
             logger.LogWarning(
-                "Desfase de request_id en respuesta Python. Expected={Expected} Received={Received}",
-                request.RequestId,
-                parsed.RequestId.Value);
+                "Identidad de respuesta Python incompatible con la solicitud. RequestId={RequestId}",
+                request.RequestId);
 
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.InvalidResponse,
@@ -275,9 +270,7 @@ public sealed class BoviScalePythonClient(
         var status = (parsed.Status ?? string.Empty).Trim().ToLowerInvariant();
         if (status != "completed")
         {
-            var reason = !string.IsNullOrWhiteSpace(parsed.Error?.Message)
-                ? parsed.Error!.Message!.Trim()
-                : $"El servicio de estimación no completó el procesamiento (estado: '{parsed.Status ?? "desconocido"}').";
+            const string reason = "El servicio de estimación no completó el procesamiento.";
 
             var kind = status is "rejected_image" or "rejected"
                 ? PythonEstimationErrorKind.ModelRejected
@@ -375,7 +368,10 @@ public sealed class BoviScalePythonClient(
             return false;
 
         if (!Uri.TryCreate(opts.BaseUrl.Trim(), UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(baseUri.UserInfo) ||
+            !string.IsNullOrEmpty(baseUri.Query) ||
+            !string.IsNullOrEmpty(baseUri.Fragment))
         {
             return false;
         }
@@ -384,11 +380,18 @@ public sealed class BoviScalePythonClient(
             ? "/api/v1/estimate-weight"
             : opts.AnalyzeEndpoint.Trim();
 
-        if (!endpoint.StartsWith('/'))
-            endpoint = "/" + endpoint;
+        if (endpoint.StartsWith("//", StringComparison.Ordinal) || endpoint.Contains('\\') ||
+            endpoint.Contains('?') || endpoint.Contains('#') ||
+            Uri.TryCreate(endpoint.TrimStart('/'), UriKind.Absolute, out _))
+            return false;
 
         var normalizedBase = new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/");
-        return Uri.TryCreate(normalizedBase, endpoint.TrimStart('/'), out targetUri!);
+        if (!Uri.TryCreate(normalizedBase, endpoint.TrimStart('/'), out var candidate) ||
+            candidate.GetLeftPart(UriPartial.Authority) != baseUri.GetLeftPart(UriPartial.Authority))
+            return false;
+
+        targetUri = candidate;
+        return true;
     }
 
     private static PythonErrorDetailDto? TryParseErrorBody(string rawBody)

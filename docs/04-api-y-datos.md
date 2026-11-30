@@ -44,7 +44,7 @@ CI aplica este procedimiento en MySQL 8.0 y MariaDB 11 y ejercita la recuperaci�
 
 ## Controladores CRUD y autorización
 
-Todos los endpoints de la API están protegidos por una política global de autorización JWT (`FallbackPolicy`). Las únicas rutas públicas (`[AllowAnonymous]`) son `POST /api/auth/login` y `GET /health`.
+La API aplica una política global JWT (`FallbackPolicy`). El contrato enumera las excepciones públicas de autenticación, la sonda de estado y los avatares públicos. [Contrato oficial v1](15-contrato-oficial-api-v1.md)
 
 Además del token JWT válido, los controladores de dominio aplican aislamiento por rancho mediante `RanchAccessService` y `[RanchScope]`. Los permisos se evalúan sobre la membresía activa (`UsuarioRancho` activo y sin `FechaBaja`) y el rol del usuario. Administrar un rancho (`PUT`/`DELETE` de `/api/ranchos`) o sus membresías requiere rol `Admin`, `Administrador` o `Propietario` en ese rancho. El alcance administrativo permite consultar miembros y gestionar sus membresías. Los cambios de perfil y contraseña y la revocación de sesiones globales corresponden a los flujos de autoservicio del titular.
 
@@ -52,6 +52,7 @@ Además del token JWT válido, los controladores de dominio aplican aislamiento 
 | --- | --- | --- |
 | Animal | `/api/animales` | `IdAnimal` |
 | Lote | `/api/lotes` | `IdLote` |
+| Potrero | `/api/sync/operaciones` y `/api/sync/cambios` con entidad `pastures` | `IdPotrero` |
 | Rancho | `/api/ranchos` | `IdRancho` |
 | Usuario | `/api/usuarios` | `IdUsuario` |
 | UsuarioRancho | `/api/usuario-ranchos` | `IdUsuarioRancho` |
@@ -74,9 +75,11 @@ Kestrel acepta `X-Forwarded-For` y `X-Forwarded-Proto` de un salto desde Nginx l
 
 `POST /api/sync/operaciones` recibe altas, actualizaciones y eliminaciones idempotentes. Actualizar o eliminar requiere `versionBase`; un conflicto de versión devuelve `409`. Los endpoints de `api/usuarios` también requieren JWT. Consulta [el contrato completo de sincronización](08-contrato-sincronizacion.md) para las estructuras de Push/Pull y las reglas de migración.
 
-El arranque de la API exige `Jwt:SigningKey`. Los valores predeterminados de `Jwt:Issuer` y `Jwt:Audience` son `FarmBovi.Api` y `FarmBovi.Clients`. `CambioServidor` mantiene el historial compartido entre Pull, Push y auditoría.
+El arranque de la API exige `Jwt:SigningKey`. Los valores predeterminados de `Jwt:Issuer` y `Jwt:Audience` son `FarmBovi.Api` y `FarmBovi.Clients`. `CambioServidor` mantiene el historial compartido entre Pull, Push y auditoría. Configura también `LocalStorage__KeyRingPath` con el directorio privado y persistente para las claves de protección de sobres. [Ciclo de vida de claves IndexedDB](12-seguridad-autenticacion-offline.md#cifrado-de-indexeddb)
 
 Las relaciones entre animal, lote y rancho, y entre usuario y rancho, tienen claves foráneas. El arete es único en toda la plataforma y sigue reservado tras una baja lógica. El nombre del lote es único dentro del rancho. El correo y la asignación usuario-rancho también son únicos.
+
+La migración de potreros agrega ubicaciones físicas independientes de los grupos existentes. Las referencias `IdPotrero` empiezan vacías en los expedientes históricos y conservan el lote original. Los traslados registran sus ubicaciones de origen y destino cuando se conocen. El peso real y la estimación usan columnas separadas y una restricción que valida el origen. [BoviScale Vision y pesajes](09-boviscale.md)
 
 ## Esquema y cambio desde SQLite
 

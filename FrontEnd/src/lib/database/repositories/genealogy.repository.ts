@@ -5,7 +5,7 @@ import type { LocalGenealogy } from '../schema';
 
 class GenealogyTransactionalRepository extends BaseTransactionalRepository<LocalGenealogy> {
   constructor() {
-    super('genealogy', db.genealogy);
+    super('genealogy');
   }
 
   async getAllWithOptions(options?: {
@@ -14,7 +14,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     const items = await db.genealogy.toArray();
     const filtered = options?.includeDeleted
       ? items
-      : items.filter((g) => !g.deletedAt);
+      : items.filter((g) => !g.deletedAt && !g.scopeRemoved);
 
     return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -31,14 +31,14 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     return await db.genealogy
       .where('cattleId')
       .equals(cattleId)
-      .filter((g) => !g.deletedAt)
+      .filter((g) => !g.deletedAt && !g.scopeRemoved)
       .first();
   }
 
   async getDescendantsOf(animalId: string): Promise<LocalGenealogy[]> {
     const [asFather, asMother] = await Promise.all([
-      db.genealogy.where('padreId').equals(animalId).filter((g) => !g.deletedAt).toArray(),
-      db.genealogy.where('madreId').equals(animalId).filter((g) => !g.deletedAt).toArray()
+      db.genealogy.where('padreId').equals(animalId).filter((g) => !g.deletedAt && !g.scopeRemoved).toArray(),
+      db.genealogy.where('madreId').equals(animalId).filter((g) => !g.deletedAt && !g.scopeRemoved).toArray()
     ]);
 
     const uniqueByCattleId = new Map<string, LocalGenealogy>();

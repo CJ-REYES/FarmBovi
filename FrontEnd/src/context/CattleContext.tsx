@@ -4,6 +4,7 @@ import { hasActiveAuthSession } from '../lib/api';
 import { CattleService, type CattleMutationResult } from '../services/cattle.service';
 import { AuthService } from '../services/auth.service';
 import { DatabaseManager } from '../lib/database/db';
+import type { LocalPasture } from '../lib/database/schema';
 import { SyncScheduler } from '../services/sync/sync-scheduler';
 import { CattleContext } from './cattle-context';
 
@@ -11,6 +12,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
   const [cattle, setCattle] = useState<Cattle[]>([]);
   const [ranches, setRanches] = useState<RanchOption[]>([]);
   const [lots, setLots] = useState<LotOption[]>([]);
+  const [pastures, setPastures] = useState<LocalPasture[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [source, setSource] = useState<'cache' | 'server' | 'unavailable'>('cache');
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +52,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
           setCattle(result.data);
           setRanches(result.ranches);
           setLots(result.lots);
+          setPastures(result.pastures);
           setSource(result.source);
           setApiWarning(result.warning);
         } catch (err) {
@@ -93,6 +96,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         setCattle(result.data);
         setRanches(result.ranches);
         setLots(result.lots);
+        setPastures(result.pastures);
         setSource(result.source);
         setApiWarning(result.warning);
         setError(null);
@@ -112,7 +116,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       }
     })();
 
-    const unsubscribeSync = SyncScheduler.subscribeToDataUpdates(['cattle', 'lots', 'ranches'], () => {
+    const unsubscribeSync = SyncScheduler.subscribeToDataUpdates(['cattle', 'lots', 'pastures', 'ranches'], () => {
       void loadCattle();
     });
 
@@ -137,6 +141,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         setCattle([]);
         setRanches([]);
         setLots([]);
+        setPastures([]);
         setError(null);
         setApiWarning(null);
         return;
@@ -245,6 +250,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       cattle,
       ranches,
       lots,
+      pastures,
       loading,
       source,
       error,
@@ -260,6 +266,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       cattle,
       ranches,
       lots,
+      pastures,
       loading,
       source,
       error,

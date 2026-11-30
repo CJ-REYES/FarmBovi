@@ -147,6 +147,9 @@ namespace FarmBovi.Api.Migrations
                     b.Property<Guid?>("IdLote")
                         .HasColumnType("char(36)");
 
+                    b.Property<Guid?>("IdPotrero")
+                        .HasColumnType("char(36)");
+
                     b.Property<Guid>("IdRancho")
                         .HasColumnType("char(36)");
 
@@ -190,6 +193,8 @@ namespace FarmBovi.Api.Migrations
                     b.HasIndex("IdRancho", "EliminadoEn");
 
                     b.HasIndex("IdRancho", "Estado");
+
+                    b.HasIndex("IdRancho", "IdPotrero");
 
                     b.ToTable("Animal", null, t =>
                         {
@@ -758,6 +763,12 @@ namespace FarmBovi.Api.Migrations
                     b.Property<Guid?>("IdLoteOrigen")
                         .HasColumnType("char(36)");
 
+                    b.Property<Guid?>("IdPotreroDestino")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid?>("IdPotreroOrigen")
+                        .HasColumnType("char(36)");
+
                     b.Property<string>("Motivo")
                         .HasColumnType("longtext");
 
@@ -785,6 +796,10 @@ namespace FarmBovi.Api.Migrations
                     b.HasIndex("IdLoteDestino");
 
                     b.HasIndex("IdLoteOrigen");
+
+                    b.HasIndex("IdPotreroDestino");
+
+                    b.HasIndex("IdPotreroOrigen");
 
                     b.HasIndex("IdAnimal", "Fecha");
 
@@ -842,7 +857,15 @@ namespace FarmBovi.Api.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("varchar(30)");
 
-                    b.Property<decimal>("PesoRealKg")
+                    b.Property<decimal?>("PesoEstimadoKg")
+                        .HasPrecision(10, 3)
+                        .HasColumnType("decimal(10,3)");
+
+                    b.Property<decimal?>("PesoOrigenNoConfirmadoKg")
+                        .HasPrecision(10, 3)
+                        .HasColumnType("decimal(10,3)");
+
+                    b.Property<decimal?>("PesoRealKg")
                         .HasPrecision(10, 3)
                         .HasColumnType("decimal(10,3)");
 
@@ -878,9 +901,61 @@ namespace FarmBovi.Api.Migrations
                         {
                             t.HasCheckConstraint("CK_Pesaje_ConfianzaModelo_Rango", "`ConfianzaModelo` IS NULL OR (`ConfianzaModelo` >= 0 AND `ConfianzaModelo` <= 1)");
 
-                            t.HasCheckConstraint("CK_Pesaje_PesoRealKg_Positivo", "`PesoRealKg` > 0");
+                            t.HasCheckConstraint("CK_Pesaje_PesoPorOrigen", "(`OrigenPesaje` = 'manual' AND `PesoRealKg` IS NOT NULL AND `PesoRealKg` > 0\n    AND `PesoEstimadoKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL)\nOR (`OrigenPesaje` = 'boviscale_ia' AND `PesoEstimadoKg` IS NOT NULL AND `PesoEstimadoKg` > 0\n    AND `PesoRealKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL)\nOR (`OrigenPesaje` = 'historico_sin_verificar' AND `PesoOrigenNoConfirmadoKg` IS NOT NULL\n    AND `PesoOrigenNoConfirmadoKg` > 0 AND `PesoRealKg` IS NULL AND `PesoEstimadoKg` IS NULL)");
 
                             t.HasCheckConstraint("CK_Pesaje_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.Potrero", b =>
+                {
+                    b.Property<Guid>("IdPotrero")
+                        .HasColumnType("char(36)");
+
+                    b.Property<DateTime>("ActualizadoEn")
+                        .HasPrecision(6)
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime>("CreadoEn")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime?>("EliminadoEn")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<Guid>("IdAutor")
+                        .HasColumnType("char(36)");
+
+                    b.Property<Guid>("IdRancho")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("Ubicacion")
+                        .HasMaxLength(250)
+                        .HasColumnType("varchar(250)");
+
+                    b.Property<long>("VersionRegistro")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.HasKey("IdPotrero");
+
+                    b.HasIndex("IdAutor");
+
+                    b.HasIndex("IdRancho", "Nombre")
+                        .IsUnique();
+
+                    b.ToTable("Potrero", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Potrero_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
                         });
                 });
 
@@ -1411,6 +1486,12 @@ namespace FarmBovi.Api.Migrations
                         .HasForeignKey("IdRancho")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("FarmBovi.Api.Models.Potrero", null)
+                        .WithMany()
+                        .HasForeignKey("IdRancho", "IdPotrero")
+                        .HasPrincipalKey("IdRancho", "IdPotrero")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("FarmBovi.Api.Models.ArchivoMultimedia", b =>
@@ -1577,6 +1658,16 @@ namespace FarmBovi.Api.Migrations
                         .WithMany()
                         .HasForeignKey("IdLoteOrigen")
                         .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FarmBovi.Api.Models.Potrero", null)
+                        .WithMany()
+                        .HasForeignKey("IdPotreroDestino")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("FarmBovi.Api.Models.Potrero", null)
+                        .WithMany()
+                        .HasForeignKey("IdPotreroOrigen")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("FarmBovi.Api.Models.Pesaje", b =>
@@ -1595,6 +1686,21 @@ namespace FarmBovi.Api.Migrations
                     b.HasOne("FarmBovi.Api.Models.Usuario", null)
                         .WithMany()
                         .HasForeignKey("IdAutor")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("FarmBovi.Api.Models.Potrero", b =>
+                {
+                    b.HasOne("FarmBovi.Api.Models.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("IdAutor")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("FarmBovi.Api.Models.Rancho", null)
+                        .WithMany()
+                        .HasForeignKey("IdRancho")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

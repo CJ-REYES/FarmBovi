@@ -131,6 +131,49 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     private readonly Guid _animalA = Guid.NewGuid();
     private readonly Guid _eventA = Guid.NewGuid();
 
+    [Fact]
+    public async Task LocalStorageEnvelope_RequiresActiveSessionOnTheSameAccountAndDevice()
+    {
+        async Task<string> Login(string account, string device)
+        {
+            using var login = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+            using var response = await login.PostAsJsonAsync("/api/auth/login", new
+            {
+                correo = $"{account}@farmbovi.test", contrasena = Password, idDispositivo = device
+            });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+        }
+
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        const string endpoint = "/api/auth/local-storage-key";
+        using var anonymous = await client.PostAsJsonAsync(endpoint, new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-a"));
+        using var issued = await client.PostAsJsonAsync(endpoint, new { });
+        issued.EnsureSuccessStatusCode();
+        Assert.True(issued.Headers.CacheControl?.NoStore);
+        var original = await issued.Content.ReadFromJsonAsync<JsonElement>();
+        var envelope = original.GetProperty("envelope").GetString();
+        var key = original.GetProperty("dataKey").GetString();
+        Assert.Equal(32, Convert.FromBase64String(key!).Length);
+        Assert.DoesNotContain(key!, envelope!);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-a"));
+        using var reopened = await client.PostAsJsonAsync(endpoint, new { envelope });
+        reopened.EnsureSuccessStatusCode();
+        Assert.Equal(key, (await reopened.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dataKey").GetString());
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-b"));
+        using var otherDevice = await client.PostAsJsonAsync(endpoint, new { envelope });
+        Assert.Equal(HttpStatusCode.BadRequest, otherDevice.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("adminb", "storage-device-a"));
+        using var otherAccount = await client.PostAsJsonAsync(endpoint, new { envelope });
+        Assert.Equal(HttpStatusCode.BadRequest, otherAccount.StatusCode);
+    }
+
     public async Task InitializeAsync()
     {
         await _factory.SeedAsync(db =>

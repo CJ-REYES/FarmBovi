@@ -7,7 +7,7 @@ Este documento consolida la auditoría y endurecimiento de la autenticación off
 ## 1. Separación entre Autenticación Offline y Autorización Online
 
 - **Acceso offline local (`authMode: 'offline-local'`)**:
-  - Disponible únicamente para cuentas previamente autenticadas online y enroladas en el dispositivo (`OfflineUnlockService` + `GanaBiviSecurityVault`, cifrado con `PBKDF2-HMAC-SHA256` 310,000 iteraciones + `AES-256-GCM` y/o Passkey WebAuthn).
+  - Disponible únicamente para cuentas previamente autenticadas online y enroladas en el dispositivo (`OfflineUnlockService` + `GanaBiviSecurityVault`, cifrado con `PBKDF2-HMAC-SHA256` 600 000 iteraciones para sobres nuevos + `AES-256-GCM` y/o Passkey WebAuthn).
   - **Nunca genera ni simula un JWT**: al desbloquear offline, `AuthTokenStore.getAccessToken()` permanece `null`.
   - **Caducidad de credenciales offline**: TTL configurable acotado (`1 h` a `30 días`, `7 días` por defecto), con detección de retroceso de reloj (`CLOCK_ROLLBACK_TOLERANCE_MS = 5 min`) y bloqueo progresivo tras intentos fallidos (`maxFailedAttempts = 10`). Al expirar, exige revalidación online obligatoria.
 - **Autorización online**:
@@ -21,7 +21,7 @@ Este documento consolida la auditoría y endurecimiento de la autenticación off
 - **Almacenamiento exclusivo en `AuthTokenStore`** (`FrontEnd/src/lib/auth-storage.ts`):
   - El access token JWT y el refresh token residen exclusivamente en memoria + `sessionStorage`.
   - **Jamás** se escriben tokens ni contraseñas en `localStorage` ni en `IndexedDB`.
-  - `farmbovi_session_user` en `sessionStorage` almacena la sesión con `token: ''` (sin duplicar el JWT crudo).
+  - `farmbovi_session_user` y `farmbovi_session_meta` guardan solo el UUID de la cuenta y la expiración. Perfil, configuración y membresías de la sesión activa se mantienen en memoria.
 - **Expiración y renovación segura**:
   - `apiRequest` detecta JWT expirado antes de golpear endpoints protegidos e intenta renovación single-flight (`POST /api/auth/refresh` con rotación de refresh token).
   - `AuthService.bootstrapSession()` y `scheduleExpirationTimer` intentan renovación silenciosa si existe `refreshToken` y conectividad antes de cerrar la sesión. Si la renovación falla, cierra la sesión **sin borrar operaciones pendientes en Outbox**.
@@ -45,9 +45,9 @@ Este documento consolida la auditoría y endurecimiento de la autenticación off
 
 ### Recuperación de la base compartida
 
-El arranque de una cuenta lee `FarmBoviLocalDB` como archivo histórico. Importa las operaciones cuyos identificadores y titular explícito son coherentes en todo el historial de la entidad. Copia la fila pendiente y los conflictos vinculados cuando el mismo historial acredita su titularidad. Conserva UUID, payloads, estados y reintentos. La importación y su marcador se confirman en una misma transacción de la base de destino. Las filas existentes de la cuenta tienen prioridad ante una colisión y la copia original queda disponible para recuperación autorizada.
+El arranque inspecciona la base compartida `FarmBoviLocalDB`. Importa operaciones con titular explícito y coherente en todo el historial de la entidad, junto con la fila pendiente y los conflictos vinculados. Conserva UUID, `idOperacion`, payloads y estados. La importación y su marcador se confirman en la misma transacción. Ante una colisión, el registro operativo más reciente de la cuenta conserva prioridad.
 
-El archivo compartido conserva los grupos ambiguos, sus fotografías y los cursores anteriores. El cliente comienza Pull con los checkpoints de su base personal y vuelve a consultar el servidor cuando carece de cursor. El archivo y la caché histórica en `localStorage` quedan fuera de las consultas normales de la PWA. Conserva el perfil del navegador durante una recuperación. La separación por cuenta protege los flujos de la aplicación y los cambios de identidad. El acceso a las herramientas del navegador o al perfil del sistema permite inspeccionar el almacenamiento de ese origen. El cifrado de registros ganaderos y fotografías corresponde a la protección de datos locales de la fase B.
+El historial comprobado se copia al almacén `historicalArchive` de la cuenta con cifrado autenticado. Solo después de confirmar la copia puede retirarse el original que coincida byte por byte a nivel de contenido y archivo. La reejecución durante una interrupción usa un identificador basado en el contenido de cada grupo. Los grupos ambiguos y los cursores antiguos siguen en la base compartida y quedan fuera de las consultas operativas. La caché compartida histórica necesita recuperación autorizada con identificación de titulares. Conserva el perfil del navegador para ese trabajo.
 
 ### Recuperación transaccional de Outbox
 
@@ -59,19 +59,22 @@ El bloqueo cierra el contexto local, descarta las claves en memoria y guarda el 
 
 La PWA instalada mantiene el acceso local en memoria mientras la instancia siga abierta. Cerrar o recargar la ventana requiere un nuevo desbloqueo local si la cuenta carece de una sesión online válida. El bloqueo manual, la revocación y el vencimiento de la autorización local se siguen aplicando. El navegador en modo pestaña conserva el bloqueo por inactividad. La aplicación instalada inicia con una pantalla de carga y dirige al usuario al inicio de sesión o al desbloqueo aplicable. Los JWT nuevos tienen cuatro horas de vigencia predeterminada.
 
-Una Passkey desbloquea el perfil cifrado cuando el autenticador entrega PRF y la bóveda puede abrir el sobre de la clave de datos. Si falta esa capacidad, la PWA exige el PIN. Los respaldos históricos en claro quedan conservados para una migración autorizada. Una sesión online sin la clave local conserva el vencimiento anterior del perfil cifrado. Para renovar el acceso en ese caso, el usuario puede actualizar el PIN en Perfil tras iniciar sesión online.
+Una Passkey abre el acceso local cuando su autenticador devuelve PRF. Sin PRF se usa el PIN. Una cuenta enrolada en una versión anterior puede vincular su PIN en Perfil tras iniciar sesión online si el navegador ya protegió el dominio con otra credencial del mismo dispositivo.
 
-### Inventario previo al cifrado integral
+### Cifrado de IndexedDB
 
-| Almacén | Contenido privado | Metadatos de consulta y exposición |
-| --- | --- | --- |
-| Dexie de dominio | Ranchos, lotes, aretes, expedientes, movimientos, genealogía, alimentación, sanidad, tratamientos, reproducción, pesajes y alertas | UUID, rancho, fechas y relaciones permiten consultar por ámbito y ordenar. Esas claves revelan volumen y vínculos. Las etiquetas, nombres y campos de búsqueda exigen su propia revisión de índices. |
-| Multimedia y análisis | Blob, nombre, checksum, metadatos de captura, rutas, resultados y relación con el expediente | UUID, estado y ámbito permiten programar trabajos. Un checksum visible revela archivos iguales. Las copias por actualizar incluyen fotos pendientes de envío o baja. |
-| Outbox, conflictos y checkpoints | Payloads, mensajes del servidor, versiones, resultados y cursores | Tipo de entidad, identificador, estado, intento y fecha de reintento gobiernan la cola. Los índices pueden revelar ritmo de actividad por rancho o entidad. |
-| Bóveda y sesión | Perfil cifrado, sobres de PIN y PRF, historial de seguridad y copias históricas. Los metadatos de sesión aún incluyen nombre, correo y ranchos | Los sobres, su versión y los parámetros de derivación permiten desbloquear. Los identificadores de cuenta, dispositivo y la fecha límite se deben minimizar en los almacenes de sesión. |
-| Historial y cachés | Base compartida histórica, registros de titularidad ambigua y referencias de caché | El archivo de recuperación queda fuera de las consultas normales. Su titularidad y la disponibilidad de claves determinan qué registros pueden migrarse. |
+Las tablas de dominio, Outbox, conflictos, Checkpoints, metadatos de sincronización y archivos usan AES-256-GCM de Web Crypto. Cada escritura genera un nonce; los datos autenticados vinculan cuenta, tabla y columnas de búsqueda. Un blob usa un sobre binario ligado a la versión cifrada de su fila. La migración personal cifra las filas con su UUID y confirma el marcador en la misma transacción. Si la transacción falla por cuota o interrupción, el reintento conserva el estado anterior.
 
-Antes de cambiar el esquema se deben comprobar el acceso por índices, la recuperación de operaciones y el tamaño de los archivos. La confirmación de una migración debe ocurrir después de verificar que se puede descifrar la copia. El diseño debe proteger cuentas online sin PIN y preservar los cambios offline existentes con un mecanismo de recuperación autorizado.
+| Datos | Visibilidad residual en el perfil del navegador |
+| --- | --- |
+| Dominio y multimedia | Claves de registros, relaciones UUID e índices necesarios para las consultas, algunos estados, tipo de multimedia y volumen aproximado. Los aretes, textos, pesos, fotos y sus nombres quedan en los sobres. |
+| Outbox y conflictos | UUID técnico de operación/entidad, clase, estado y orden de la cola. Payloads, recibos de conciliación, validaciones y detalles del conflicto quedan cifrados. |
+| Bóveda y sesión | Identidad y dispositivo técnicos, alias local, fechas de validez, estado de bloqueo y envolturas. Perfil y fotografía de usuario se cifran. |
+| Archivo compartido | Los registros históricos de titularidad ambigua siguen accesibles a través del perfil del navegador. Su asociación requiere evidencia adicional. |
+
+Una sesión online válida abre el sobre de la clave de datos por HTTPS a través de `POST /api/auth/local-storage-key`. Kestrel vincula el sobre a la cuenta y a la sesión autenticada del dispositivo con ASP.NET Core Data Protection. El navegador conserva el sobre y usa la clave únicamente en memoria. El PIN o la Passkey con PRF permiten abrir una segunda envoltura local de la misma clave. Cambiar el PIN vuelve a envolver esa clave y conserva el Outbox. Las cuentas sin PIN pueden retomar sus operaciones al volver a autenticarse online. Un arranque o una recarga sin conexión exige desbloqueo local. HTTP por IP de la LAN no dispone de Web Crypto ni admite el nuevo inicio de sesión. Para una prueba en teléfono, usa HTTPS confiable.
+
+En despliegue define `LocalStorage__KeyRingPath` en un volumen privado, persistente y accesible al usuario de Kestrel. Comparte el mismo anillo en todas las réplicas y respáldalo junto con los datos. En el almacenamiento explícitamente configurado, protege el volumen en reposo y restringe el acceso al proceso de la API. Al perder ese anillo o el identificador del dispositivo se pierde la apertura online de los sobres existentes. Una envoltura PIN/PRF vigente permite recuperar localmente los datos mientras se conserva el perfil del navegador.
 
 ---
 

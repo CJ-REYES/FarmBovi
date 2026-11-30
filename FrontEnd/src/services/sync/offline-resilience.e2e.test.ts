@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, PERSISTED_SESSION_META_KEY, authApi, ranchesApi } from '../../lib/api';
 import { DatabaseManager, FarmBoviLocalDB, db } from '../../lib/database/db';
@@ -83,6 +84,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
   beforeEach(async () => {
     DatabaseManager.resetToDefaultDatabase();
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     window.sessionStorage.clear();

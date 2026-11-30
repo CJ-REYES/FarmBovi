@@ -44,7 +44,7 @@ export function validateLotInput(
   const estado = input.estado.trim();
 
   if (!idRancho) {
-    errors.idRancho = 'Debes seleccionar o indicar el rancho al que pertenece el potrero.';
+    errors.idRancho = 'Debes seleccionar o indicar el rancho al que pertenece el lote.';
   } else if (!isValidGuid(idRancho)) {
     errors.idRancho = 'El identificador del rancho debe ser un UUID válido.';
   } else if (context.ranches && context.ranches.length > 0) {
@@ -55,11 +55,11 @@ export function validateLotInput(
   }
 
   if (!nombre) {
-    errors.nombre = 'El nombre del potrero / lote es obligatorio.';
+    errors.nombre = 'El nombre del lote es obligatorio.';
   } else if (nombre.length > LOT_FIELD_LIMITS.nombreMax) {
     errors.nombre = `El nombre no puede exceder ${LOT_FIELD_LIMITS.nombreMax} caracteres.`;
   } else if (context.duplicateNameExists) {
-    errors.nombre = 'Ya existe un potrero / lote activo con ese nombre en este rancho.';
+    errors.nombre = 'Ya existe un lote activo con ese nombre en este rancho.';
   }
 
   if (ubicacion.length > LOT_FIELD_LIMITS.ubicacionMax) {

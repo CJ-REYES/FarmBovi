@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo, useDeferredValue } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -102,9 +103,10 @@ function renderTipoBadge(tipo: MovementType, deletedAt: string | null) {
         </span>
       );
     case 'CambioInterno':
+    case 'CambioPotrero':
       return (
         <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-primary/10 text-brand-primary">
-          Cambio interno
+          {MOVEMENT_TYPE_LABELS[tipo]}
         </span>
       );
     case 'Traslado':
@@ -133,7 +135,7 @@ export default function TraceabilityPage() {
   const initialAnimalParam = searchParams.get('animalId') || 'todos';
 
   const isOnline = useIsOnline();
-  const { refresh: refreshCattleContext } = useSharedCattle();
+  const { refresh: refreshCattleContext, pastures } = useSharedCattle();
 
   const [movements, setMovements] = useState<Movement[]>([]);
   const [animals, setAnimals] = useState<Cattle[]>([]);
@@ -241,36 +243,43 @@ export default function TraceabilityPage() {
     () => new Map(lots.map((l) => [l.id, l.nombre])),
     [lots]
   );
+  const pastureNameById = useMemo(() => new Map(pastures.map((p) => [p.id, p.nombre])), [pastures]);
 
   const describeOrigin = useCallback(
     (mov: Movement): string => {
       const lotLabel = mov.idLoteOrigen
-        ? lotNameById.get(mov.idLoteOrigen) || `Potrero (${mov.idLoteOrigen.slice(0, 8)}…)`
+        ? lotNameById.get(mov.idLoteOrigen) || `Lote (${mov.idLoteOrigen.slice(0, 8)}…)`
+        : null;
+      const pastureLabel = mov.idPotreroOrigen
+        ? pastureNameById.get(mov.idPotreroOrigen) ?? 'Potrero registrado'
         : null;
       if (mov.origenExterno?.startsWith('Rancho:')) {
-        return lotLabel ? `${mov.origenExterno} · ${lotLabel}` : mov.origenExterno;
+        return [mov.origenExterno, lotLabel, pastureLabel].filter(Boolean).join(' · ');
       }
-      if (lotLabel) {
-        return lotLabel;
+      if (lotLabel || pastureLabel) {
+        return [lotLabel, pastureLabel].filter(Boolean).join(' · ');
       }
       if (mov.origenExterno) {
         return `Externo: ${mov.origenExterno}`;
       }
-      return mov.tipo === 'Alta' ? 'Ingreso inicial' : 'Sin potrero de origen';
+      return mov.tipo === 'Alta' ? 'Ingreso inicial' : 'Sin ubicación de origen';
     },
-    [lotNameById]
+    [lotNameById, pastureNameById]
   );
 
   const describeDestination = useCallback(
     (mov: Movement): string => {
       const lotLabel = mov.idLoteDestino
-        ? lotNameById.get(mov.idLoteDestino) || `Potrero (${mov.idLoteDestino.slice(0, 8)}…)`
+        ? lotNameById.get(mov.idLoteDestino) || `Lote (${mov.idLoteDestino.slice(0, 8)}…)`
+        : null;
+      const pastureLabel = mov.idPotreroDestino
+        ? pastureNameById.get(mov.idPotreroDestino) ?? 'Potrero registrado'
         : null;
       if (mov.destinoExterno?.startsWith('Rancho:')) {
-        return lotLabel ? `${mov.destinoExterno} · ${lotLabel}` : mov.destinoExterno;
+        return [mov.destinoExterno, lotLabel, pastureLabel].filter(Boolean).join(' · ');
       }
-      if (lotLabel) {
-        return lotLabel;
+      if (lotLabel || pastureLabel) {
+        return [lotLabel, pastureLabel].filter(Boolean).join(' · ');
       }
       if (mov.destinoExterno) {
         return `Externo: ${mov.destinoExterno}`;
@@ -283,7 +292,7 @@ export default function TraceabilityPage() {
       }
       return 'Sin destino especificado';
     },
-    [lotNameById]
+    [lotNameById, pastureNameById]
   );
 
   const filteredMovements = useMemo(() => {
@@ -545,7 +554,7 @@ export default function TraceabilityPage() {
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
               <option value="todos">Tipo: Todos</option>
-              {MOVEMENT_TYPES.map((tipo) => (
+              {[...MOVEMENT_TYPES, 'CambioPotrero' as const].map((tipo) => (
                 <option key={tipo} value={tipo}>
                   {MOVEMENT_TYPE_LABELS[tipo]}
                 </option>
@@ -716,7 +725,7 @@ export default function TraceabilityPage() {
                           >
                             <Eye size={17} />
                           </button>
-                          {!mov.deletedAt && (
+                          {!mov.deletedAt && !mov.idPotreroOrigen && !mov.idPotreroDestino && (
                             <>
                               <button
                                 type="button"
@@ -853,7 +862,7 @@ export default function TraceabilityPage() {
                   <Filter size={13} /> Filtrar historial de este animal
                 </button>
 
-                {!selectedMovement.deletedAt && (
+                {!selectedMovement.deletedAt && !selectedMovement.idPotreroOrigen && !selectedMovement.idPotreroDestino && (
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -902,6 +911,7 @@ export default function TraceabilityPage() {
           animals={animals}
           lots={lots}
           ranches={ranches}
+          pastures={pastures}
           isOnline={isOnline}
           onClose={() => setIsRanchTransferOpen(false)}
           onTransferAnimal={handleTransferAnimalBetweenRanches}
@@ -911,12 +921,9 @@ export default function TraceabilityPage() {
 
       {/* Modal Desactivación lógica */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-movement-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-movement-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -974,7 +981,7 @@ export default function TraceabilityPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

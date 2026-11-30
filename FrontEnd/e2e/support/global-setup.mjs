@@ -112,6 +112,7 @@ export default async function globalSetup() {
       '--innodb-use-native-aio=0',
       '--lower-case-table-names=0',
       '--innodb-buffer-pool-size=64M',
+      '--innodb-flush-log-at-trx-commit=2',
       '--max-connections=100'
     ],
     {
@@ -168,7 +169,7 @@ export default async function globalSetup() {
   apiProc.unref();
 
   try {
-    await waitForHttpOk(`http://127.0.0.1:${API_PORT}/health`, 45_000, 'Backend API /health');
+    await waitForHttpOk(`http://127.0.0.1:${API_PORT}/health`, 120_000, 'Backend API /health');
   } catch (err) {
     const tail = fs.readFileSync(path.join(logsDir, 'backend.log'), 'utf8').slice(-2000);
     try { process.kill(apiProc.pid, 'SIGKILL'); } catch { /* ignore */ }

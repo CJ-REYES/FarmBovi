@@ -1,4 +1,5 @@
 import { normalizeEarTag } from '../lib/ear-tag';
+import type { LocalPasture } from '../lib/database/schema';
 import {
   normalizeProcedenciaCode,
   TIPO_NACIMIENTO_OPTIONS,
@@ -14,6 +15,7 @@ import {
 export type CattleValidationField =
   | 'idRancho'
   | 'idLote'
+  | 'idPotrero'
   | 'arete'
   | 'raza'
   | 'sexo'
@@ -207,6 +209,9 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
   return {
     idRancho: input.idRancho.trim(),
     idLote: input.idLote && input.idLote.trim().length > 0 ? input.idLote.trim() : null,
+    idPotrero: isExitAnimalState(estado)
+      ? null
+      : input.idPotrero === undefined ? undefined : input.idPotrero?.trim() || null,
     arete: normalizeEarTag(input.arete),
     raza: input.raza.trim(),
     sexo: normalizeAnimalSex(input.sexo),
@@ -223,6 +228,7 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
 export interface ValidateCattleContext {
   ranches?: RanchOption[];
   lots?: LotOption[];
+  pastures?: LocalPasture[];
   today?: string;
 }
 
@@ -257,15 +263,22 @@ export function validateCattleInput(
 
   if (idLote) {
     if (!isValidGuid(idLote)) {
-      errors.idLote = 'El identificador del potrero / lote no es un UUID válido.';
+      errors.idLote = 'El identificador del lote no es un UUID válido.';
     } else if (context.lots && context.lots.length > 0) {
       const lot = context.lots.find((l) => l.id === idLote);
       if (!lot) {
-        errors.idLote = 'El potrero / lote seleccionado no existe o fue desactivado.';
+        errors.idLote = 'El lote seleccionado no existe o fue desactivado.';
       } else if (idRancho && lot.idRancho !== idRancho) {
-        errors.idLote = 'El potrero / lote debe pertenecer al mismo rancho del animal.';
+        errors.idLote = 'El lote debe pertenecer al mismo rancho del animal.';
       }
     }
+  }
+
+  const idPotrero = input.idPotrero?.trim();
+  if (idPotrero && (!isValidGuid(idPotrero) || context.pastures &&
+      !context.pastures.some((pasture) => pasture.id === idPotrero &&
+        pasture.ranchId === idRancho && pasture.estado === 'Activo' && !pasture.deletedAt))) {
+    errors.idPotrero = 'Selecciona un potrero activo del mismo rancho.';
   }
 
   if (!arete || /^\p{White_Space}+$/u.test(arete)) {

@@ -1,3 +1,4 @@
+import { readAuthSessionContext } from '../lib/auth-session-context';
 import {
   ApiError,
   PERSISTED_SESSION_META_KEY,
@@ -68,6 +69,12 @@ interface SessionRanchScope {
 }
 
 function readSessionRanchScope(): SessionRanchScope {
+  const session = readAuthSessionContext();
+  if (session) {
+    const ranchIds = session.ranchos.map((ranch) => ranch.idRancho).filter(isValidGuid);
+    const preferred = session.configuracion?.ranchoPredeterminadoId;
+    return { hasSession: true, ranchIds, preferredRanchId: preferred && ranchIds.includes(preferred) ? preferred : undefined };
+  }
   if (typeof window === 'undefined') {
     return { hasSession: false, ranchIds: [] };
   }

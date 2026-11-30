@@ -18,7 +18,7 @@ Este documento describe la arquitectura de fuente única de verdad que unifica e
     - `confirmedOperationsCount` (`confirmed`)
     - `failedOperationsCount` (`failed`)
     - `conflictOperationsCount` (`conflict`) y `pendingConflictsCount`
-    - `pendingFilesCount` / `failedFilesCount`
+    - `pendingFilesCount` / `failedFilesCount`. Cada subida activa se cuenta una sola vez como archivo, aunque su operación aparezca en la cola. Los fallos con reintento automático aún disponible cuentan como pendientes. La baja de un archivo sigue contando como una operación de la cola.
   - `totalPendingWork = pendingOperationsCount + pendingFilesCount`
   - `totalAttentionCount = failedOperationsCount + failedFilesCount + pendingConflictsCount`
   - `totalBadgeCount = totalPendingWork + totalAttentionCount` (insignia idéntica en `Topbar`, `MobileBottomNav`, `SyncStatusBadge` y `DashboardPage`).

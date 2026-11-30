@@ -183,7 +183,8 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     const weighings = await db.weighings.where('cattleId').equals(ANIMAL_ID).toArray();
     expect(weighings).toHaveLength(1);
     expect(weighings[0].id).toBe(pesajeId);
-    expect(weighings[0].peso).toBe(482.5);
+    expect(weighings[0].pesoEstimadoKg).toBe(482.5);
+    expect(weighings[0].peso).toBeUndefined();
     expect(weighings[0].origenPesaje).toBe('boviscale_ia');
     expect(weighings[0].syncStatus).toBe('synced');
 
@@ -633,7 +634,8 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(history.data.some((w) => w.id === priorManualId && w.origenPesaje === 'manual')).toBe(true);
     expect(
       history.data.some(
-        (w) => w.id === boviPesajeId && w.origenPesaje === 'boviscale_ia' && w.pesoRealKg === 495
+        (w) => w.id === boviPesajeId && w.origenPesaje === 'boviscale_ia' &&
+          w.pesoEstimadoKg === 495 && w.pesoRealKg === null
       )
     ).toBe(true);
   });

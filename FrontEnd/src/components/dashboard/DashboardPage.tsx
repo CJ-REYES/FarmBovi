@@ -218,11 +218,12 @@ export function DashboardPage() {
         continue;
       }
 
-      if (res.includes('positiv') || res.includes('gestant') || res.includes('preñ') || tipo.includes('confirmación de gestación')) {
+      const negative = /negativ|vac[ií]a|\b(?:no|sin)\s+(?:gestant|preñ|gestaci)/u.test(res);
+      if (negative) {
+        diagnosedCount++;
+      } else if (res.includes('positiv') || res.includes('gestant') || res.includes('preñ') || tipo.includes('confirmación de gestación')) {
         diagnosedCount++;
         pregnantCount++;
-      } else if (res.includes('negativ') || res.includes('vacía') || res.includes('vacia')) {
-        diagnosedCount++;
       }
     }
 
@@ -515,7 +516,7 @@ export function DashboardPage() {
             {lotDistribution.length === 0 ? (
               <EmptyState
                 title="Sin asignaciones"
-                message="No se han configurado potreros o lotes en este rancho."
+                message="No se han configurado lotes en este rancho."
                 icon={MapIcon}
                 actionLabel="Ir a Lotes"
                 onAction={() => navigate('/lots')}
@@ -599,7 +600,7 @@ export function DashboardPage() {
             {recentFeeding.length === 0 ? (
               <EmptyState
                 title="Sin registros de alimentación"
-                message="Registra suministros por potrero o animal individual desde el módulo de alimentación."
+                message="Registra suministros por lote o animal individual desde el módulo de alimentación."
                 icon={Wheat}
                 actionLabel="Ir a Alimentación"
                 onAction={() => navigate('/feeding')}

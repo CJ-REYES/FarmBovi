@@ -22,6 +22,7 @@ const DEFAULT_LEASE_TTL_MS = 60_000;
 
 export interface StoredLease {
   ownerId: string;
+  leaseId?: string;
   userId: string | null;
   acquiredAt: number;
   renewedAt: number;
@@ -51,8 +52,8 @@ export interface CrossTabSyncEvent {
 const TAB_OWNER_ID = generateUuid();
 
 function readStoredLease(): StoredLease | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(CROSS_TAB_LOCK_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredLease>;
@@ -65,6 +66,7 @@ function readStoredLease(): StoredLease | null {
     }
     return {
       ownerId: parsed.ownerId,
+      leaseId: typeof parsed.leaseId === 'string' ? parsed.leaseId : undefined,
       userId: typeof parsed.userId === 'string' ? parsed.userId : null,
       acquiredAt: parsed.acquiredAt,
       renewedAt: typeof parsed.renewedAt === 'number' ? parsed.renewedAt : parsed.acquiredAt,
@@ -76,52 +78,49 @@ function readStoredLease(): StoredLease | null {
 }
 
 function writeStoredLease(lease: StoredLease): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return true;
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
     window.localStorage.setItem(CROSS_TAB_LOCK_KEY, JSON.stringify(lease));
     const confirmed = readStoredLease();
-    return confirmed?.ownerId === lease.ownerId;
+    return confirmed?.ownerId === lease.ownerId && confirmed.leaseId === lease.leaseId;
   } catch {
     return true;
   }
 }
 
-function tryAcquireLocalStorageLease(userId: string | null, leaseTtlMs: number): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return true;
+function tryAcquireLocalStorageLease(userId: string | null, leaseTtlMs: number): string | null {
   const now = Date.now();
   const existing = readStoredLease();
-  if (existing && existing.ownerId !== TAB_OWNER_ID && existing.expiresAt > now) {
-    return false;
+  if (existing && existing.expiresAt > now) {
+    return null;
   }
+  const leaseId = generateUuid();
   const lease: StoredLease = {
     ownerId: TAB_OWNER_ID,
+    leaseId,
     userId,
     acquiredAt: now,
     renewedAt: now,
     expiresAt: now + leaseTtlMs
   };
-  return writeStoredLease(lease);
+  return writeStoredLease(lease) ? leaseId : null;
 }
 
-function renewLocalStorageLease(userId: string | null, leaseTtlMs: number): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+function renewLocalStorageLease(leaseId: string, leaseTtlMs: number): void {
   const existing = readStoredLease();
-  if (!existing || existing.ownerId !== TAB_OWNER_ID) return;
   const now = Date.now();
+  if (!existing || existing.ownerId !== TAB_OWNER_ID || existing.leaseId !== leaseId || existing.expiresAt <= now) return;
   writeStoredLease({
-    ownerId: TAB_OWNER_ID,
-    userId: userId ?? existing.userId,
-    acquiredAt: existing.acquiredAt,
+    ...existing,
     renewedAt: now,
     expiresAt: now + leaseTtlMs
   });
 }
 
-function releaseLocalStorageLease(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+function releaseLocalStorageLease(leaseId?: string): void {
   try {
     const existing = readStoredLease();
-    if (!existing || existing.ownerId === TAB_OWNER_ID) {
+    if (existing?.ownerId === TAB_OWNER_ID && (!leaseId || existing.leaseId === leaseId)) {
       window.localStorage.removeItem(CROSS_TAB_LOCK_KEY);
     }
   } catch {
@@ -187,7 +186,8 @@ export const SyncCrossTabLock = {
       );
     }
 
-    if (!tryAcquireLocalStorageLease(userId, leaseTtlMs)) {
+    const leaseId = tryAcquireLocalStorageLease(userId, leaseTtlMs);
+    if (!leaseId) {
       return { acquired: false, value: null };
     }
 
@@ -196,7 +196,7 @@ export const SyncCrossTabLock = {
     const heartbeatId =
       typeof window !== 'undefined'
         ? window.setInterval(() => {
-            renewLocalStorageLease(userId, leaseTtlMs);
+            renewLocalStorageLease(leaseId, leaseTtlMs);
           }, heartbeatIntervalMs)
         : null;
 
@@ -207,14 +207,18 @@ export const SyncCrossTabLock = {
       if (heartbeatId !== null && typeof window !== 'undefined') {
         window.clearInterval(heartbeatId);
       }
-      releaseLocalStorageLease();
+      releaseLocalStorageLease(leaseId);
     }
   },
 
-  /** Utilidad para pruebas y recuperación explícita ante cambios de cuenta. */
+  releaseOwnedLocalLease(): void {
+    releaseLocalStorageLease();
+  },
+
+  /** Restablece el almacenamiento del lease entre casos de prueba. */
   forceReleaseLocalLease(): void {
-    if (typeof window === 'undefined' || !window.localStorage) return;
     try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
       window.localStorage.removeItem(CROSS_TAB_LOCK_KEY);
     } catch {
       // Ignorar

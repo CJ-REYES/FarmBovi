@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useRef, useMemo, type FormEvent } from 'react';
 import { AlertCircle, Info, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { Cattle, LotOption } from '../../types/cattle';
@@ -161,12 +162,9 @@ export default function FeedingFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="feeding-form-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="feeding-form-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
@@ -215,7 +213,7 @@ export default function FeedingFormModal({
             </div>
           )}
 
-          {/* Selección excluyente: Potrero / Lote O Animal individual (Regla 05 Backend) */}
+          {/* Selección excluyente: Lote O Animal individual (Regla 05 Backend) */}
           <fieldset className="space-y-3 p-3.5 rounded-lg bg-surface-app/70 border border-border-light">
             <legend className="text-[12px] font-bold text-brand-slate uppercase tracking-wider px-1">
               Destino de la alimentación <span className="text-status-error">*</span>
@@ -237,7 +235,7 @@ export default function FeedingFormModal({
                   onChange={() => handleTargetTypeChange('lote')}
                   className="sr-only"
                 />
-                <span>Por Potrero / Lote</span>
+                <span>Por Lote</span>
               </label>
 
               <label
@@ -265,7 +263,7 @@ export default function FeedingFormModal({
                   htmlFor="feeding-lote"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Potrero / Lote <span className="text-status-error">*</span>
+                  Lote <span className="text-status-error">*</span>
                 </label>
                 <select
                   id="feeding-lote"
@@ -284,7 +282,7 @@ export default function FeedingFormModal({
                   aria-invalid={Boolean(fieldErrors.target || fieldErrors.idLote)}
                   className="w-full min-h-[44px] px-3 bg-surface-white border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
                 >
-                  <option value="">Selecciona un potrero / lote</option>
+                  <option value="">Selecciona un lote</option>
                   {lots.map((lot) => (
                     <option key={lot.id} value={lot.id}>
                       {lot.nombre}
@@ -324,7 +322,7 @@ export default function FeedingFormModal({
             <p className="text-[11px] text-brand-slate/60 flex items-start gap-1">
               <Info size={13} className="shrink-0 mt-0.5 text-brand-primary" />
               <span>
-                Cada evento aplica exclusivamente a un potrero/lote o a un animal individual (regla de integridad del servidor).
+                Cada evento aplica exclusivamente a un lote o a un animal individual (regla de integridad del servidor).
               </span>
             </p>
           </fieldset>
@@ -597,6 +595,6 @@ export default function FeedingFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { db } from '../../lib/database/db';
 import { RanchRepository } from '../../lib/database/repositories/ranch.repository';
 import { LotRepository } from '../../lib/database/repositories/lot.repository';
+import { PastureService } from '../../services/pasture.service';
 import { CattleProvider } from '../../context/CattleContext';
 import CattleListPage from './CattleListPage';
 import CattleForm from './CattleForm';
@@ -38,6 +39,7 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
     await Promise.all([
       db.ranches.clear(),
       db.lots.clear(),
+      db.pastures.clear(),
       db.cattle.clear(),
       db.outbox.clear(),
       db.syncConflicts.clear()
@@ -96,6 +98,9 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
 
   it('registra un animal offline, lo muestra en detalle, persiste tras recarga, permite editar y desactivar', async () => {
     const user = userEvent.setup();
+    const pasture = await PastureService.save({
+      ranchId: RANCH_ID, nombre: 'Pastura rotacional', estado: 'Activo', ubicacion: 'Vereda este'
+    });
 
     // 1. Alta completa desde CattleForm
     const firstRender = renderCattleApp('/cattle/new');
@@ -104,7 +109,8 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
       expect(screen.getByLabelText(/^Rancho/i)).toHaveValue(RANCH_ID);
     });
 
-    await user.selectOptions(screen.getByLabelText(/Potrero \/ Lote asignado/i), LOT_ID);
+    await user.selectOptions(screen.getByLabelText(/Lote \(grupo ganadero\)/i), LOT_ID);
+    await user.selectOptions(screen.getByLabelText(/Potrero \(ubicación\)/i), pasture.id);
     await user.type(screen.getByLabelText(/Arete \/ Identificación/i), 'MX-9080');
     await user.selectOptions(screen.getByLabelText(/^Sexo/i), 'Macho');
     await user.selectOptions(screen.getByLabelText(/^Raza/i), 'Angus');
@@ -118,6 +124,12 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
     // 2. Navega al expediente del animal con confirmación y todos los campos reales
     expect(await screen.findByRole('heading', { name: /MX-9080/i })).toBeInTheDocument();
     expect(screen.getByText(/Potrero La Ceiba/i)).toBeInTheDocument();
+    expect(screen.getByText('Pastura rotacional')).toBeInTheDocument();
+    const saved = await db.cattle.where('arete').equals('MX-9080').first();
+    expect(saved).toMatchObject({ loteId: LOT_ID, potreroId: pasture.id });
+    await expect(PastureService.remove(pasture.id)).rejects.toThrow(/Reubica a los animales activos/i);
+    const operation = await db.outbox.where('idEntidad').equals(saved!.id).first();
+    expect(operation?.payload).toMatchObject({ idLote: LOT_ID, idPotrero: pasture.id });
     expect(screen.getByText(/Compra local/i)).toBeInTheDocument();
     expect(screen.getByText(/Sano al ingreso/i)).toBeInTheDocument();
 

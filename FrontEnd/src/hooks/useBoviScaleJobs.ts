@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { db } from '../lib/database/db';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
-import { WeighingRepository } from '../lib/database/repositories/weighing.repository';
 import { BoviScaleAnalysisService } from '../services/boviscale-analysis.service';
 import type {
   LocalCattle,
@@ -176,16 +175,6 @@ export function useBoviScaleJobs() {
     await reloadJobs();
   };
 
-  const confirmWeight = async (params: {
-    idTrabajo: string;
-    pesoConfirmadoKg: number;
-    observaciones?: string;
-  }) => {
-    const weighing = await WeighingRepository.confirmFromAnalysisJob(params);
-    await reloadJobs();
-    return weighing;
-  };
-
   const cancelJob = async (idTrabajo: string) => {
     await MediaRepository.cancelAnalysisJob(idTrabajo);
     await reloadJobs();
@@ -198,7 +187,6 @@ export function useBoviScaleJobs() {
     reloadJobs,
     captureEvidence,
     retryAnalysis,
-    confirmWeight,
     cancelJob
   };
 }

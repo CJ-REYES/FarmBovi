@@ -202,6 +202,61 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     DatabaseManager.resetToDefaultDatabase();
   });
 
+  it('recupera una foto histórica rechazada cuando el UUID del animal se conservó como relación', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'RECUPERA-FOTO');
+    const { media } = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
+      tipo: 'FotoPerfil', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+    });
+    await db.media.update(media.id, {
+      cattleId: undefined,
+      estadoArchivo: 'error_subida',
+      ultimoErrorSubida: 'Debes indicar el animal o rancho al que pertenece la fotografía.',
+      errorSubidaPermanente: true,
+      syncStatus: 'error'
+    });
+    await db.outbox.update(media.idOperacionSubida!, { estado: 'failed' });
+    const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(async (form) => {
+      expect(form.get('idArchivo')).toBe(media.id);
+      expect(form.get('idAnimal')).toBe(ANIMAL_A);
+      expect(form.get('idEntidadRelacionada')).toBe(ANIMAL_A);
+      expect(form.get('idRancho')).toBe(RANCH_A);
+      return makeServerDto({ idArchivo: media.id });
+    });
+
+    expect((await MediaSyncEngine.syncPendingMedia({ skipPull: true })).uploadedCount).toBe(1);
+    expect(await db.media.get(media.id)).toMatchObject({ cattleId: ANIMAL_A, syncStatus: 'synced', ultimoErrorSubida: null });
+    expect(await db.outbox.get(media.idOperacionSubida!)).toMatchObject({ estado: 'confirmed' });
+    await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('cuenta una sola vez la fotografía y distingue el reintento de un error que requiere atención', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    const { media } = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }), tipo: 'FotoPerfil', ranchId: RANCH_A
+    });
+    const pending = await SyncScheduler.refreshState(true);
+    expect(pending.totalPendingWork).toBe(1);
+    expect(pending.counts.pendingFilesCount).toBe(1);
+    expect(pending.counts.pendingOperationsCount).toBe(0);
+
+    await db.media.update(media.id, { estadoArchivo: 'error_subida', intentosSubida: 1, errorSubidaPermanente: false });
+    await db.outbox.update(media.idOperacionSubida!, { estado: 'retryable' });
+    const retrying = await SyncScheduler.refreshState(true);
+    expect(retrying.totalPendingWork).toBe(1);
+    expect(retrying.totalAttentionCount).toBe(0);
+
+    await db.media.update(media.id, { errorSubidaPermanente: true });
+    await db.outbox.update(media.idOperacionSubida!, { estado: 'failed' });
+    const failed = await SyncScheduler.refreshState(true);
+    expect(failed.totalPendingWork).toBe(0);
+    expect(failed.totalAttentionCount).toBe(1);
+    expect(failed.counts.failedFilesCount).toBe(1);
+    expect(failed.counts.failedOperationsCount).toBe(0);
+  });
+
   it('cancela una fotografía eliminada antes de que se reclame su envío', async () => {
     seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
     const { media } = await MediaRepository.saveCapture({

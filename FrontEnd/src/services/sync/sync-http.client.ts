@@ -76,6 +76,7 @@ export function getOrCreateDeviceId(): string {
 const CLIENT_ENTITY_TO_BACKEND: Partial<Record<SyncEntityName, string>> = {
   ranches: 'Rancho',
   lots: 'Lote',
+  pastures: 'Potrero',
   cattle: 'Animal',
   genealogy: 'GenealogiaAnimal',
   weighings: 'Pesaje',
@@ -187,6 +188,9 @@ function normalizeCattlePayloadForBackend(
   }
 
   if (idLote !== undefined) backendPayload.idLote = idLote;
+  const rawPotrero = rawPayload.idPotrero !== undefined ? rawPayload.idPotrero : rawPayload.potreroId;
+  if (rawPotrero === null || typeof rawPotrero === 'string')
+    backendPayload.idPotrero = typeof rawPotrero === 'string' ? rawPotrero.trim() || null : null;
   if (arete !== undefined) backendPayload.arete = arete;
   if (typeof rawPayload.raza === 'string') backendPayload.raza = rawPayload.raza.trim();
   if (sexo !== undefined) backendPayload.sexo = sexo;
@@ -227,14 +231,15 @@ function normalizeCattlePayloadForBackend(
   return backendPayload;
 }
 
-function normalizeLotPayloadForBackend(
+function normalizeRanchCatalogPayloadForBackend(
   rawPayload: unknown,
   idRegistro: string,
   idRancho: string,
-  tipoOperacion: OutboxOperationType
+  tipoOperacion: OutboxOperationType,
+  idField: 'idLote' | 'idPotrero'
 ): Record<string, unknown> {
   if (tipoOperacion === 'DELETE') {
-    return { idLote: idRegistro };
+    return { [idField]: idRegistro };
   }
   if (!isPlainRecord(rawPayload)) {
     return {};
@@ -242,7 +247,7 @@ function normalizeLotPayloadForBackend(
 
   const backendPayload: Record<string, unknown> = {};
   if (tipoOperacion === 'CREATE') {
-    backendPayload.idLote = idRegistro;
+    backendPayload[idField] = idRegistro;
     backendPayload.idRancho = idRancho;
   }
 
@@ -919,30 +924,19 @@ function normalizeRanchPayloadForBackend(
   return backendPayload;
 }
 
-function buildBackendPushBody(dto: SyncOperationRequestDto): {
-  body: Record<string, unknown>;
-  deviceId: string;
-} {
-  const candidateDevice = typeof dto.idDispositivo === 'string' ? dto.idDispositivo.trim() : '';
-  const deviceId =
-    candidateDevice && /^[A-Za-z0-9._:@-]{3,120}$/.test(candidateDevice)
-      ? candidateDevice
-      : getOrCreateDeviceId();
-  const idRancho = resolvePayloadRanchId(dto);
+export function normalizeBackendPushPayload(dto: SyncOperationRequestDto): Record<string, unknown> {
   const idRegistro = resolveBackendRecordId(dto);
-  const entidadBackend = CLIENT_ENTITY_TO_BACKEND[dto.entidad] ?? dto.entidad;
-  const parsedVersionBase =
-    dto.tipoOperacion === 'CREATE' || dto.versionBase === null || dto.versionBase === undefined
-      ? null
-      : Number(dto.versionBase);
-
-  const normalizedPayload =
+  const idRancho = resolvePayloadRanchId(dto);
+  return (
     dto.entidad === 'ranches'
       ? normalizeRanchPayloadForBackend(dto.payload, idRegistro, dto.tipoOperacion)
       : dto.entidad === 'cattle'
         ? normalizeCattlePayloadForBackend(dto.payload, idRegistro, idRancho, dto.tipoOperacion)
-        : dto.entidad === 'lots'
-        ? normalizeLotPayloadForBackend(dto.payload, idRegistro, idRancho, dto.tipoOperacion)
+        : dto.entidad === 'lots' || dto.entidad === 'pastures'
+        ? normalizeRanchCatalogPayloadForBackend(
+            dto.payload, idRegistro, idRancho, dto.tipoOperacion,
+            dto.entidad === 'pastures' ? 'idPotrero' : 'idLote'
+          )
         : dto.entidad === 'movements'
           ? normalizeMovementPayloadForBackend(dto.payload, idRegistro, dto.tipoOperacion)
           : dto.entidad === 'feedingRecords'
@@ -974,7 +968,26 @@ function buildBackendPushBody(dto: SyncOperationRequestDto): {
                           )
                         : isPlainRecord(dto.payload)
                           ? dto.payload
-                          : {};
+                          : {}
+  );
+}
+
+function buildBackendPushBody(dto: SyncOperationRequestDto): {
+  body: Record<string, unknown>;
+  deviceId: string;
+} {
+  const candidateDevice = typeof dto.idDispositivo === 'string' ? dto.idDispositivo.trim() : '';
+  const deviceId =
+    candidateDevice && /^[A-Za-z0-9._:@-]{3,120}$/.test(candidateDevice)
+      ? candidateDevice
+      : getOrCreateDeviceId();
+  const idRancho = resolvePayloadRanchId(dto);
+  const idRegistro = resolveBackendRecordId(dto);
+  const entidadBackend = CLIENT_ENTITY_TO_BACKEND[dto.entidad] ?? dto.entidad;
+  const parsedVersionBase =
+    dto.tipoOperacion === 'CREATE' || dto.versionBase === null || dto.versionBase === undefined
+      ? null
+      : Number(dto.versionBase);
 
   return {
     deviceId,
@@ -988,7 +1001,7 @@ function buildBackendPushBody(dto: SyncOperationRequestDto): {
       versionBase:
         parsedVersionBase !== null && Number.isFinite(parsedVersionBase) ? parsedVersionBase : null,
       fechaLocal: dto.fechaCreacionCliente,
-      payload: normalizedPayload
+      payload: normalizeBackendPushPayload(dto)
     }
   };
 }

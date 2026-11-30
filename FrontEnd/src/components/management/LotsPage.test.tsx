@@ -79,19 +79,19 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
     const user = userEvent.setup();
     renderLotsPage();
 
-    await screen.findByText(/Sin potreros registrados/i);
+    await screen.findByText(/Sin lotes registrados/i);
 
-    const createButtons = screen.getAllByRole('button', { name: /Crear Potrero/i });
+    const createButtons = screen.getAllByRole('button', { name: /Crear Lote/i });
     await user.click(createButtons[0]);
 
     const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: /Crear Potrero/i }));
+    await user.click(within(dialog).getByRole('button', { name: /Crear Lote/i }));
 
     expect(
       await within(dialog).findByText(/Debes seleccionar o indicar el rancho/i)
     ).toBeInTheDocument();
     expect(
-      within(dialog).getByText(/El nombre del potrero \/ lote es obligatorio/i)
+      within(dialog).getByText(/El nombre del lote es obligatorio/i)
     ).toBeInTheDocument();
 
     expect(await db.lots.count()).toBe(0);
@@ -101,30 +101,30 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
     const user = userEvent.setup();
     const { unmount } = renderLotsPage();
 
-    await screen.findByText(/Sin potreros registrados/i);
+    await screen.findByText(/Sin lotes registrados/i);
 
-    // 1. Crear potrero offline
-    await user.click(screen.getAllByRole('button', { name: /Crear Potrero/i })[0]);
+    // 1. Crear lote offline
+    await user.click(screen.getAllByRole('button', { name: /Crear Lote/i })[0]);
     const createDialog = await screen.findByRole('dialog');
 
     await user.selectOptions(within(createDialog).getByLabelText(/^Rancho/i), RANCH_A);
-    await user.type(within(createDialog).getByLabelText(/Nombre del Potrero/i), 'Potrero La Ceiba');
+    await user.type(within(createDialog).getByLabelText(/Nombre del Lote/i), 'Lote La Ceiba');
     await user.type(within(createDialog).getByLabelText(/Ubicación/i), 'Sector Norte');
 
-    await user.click(within(createDialog).getByRole('button', { name: /Crear Potrero/i }));
+    await user.click(within(createDialog).getByRole('button', { name: /Crear Lote/i }));
 
     // Confirmación y visibilidad en listado con insignia Pendiente
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    expect(await screen.findByText('Potrero La Ceiba')).toBeInTheDocument();
+    expect(await screen.findByText('Lote La Ceiba')).toBeInTheDocument();
     expect(screen.getByText(/Pendiente/i)).toBeInTheDocument();
 
     const storedLots = await db.lots.toArray();
     expect(storedLots).toHaveLength(1);
     const createdLotId = storedLots[0].id;
 
-    // Sembrar un animal activo dentro de ese potrero para comprobar el detalle y la protección de borrado
+    // Sembrar un animal activo dentro de ese lote para comprobar el detalle y la protección de borrado
     const animalId = '77777777-7777-4777-8777-777777777777';
     await CattleRepository.upsertFromServer([
       {
@@ -153,11 +153,11 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
     unmount();
     renderLotsPage();
 
-    expect(await screen.findByText('Potrero La Ceiba')).toBeInTheDocument();
+    expect(await screen.findByText('Lote La Ceiba')).toBeInTheDocument();
 
-    // 3. Seleccionar el potrero y comprobar el panel de detalle con el animal asignado
-    await user.click(screen.getByRole('button', { name: /Consultar detalle de Potrero La Ceiba/i }));
-    const detailAside = await screen.findByLabelText(/Detalle del potrero seleccionado/i);
+    // 3. Seleccionar el lote y comprobar el panel de detalle con el animal asignado
+    await user.click(screen.getByRole('button', { name: /Consultar detalle de Lote La Ceiba/i }));
+    const detailAside = await screen.findByLabelText(/Detalle del lote seleccionado/i);
     expect(within(detailAside).getByText('Sector Norte')).toBeInTheDocument();
     expect(within(detailAside).getByText(new RegExp(createdLotId))).toBeInTheDocument();
     expect(await within(detailAside).findByRole('link', { name: 'MX-909' })).toHaveAttribute(
@@ -165,29 +165,29 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
       `/cattle/${animalId}`
     );
 
-    // 4. Editar potrero (verificar que el rancho está bloqueado)
-    await user.click(screen.getByRole('button', { name: /Editar Potrero La Ceiba/i }));
+    // 4. Editar lote (verificar que el rancho está bloqueado)
+    await user.click(screen.getByRole('button', { name: /Editar Lote La Ceiba/i }));
     const editDialog = await screen.findByRole('dialog');
     expect(within(editDialog).getByLabelText(/^Rancho/i)).toBeDisabled();
 
-    const nameInput = within(editDialog).getByLabelText(/Nombre del Potrero/i);
+    const nameInput = within(editDialog).getByLabelText(/Nombre del Lote/i);
     await user.clear(nameInput);
-    await user.type(nameInput, 'Potrero La Ceiba Sur');
+    await user.type(nameInput, 'Lote La Ceiba Sur');
     await user.click(within(editDialog).getByRole('button', { name: /Guardar Cambios/i }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    const updatedMatches = await screen.findAllByText('Potrero La Ceiba Sur');
+    const updatedMatches = await screen.findAllByText('Lote La Ceiba Sur');
     // Se actualiza tanto la fila de la tabla como el panel de detalle abierto
     expect(updatedMatches.length).toBeGreaterThanOrEqual(2);
 
     // 5. Verificar que desactivar lógicamente está bloqueado cuando hay animal asignado
-    await user.click(screen.getByRole('button', { name: /Desactivar Potrero La Ceiba Sur/i }));
+    await user.click(screen.getByRole('button', { name: /Desactivar Lote La Ceiba Sur/i }));
     const deactDialog = await screen.findByRole('dialog');
     const actionSelect = within(deactDialog).getByLabelText(/Acción/i);
     const softDeleteOption = within(actionSelect).getByRole('option', {
-      name: /Desactivar potrero/i
+      name: /Desactivar lote/i
     });
     expect(softDeleteOption).toBeDisabled();
     expect(
@@ -201,19 +201,19 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    // 6. Crear un potrero vacío y desactivarlo lógicamente -> desaparece del listado y reaparece con el toggle
-    await user.click(screen.getByRole('button', { name: /Crear Potrero/i }));
+    // 6. Crear un lote vacío y desactivarlo lógicamente -> desaparece del listado y reaparece con el toggle
+    await user.click(screen.getByRole('button', { name: /Crear Lote/i }));
     const secondDialog = await screen.findByRole('dialog');
     await user.selectOptions(within(secondDialog).getByLabelText(/^Rancho/i), RANCH_B);
-    await user.type(within(secondDialog).getByLabelText(/Nombre del Potrero/i), 'Potrero Temporal');
-    await user.click(within(secondDialog).getByRole('button', { name: /Crear Potrero/i }));
+    await user.type(within(secondDialog).getByLabelText(/Nombre del Lote/i), 'Lote Temporal');
+    await user.click(within(secondDialog).getByRole('button', { name: /Crear Lote/i }));
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
-    expect(await screen.findByText('Potrero Temporal')).toBeInTheDocument();
+    expect(await screen.findByText('Lote Temporal')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Desactivar Potrero Temporal/i }));
+    await user.click(screen.getByRole('button', { name: /Desactivar Lote Temporal/i }));
     const tempDeactDialog = await screen.findByRole('dialog');
     await user.click(within(tempDeactDialog).getByRole('button', { name: /Confirmar desactivación/i }));
 
@@ -221,12 +221,12 @@ describe('LotsPage — Flujo CRUD completo, detalle, validaciones y recarga offl
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     await waitFor(() => {
-      expect(screen.queryByText('Potrero Temporal')).not.toBeInTheDocument();
+      expect(screen.queryByText('Lote Temporal')).not.toBeInTheDocument();
     });
 
-    // Activar toggle "Mostrar potreros desactivados"
-    await user.click(screen.getByLabelText(/Mostrar potreros desactivados/i));
-    expect(await screen.findByText('Potrero Temporal')).toBeInTheDocument();
+    // Activar toggle "Mostrar lotes desactivados"
+    await user.click(screen.getByLabelText(/Mostrar lotes desactivados/i));
+    expect(await screen.findByText('Lote Temporal')).toBeInTheDocument();
     expect(screen.getByText('Desactivado')).toBeInTheDocument();
   });
 });

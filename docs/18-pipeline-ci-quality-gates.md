@@ -73,6 +73,10 @@ flowchart LR
 - **Alineación Frontend/Backend**: ejecuta `src/lib/api-contract.test.ts`, `src/services/sync/push-pull.e2e.test.ts`, `src/services/sync/reconciliation.e2e.test.ts` y `src/services/livestock-module-integration.e2e.test.ts`.
 - **Reportes**: publica `contract-validation-reports` (`.trx` + `junit.xml`) y tabla en `$GITHUB_STEP_SUMMARY`.
 
+### Pruebas de navegador de la PWA (`playwright-pwa`)
+
+Playwright usa el `frontend-pwa-dist` del mismo workflow, el binario .NET publicado en Release, un MariaDB desechable y Chromium. Aplica las migraciones del candidato al arrancar y prueba el Service Worker, el funcionamiento offline, la sincronización y la interfaz móvil emulada. `Playwright PWA & Offline Integration` forma parte de `CI Quality Gate` y figura en ambos rulesets locales.
+
 ### 3.6 `Dependency & Secret Security Audit` (`dependency-and-secret-audit`)
 - **Auto-verificación del pipeline**: `node --test scripts/ci/ci-quality-gates.test.mjs` verifica que `ci.yml` nunca incluya `continue-on-error: true` ni `|| true` y que los status checks de los rulesets coincidan exactamente con los job names del workflow.
 - **Escaneo de secretos**: `node scripts/ci/check-secrets.mjs` analiza todos los archivos rastreados en Git buscando claves privadas, tokens cloud/GitHub/Stripe/Slack/Google, archivos `.env`/`appsettings.Production.json`/`*.pem`/`*.key` rastreados, contraseñas hardcodeadas en `BackEnd/appsettings.json` y exclusión de `appsettings.Development.json` en publicación.

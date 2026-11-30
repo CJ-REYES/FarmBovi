@@ -156,11 +156,11 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
     // Seleccionar animal mediante el desplegable buscable (prellena origen = Potrero Norte) e intentar mismo destino = Potrero Norte
     await user.click(within(dialog).getByRole('combobox', { name: /^Animal/i }));
     await user.click(within(dialog).getByRole('option', { name: /MX-550/i }));
-    await user.selectOptions(within(dialog).getByLabelText(/Potrero de Destino/i), LOT_NORTE);
+    await user.selectOptions(within(dialog).getByLabelText(/Lote de Destino/i), LOT_NORTE);
     await user.click(within(dialog).getByRole('button', { name: /Registrar Movimiento/i }));
 
     expect(
-      await within(dialog).findByText(/El potrero de destino no puede ser igual al potrero de origen/i)
+      await within(dialog).findByText(/El lote de destino no puede ser igual al lote de origen/i)
     ).toBeInTheDocument();
     expect(await db.movements.count()).toBe(0);
   });
@@ -179,7 +179,7 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
     const fecha1 = within(d1).getByLabelText(/Fecha y Hora/i);
     await user.clear(fecha1);
     await user.type(fecha1, '2026-02-05T08:00');
-    await user.selectOptions(within(d1).getByLabelText(/Potrero de Destino/i), LOT_SUR);
+    await user.selectOptions(within(d1).getByLabelText(/Lote de Destino/i), LOT_SUR);
     await user.type(within(d1).getByLabelText(/Motivo/i), 'Primer traslado febrero');
     await user.click(within(d1).getByRole('button', { name: /Registrar Movimiento/i }));
 
@@ -199,7 +199,7 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
     const fecha2 = within(d2).getByLabelText(/Fecha y Hora/i);
     await user.clear(fecha2);
     await user.type(fecha2, '2026-03-10T15:30');
-    await user.selectOptions(within(d2).getByLabelText(/Potrero de Destino/i), LOT_ENGORDA);
+    await user.selectOptions(within(d2).getByLabelText(/Lote de Destino/i), LOT_ENGORDA);
     await user.type(within(d2).getByLabelText(/Motivo/i), 'Segundo traslado marzo');
     await user.click(within(d2).getByRole('button', { name: /Registrar Movimiento/i }));
 
@@ -371,8 +371,8 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
 
     await user.click(within(dialog).getByRole('combobox', { name: /Bovino a trasladar/i }));
     await user.click(within(dialog).getByRole('option', { name: /MX-550/i }));
-    await user.selectOptions(within(dialog).getByLabelText(/Rancho de Destino/i), RANCH_B);
-    await user.selectOptions(within(dialog).getByLabelText(/Potrero en Rancho Destino/i), LOT_B1);
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: /^Rancho de Destino/i }), RANCH_B);
+    await user.selectOptions(within(dialog).getByLabelText(/Lote en el rancho de destino/i), LOT_B1);
     await user.type(
       within(dialog).getByLabelText(/Motivo/i),
       'Cambio de rancho por pastura'

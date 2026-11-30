@@ -138,6 +138,8 @@ function getEntityTable(entidad: SyncEntityName): Table<BaseLocalEntity, string>
       return db.reproductionRecords;
     case 'lots':
       return db.lots;
+    case 'pastures':
+      return db.pastures;
     case 'movements':
       return db.movements;
     case 'genealogy':

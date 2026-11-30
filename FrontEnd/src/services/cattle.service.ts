@@ -35,6 +35,9 @@ import {
   validateCattleInput
 } from './cattle.validation';
 
+import { PastureService } from './pasture.service';
+import type { LocalPasture } from '../lib/database/schema';
+
 export { CattleValidationError } from './cattle.validation';
 
 export interface CattleMutationResult {
@@ -47,6 +50,7 @@ export interface CattleLoadResult {
   data: Cattle[];
   ranches: RanchOption[];
   lots: LotOption[];
+  pastures: LocalPasture[];
   source: 'server' | 'cache';
   warning: string | null;
 }
@@ -141,6 +145,7 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
     fechaSalida,
     observaciones: remote.observaciones ?? null,
     loteId: remote.idLote ?? undefined,
+    potreroId: remote.idPotrero === null ? undefined : remote.idPotrero ?? existing?.potreroId,
     createdAt: remote.creadoEn || existing?.createdAt || now,
     updatedAt: now,
     syncStatus: 'synced',
@@ -166,6 +171,7 @@ export const CattleService = {
       remoteId: local.remoteId,
       idRancho: local.ranchId || '',
       idLote: local.loteId ?? null,
+      idPotrero: local.potreroId ?? null,
       arete,
       raza: local.raza || '',
       sexo,
@@ -193,6 +199,7 @@ export const CattleService = {
       idAnimal,
       idRancho: normalized.idRancho,
       idLote: normalized.idLote,
+      ...(normalized.idPotrero === undefined ? {} : { idPotrero: normalized.idPotrero }),
       arete: normalized.arete,
       raza: normalized.raza,
       sexo: normalized.sexo,
@@ -206,17 +213,19 @@ export const CattleService = {
     };
   },
 
-  async loadCatalogsFromLocal(): Promise<{ ranches: RanchOption[]; lots: LotOption[] }> {
-    const [localRanches, localLots] = await Promise.all([
+  async loadCatalogsFromLocal(): Promise<{ ranches: RanchOption[]; lots: LotOption[]; pastures: LocalPasture[] }> {
+    const [localRanches, localLots, pastures] = await Promise.all([
       RanchRepository.getActive(),
-      LotRepository.getAll()
+      LotRepository.getAll(),
+      PastureService.getAll()
     ]);
 
     return {
       ranches: localRanches.map(mapLocalRanchToOption),
       lots: localLots
         .filter((l) => (l.estado || 'Activo').toLowerCase() !== 'inactivo')
-        .map(mapLocalLotToOption)
+        .map(mapLocalLotToOption),
+      pastures
     };
   },
 
@@ -296,6 +305,7 @@ export const CattleService = {
       data: localAnimals.map((item) => this.toCattle(item)),
       ranches: catalogs.ranches,
       lots: catalogs.lots,
+      pastures: catalogs.pastures,
       source,
       warning
     };
@@ -323,7 +333,7 @@ export const CattleService = {
       }
     }
 
-    return local && isCurrent() ? this.toCattle(local) : undefined;
+    return local && !local.scopeRemoved && isCurrent() ? this.toCattle(local) : undefined;
   },
 
   async attemptPushForEntity(idEntidad: string): Promise<{ synced: boolean; syncMessage?: string }> {
@@ -394,7 +404,8 @@ export const CattleService = {
     const catalogs = await this.loadCatalogsFromLocal();
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
-      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined
+      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
+      pastures: catalogs.pastures
     });
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -421,7 +432,8 @@ export const CattleService = {
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
-        loteId: normalized.idLote ?? undefined
+        loteId: normalized.idLote ?? undefined,
+        potreroId: normalized.idPotrero ?? undefined
       },
       payload
     );
@@ -446,13 +458,15 @@ export const CattleService = {
     const effectiveRanchId = existing.ranchId || rawInput.idRancho;
     const normalized = normalizeCattleInput({
       ...rawInput,
+      idPotrero: rawInput.idPotrero === undefined ? existing.potreroId : rawInput.idPotrero,
       idRancho: effectiveRanchId
     });
 
     const catalogs = await this.loadCatalogsFromLocal();
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
-      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined
+      lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
+      pastures: catalogs.pastures
     });
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -479,7 +493,8 @@ export const CattleService = {
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
-        loteId: normalized.idLote ?? undefined
+        loteId: normalized.idLote ?? undefined,
+        potreroId: normalized.idPotrero ?? undefined
       },
       payload
     );

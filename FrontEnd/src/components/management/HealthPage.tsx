@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -1200,12 +1201,9 @@ export default function HealthPage() {
 
       {/* Modal Desactivar */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-health-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-health-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -1262,7 +1260,7 @@ export default function HealthPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

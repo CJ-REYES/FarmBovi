@@ -477,7 +477,7 @@ describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, c
 
   it('6. Migración no destructiva desde versión anterior (v6 -> v7 -> v8): conserva todos los datos, normaliza estados, deduplica conflictos y aplica índices nuevos', async () => {
     const testDbName = `FarmBoviUpgradeTest_${generateUuid()}`;
-    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(9);
+    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(12);
 
     const lotId = generateUuid();
     const pendingOpId = generateUuid();

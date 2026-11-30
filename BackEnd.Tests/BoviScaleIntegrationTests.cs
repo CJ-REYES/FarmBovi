@@ -279,7 +279,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             Assert.Equal(dto.IdPesaje, saved.IdPesaje);
             Assert.Equal(_animalA1, saved.IdAnimal);
             Assert.Equal(_mediaA1, saved.IdArchivoMultimedia);
-            Assert.Equal(482.5m, saved.PesoRealKg);
+            Assert.Equal(482.5m, saved.PesoEstimadoKg);
+            Assert.Null(saved.PesoRealKg);
+            Assert.Null(saved.PesoOrigenNoConfirmadoKg);
             Assert.Equal("boviscale_ia", saved.OrigenPesaje);
 
             var syncChange = await db.CambiosServidor.AsNoTracking()
@@ -291,6 +293,15 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         // Consultar estimación registrada por GET
         var getRes = await clientA.GetAsync($"/api/boviscale/estimaciones/{requestId}");
         Assert.Equal(HttpStatusCode.OK, getRes.StatusCode);
+
+        var pullResponse = await clientA.GetFromJsonAsync<JsonElement>(
+            $"/api/sync/cambios?entidad=weighings&idRancho={_ranchA}");
+        var pulled = pullResponse.GetProperty("cambios").EnumerateArray()
+            .Single(c => c.GetProperty("remoteId").GetGuid() == dto.IdPesaje)
+            .GetProperty("datos");
+        Assert.Equal(JsonValueKind.Null, pulled.GetProperty("pesoRealKg").ValueKind);
+        Assert.Equal(482.5m, pulled.GetProperty("pesoEstimadoKg").GetDecimal());
+        Assert.False(pulled.TryGetProperty("peso", out _));
 
         // Verificar que los logs técnicos NO registran Base64 de la foto ni el secreto API Key
         var allLogs = string.Join("\n", _loggerProvider.Messages);

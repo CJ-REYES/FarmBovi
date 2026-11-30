@@ -4,6 +4,7 @@ export interface OfflineEntityCounts {
   ranches: number;
   cattle: number;
   lots: number;
+  pastures: number;
   movements: number;
   feedingRecords: number;
   weighings: number;
@@ -35,6 +36,7 @@ export const OfflineInventoryService = {
       ranches,
       cattle,
       lots,
+      pastures,
       movements,
       feedingRecords,
       weighings,
@@ -50,8 +52,9 @@ export const OfflineInventoryService = {
       estimate
     ] = await Promise.all([
       db.ranches.filter((r) => !r.deletedAt).count(),
-      db.cattle.filter((r) => !r.deletedAt).count(),
-      db.lots.filter((r) => !r.deletedAt).count(),
+      db.cattle.filter((r) => !r.deletedAt && !r.scopeRemoved).count(),
+      db.lots.filter((r) => !r.deletedAt && !r.scopeRemoved).count(),
+      db.pastures.filter((r) => !r.deletedAt).count(),
       db.movements.filter((r) => !r.deletedAt).count(),
       db.feedingRecords.filter((r) => !r.deletedAt).count(),
       db.weighings.filter((r) => !r.deletedAt).count(),
@@ -79,6 +82,7 @@ export const OfflineInventoryService = {
       ranches,
       cattle,
       lots,
+      pastures,
       movements,
       feedingRecords,
       weighings,
@@ -95,6 +99,7 @@ export const OfflineInventoryService = {
       ranches +
       cattle +
       lots +
+      pastures +
       movements +
       feedingRecords +
       weighings +

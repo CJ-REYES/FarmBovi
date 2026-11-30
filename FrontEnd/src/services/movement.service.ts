@@ -104,6 +104,7 @@ function mapBackendAnimalToLocalSynced(
     fechaSalida: remote.fechaSalida ?? null,
     observaciones: remote.observaciones ?? null,
     loteId: remote.idLote ?? undefined,
+    potreroId: remote.idPotrero === null ? undefined : remote.idPotrero ?? existing?.potreroId,
     createdAt: remote.creadoEn || existing?.createdAt || now,
     updatedAt: now,
     syncStatus: 'synced',
@@ -169,6 +170,8 @@ function mapBackendMovementToLocal(
     cattleId: remote.idAnimal,
     origenLotId: remote.idLoteOrigen ?? undefined,
     destinoLotId: remote.idLoteDestino ?? undefined,
+    origenPotreroId: remote.idPotreroOrigen ?? undefined,
+    destinoPotreroId: remote.idPotreroDestino ?? undefined,
     tipo: normalizeMovementType(remote.tipo),
     origenExterno: remote.origenExterno ?? undefined,
     destinoExterno: remote.destinoExterno ?? undefined,
@@ -199,6 +202,8 @@ export const MovementService = {
       idAnimal: local.cattleId,
       idLoteOrigen: local.origenLotId ?? null,
       idLoteDestino: local.destinoLotId ?? null,
+      idPotreroOrigen: local.origenPotreroId ?? null,
+      idPotreroDestino: local.destinoPotreroId ?? null,
       tipo: normalizeMovementType(local.tipo),
       fecha: local.fecha,
       origenExterno: local.origenExterno ?? null,
@@ -604,6 +609,7 @@ export const MovementService = {
       idAnimal: input.idAnimal,
       idRanchoDestino: input.idRanchoDestino,
       idLoteDestino: input.idLoteDestino || null,
+      idPotreroDestino: input.idPotreroDestino || null,
       fecha: input.fecha ? normalizeFechaForBackend(input.fecha) : undefined,
       motivo: input.motivo?.trim() || null
     };
@@ -637,6 +643,7 @@ export const MovementService = {
         input.modoLote === 'ReubicarAnimalesEnLoteDestino'
           ? input.idLoteDestino || null
           : null,
+      idPotreroDestino: input.idPotreroDestino || null,
       fecha: input.fecha ? normalizeFechaForBackend(input.fecha) : undefined,
       motivo: input.motivo?.trim() || null
     };

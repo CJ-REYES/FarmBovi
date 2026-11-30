@@ -26,7 +26,7 @@ function compareEventsChronologically(
 
 class HealthTransactionalRepository extends BaseTransactionalRepository<LocalHealthRecord> {
   constructor() {
-    super('healthRecords', db.healthRecords);
+    super('healthRecords');
   }
 
   async getAllWithOptions(options?: {
@@ -41,6 +41,7 @@ class HealthTransactionalRepository extends BaseTransactionalRepository<LocalHea
       items = await db.healthRecords.toArray();
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((h) => !h.deletedAt);
     }

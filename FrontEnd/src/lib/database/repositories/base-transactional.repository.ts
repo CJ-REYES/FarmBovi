@@ -39,15 +39,13 @@ function canonicalSerialize(value: unknown): string {
 
 export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   protected readonly entityName: SyncEntityName;
-  private readonly tableName: string;
 
-  constructor(entityName: SyncEntityName, table: Table<T, string>) {
+  constructor(entityName: SyncEntityName) {
     this.entityName = entityName;
-    this.tableName = table.name;
   }
 
   protected get table(): Table<T, string> {
-    return db.table<T, string>(this.tableName);
+    return db.table<T, string>(this.entityName);
   }
 
   protected async resolveNextEntityTimestamp(idEntidad: string): Promise<string> {
@@ -374,7 +372,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   }
 
   async getAll(): Promise<T[]> {
-    return await this.table.filter((item) => !item.deletedAt).toArray();
+    return await this.table.filter((item) => !item.deletedAt && !item.scopeRemoved).toArray();
   }
 
   /**

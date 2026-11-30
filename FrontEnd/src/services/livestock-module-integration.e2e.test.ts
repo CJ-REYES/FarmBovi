@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
@@ -17,6 +18,7 @@ const USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 describe('Integración extremo a extremo de módulos ganaderos (Sync, Auth, Offline Ranch, Pull)', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     window.localStorage.clear();
     window.sessionStorage.clear();
     AuthTokenStore.clearAllTokens();

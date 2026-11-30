@@ -108,7 +108,10 @@ public sealed record CambioPullResponse(
     JsonElement? Datos,
     bool Eliminado,
     DateTime ActualizadoEnServidor,
-    Guid? IdOperacion = null);
+    Guid? IdOperacion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool RetiradoDelRancho = false);
 
 /// <summary>
 /// Respuesta paginada oficial por cursor opaco (<c>cursorOpaco</c>) para <c>GET /api/sync/cambios</c>.

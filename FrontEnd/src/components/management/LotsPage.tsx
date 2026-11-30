@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -22,6 +23,7 @@ import type { Lot, LotInput } from '../../types/lot';
 import { LotService, type LotMutationResult } from '../../services/lot.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import { useSyncStatus } from '../../hooks/useSyncStatus';
+import PasturesPanel from './PasturesPanel';
 import { useSharedCattle } from '../../hooks/useCattle';
 import EmptyState from '../ui/EmptyState';
 import ResponsiveDataView, { type ResponsiveColumn } from '../shared/ResponsiveDataView';
@@ -124,7 +126,7 @@ export default function LotsPage() {
       setError(
         err instanceof Error
           ? err.message
-          : 'No se pudieron cargar los potreros desde el almacenamiento local.'
+          : 'No se pudieron cargar los lotes desde el almacenamiento local.'
       );
     } finally {
       setLoading(false);
@@ -146,7 +148,7 @@ export default function LotsPage() {
         setError(
           err instanceof Error
             ? err.message
-            : 'No se pudieron cargar los potreros.'
+            : 'No se pudieron cargar los lotes.'
         );
       } finally {
         if (active) {
@@ -209,10 +211,10 @@ export default function LotsPage() {
 
     const confirmation = result.synced
       ? formModalState.open && formModalState.mode === 'edit'
-        ? `Potrero "${result.lot.nombre}" actualizado y sincronizado.`
-        : `Potrero "${result.lot.nombre}" registrado y sincronizado.`
+        ? `Lote "${result.lot.nombre}" actualizado y sincronizado.`
+        : `Lote "${result.lot.nombre}" registrado y sincronizado.`
       : result.syncMessage ||
-        `Potrero "${result.lot.nombre}" guardado localmente. Pendiente de sincronización.`;
+        `Lote "${result.lot.nombre}" guardado localmente. Pendiente de sincronización.`;
 
     setFeedbackMsg(confirmation);
     await loadLots(includeDeleted);
@@ -239,9 +241,9 @@ export default function LotsPage() {
         const result = await LotService.deactivate(deactivateTarget.id);
         setFeedbackMsg(
           result.synced
-            ? `Potrero "${deactivateTarget.nombre}" desactivado y sincronizado.`
+            ? `Lote "${deactivateTarget.nombre}" desactivado y sincronizado.`
             : result.syncMessage ||
-                `Potrero "${deactivateTarget.nombre}" desactivado localmente.`
+                `Lote "${deactivateTarget.nombre}" desactivado localmente.`
         );
         if (selectedLot?.id === deactivateTarget.id) {
           setSelectedLot(null);
@@ -274,7 +276,7 @@ export default function LotsPage() {
   const columns: ResponsiveColumn<Lot>[] = [
     {
       key: 'nombre',
-      header: 'Potrero / Lote',
+      header: 'Lote',
       hideOnCard: true,
       renderCell: (lot) => (
         <div className="flex items-center gap-2 flex-wrap">
@@ -333,7 +335,7 @@ export default function LotsPage() {
             Organización del Rancho
           </span>
           <h1 className="text-3xl md:text-4xl text-brand-forest font-bold font-condensed tracking-tight mt-1">
-            Gestión de Potreros y Lotes
+            Gestión de Lotes y Potreros
           </h1>
         </div>
         <div className="flex items-center gap-2">
@@ -341,7 +343,7 @@ export default function LotsPage() {
             type="button"
             onClick={() => void loadLots(includeDeleted)}
             disabled={loading}
-            aria-label="Actualizar potreros"
+            aria-label="Actualizar lotes"
             className="min-h-[42px] px-3 bg-surface-white border border-border-light hover:border-brand-primary text-brand-slate rounded-md text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
@@ -352,10 +354,12 @@ export default function LotsPage() {
             onClick={() => setFormModalState({ open: true, mode: 'create' })}
             className="min-h-[42px] flex items-center gap-2 bg-brand-primary hover:bg-brand-dark text-white px-4 rounded-md font-semibold text-[13px] transition-colors shadow-sm cursor-pointer"
           >
-            <Plus size={16} /> Crear Potrero
+            <Plus size={16} /> Crear Lote
           </button>
         </div>
       </header>
+
+      <PasturesPanel />
 
       {apiWarning && isOnline && (
         <div
@@ -397,8 +401,8 @@ export default function LotsPage() {
             />
             <input
               type="text"
-              aria-label="Buscar potreros"
-              placeholder="Buscar potrero por nombre, ubicación o rancho…"
+              aria-label="Buscar lotes"
+              placeholder="Buscar lote por nombre, ubicación o rancho…"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full min-h-[42px] pl-10 pr-4 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate placeholder:text-brand-slate/40 outline-none focus:border-brand-primary"
@@ -443,16 +447,16 @@ export default function LotsPage() {
               onChange={() => setIncludeDeleted((prev) => !prev)}
               className="rounded border-border-dark text-brand-primary focus:ring-brand-primary"
             />
-            <span>Mostrar potreros desactivados</span>
+            <span>Mostrar lotes desactivados</span>
           </label>
           <span>
             Mostrando <strong className="text-brand-slate">{filteredLots.length}</strong> de{' '}
-            <strong className="text-brand-slate">{lots.length}</strong> potreros
+            <strong className="text-brand-slate">{lots.length}</strong> lotes
           </span>
         </div>
       </div>
 
-      {/* Lista + Panel de detalle del potrero seleccionado */}
+      {/* Lista + Panel de detalle del lote seleccionado */}
       {error && lots.length > 0 && (
         <div
           role="alert"
@@ -470,25 +474,25 @@ export default function LotsPage() {
               className="bg-status-error/10 border border-status-error/25 rounded-xl p-6 text-center text-status-error space-y-2"
             >
               <AlertCircle className="mx-auto" size={24} />
-              <p className="font-semibold text-[14px]">No se pudieron cargar los potreros</p>
+              <p className="font-semibold text-[14px]">No se pudieron cargar los lotes</p>
               <p className="text-[13px] opacity-85">{error}</p>
             </div>
           ) : loading && lots.length === 0 ? (
             <div className="bg-surface-white border border-border-light rounded-xl shadow-sm p-12 text-center text-brand-slate/60 font-medium flex flex-col items-center gap-3">
               <Loader2 size={24} className="animate-spin text-brand-primary" />
-              <span>Cargando potreros y lotes…</span>
+              <span>Cargando lotes…</span>
             </div>
           ) : filteredLots.length === 0 ? (
             <div className="bg-surface-white border border-border-light rounded-xl shadow-sm min-h-[340px] flex items-center justify-center p-4">
               <EmptyState
-                title={hasActiveFilters ? 'Sin coincidencias' : 'Sin potreros registrados'}
+                title={hasActiveFilters ? 'Sin coincidencias' : 'Sin lotes registrados'}
                 message={
                   hasActiveFilters
-                    ? 'Ningún potrero coincide con tu búsqueda o filtros actuales.'
-                    : 'Aún no hay potreros o lotes configurados. Crea el primero para organizar tu ganado.'
+                    ? 'Ningún lote coincide con tu búsqueda o filtros actuales.'
+                    : 'Aún no hay lotes configurados. Crea el primero para organizar tu ganado.'
                 }
                 icon={MapPin}
-                actionLabel={hasActiveFilters ? 'Limpiar filtros' : 'Crear Potrero'}
+                actionLabel={hasActiveFilters ? 'Limpiar filtros' : 'Crear Lote'}
                 onAction={
                   hasActiveFilters
                     ? () => {
@@ -556,10 +560,10 @@ export default function LotsPage() {
           )}
         </div>
 
-        {/* Panel de Detalle y Animales Asignados al Potrero Seleccionado */}
+        {/* Panel de Detalle y Animales Asignados al Lote Seleccionado */}
         {selectedLot && (
           <aside
-            aria-label="Detalle del potrero seleccionado"
+            aria-label="Detalle del lote seleccionado"
             className="lg:col-span-4 bg-surface-white border border-border-light rounded-xl shadow-sm overflow-hidden"
           >
             <div className="h-2 bg-brand-primary w-full" />
@@ -567,7 +571,7 @@ export default function LotsPage() {
               <div className="flex items-start justify-between gap-2 border-b border-border-light pb-3">
                 <div>
                   <span className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
-                    Detalle del Potrero
+                    Detalle del Lote
                   </span>
                   <h2 className="text-xl font-bold text-brand-forest mt-0.5">
                     {selectedLot.nombre}
@@ -576,7 +580,7 @@ export default function LotsPage() {
                 <button
                   type="button"
                   onClick={() => setSelectedLot(null)}
-                  aria-label="Cerrar detalle del potrero"
+                  aria-label="Cerrar detalle del lote"
                   className="p-1 rounded text-brand-slate/55 hover:bg-surface-secondary hover:text-brand-slate"
                 >
                   <X size={16} />
@@ -641,7 +645,7 @@ export default function LotsPage() {
                   <p className="text-[12px] text-brand-slate/60 py-2">Cargando animales…</p>
                 ) : selectedLotAnimals.length === 0 ? (
                   <p className="text-[12px] text-brand-slate/60 py-2">
-                    No hay animales activos asignados a este potrero.
+                    No hay animales activos asignados a este lote.
                   </p>
                 ) : (
                   <ul className="divide-y divide-border-light max-h-56 overflow-y-auto text-[13px]">
@@ -681,12 +685,9 @@ export default function LotsPage() {
 
       {/* Modal Desactivar / Cambiar Estado */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-lot-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-lot-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -699,8 +700,8 @@ export default function LotsPage() {
                 </h2>
                 <p className="text-[12px] text-brand-slate/65 mt-1">
                   {deactivateTarget.activeAnimalsCount > 0
-                    ? `Este potrero tiene ${deactivateTarget.activeAnimalsCount} animal(es) activo(s) asignado(s). No puede eliminarse lógicamente hasta trasladarlos, pero puedes marcarlo como Inactivo.`
-                    : 'Puedes marcar el potrero como Inactivo o desactivarlo lógicamente conservando su historial.'}
+                    ? `Este lote tiene ${deactivateTarget.activeAnimalsCount} animal(es) activo(s) asignado(s). No puede eliminarse lógicamente hasta trasladarlos, pero puedes marcarlo como Inactivo.`
+                    : 'Puedes marcar el lote como Inactivo o desactivarlo lógicamente conservando su historial.'}
                 </p>
               </div>
               <button
@@ -739,7 +740,7 @@ export default function LotsPage() {
                 className="w-full min-h-[42px] px-3 border border-border-light rounded-lg text-[13px] bg-surface-app text-brand-slate"
               >
                 <option value="soft_delete" disabled={deactivateTarget.activeAnimalsCount > 0}>
-                  Desactivar potrero (borrado lógico)
+                  Desactivar lote (borrado lógico)
                   {deactivateTarget.activeAnimalsCount > 0 ? ' — requiere trasladar animales' : ''}
                 </option>
                 <option value="Inactivo">Marcar como Inactivo</option>
@@ -769,7 +770,7 @@ export default function LotsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

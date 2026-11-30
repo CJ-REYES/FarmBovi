@@ -11,6 +11,7 @@ export type SyncEntityName =
   | 'feedingRecords'
   | 'reproductionRecords'
   | 'lots'
+  | 'pastures'
   | 'movements'
   | 'genealogy'
   | 'alerts'
@@ -66,6 +67,7 @@ export interface BaseLocalEntity {
   syncStatus: SyncStatus;
   serverVersion?: number | string | null;
   deletedAt?: string | null;
+  scopeRemoved?: boolean;
 }
 
 export interface LocalRanch extends BaseLocalEntity {
@@ -99,19 +101,22 @@ export interface LocalCattle extends BaseLocalEntity {
   fechaSalida?: string | null;
   observaciones?: string | null;
   loteId?: string;
+  potreroId?: string;
 }
 
 export interface LocalWeighing extends BaseLocalEntity {
   cattleId: string;
-  /** Peso real de báscula en kg (`pesoRealKg` en ER `Pesaje`, siempre > 0). */
-  peso: number;
+  /** Peso real de báscula en kg (`pesoRealKg` en servidor). */
+  peso?: number;
+  pesoEstimadoKg?: number;
+  pesoOrigenNoConfirmadoKg?: number;
   fecha: string;
   /** Fuente o equipo de báscula (`fuenteBascula` en ER `Pesaje`). */
   fuenteBascula?: string;
   /** Persona responsable del pesaje (`responsable` en ER `Pesaje`). */
   responsable?: string;
   observaciones?: string;
-  origenPesaje?: 'manual' | 'boviscale_ia';
+  origenPesaje?: import('../../types/weighing').WeighingOrigin;
   sourceAnalysisJobId?: string | null;
   sourceMediaId?: string | null;
 }
@@ -187,10 +192,18 @@ export interface LocalLot extends BaseLocalEntity {
   estado?: string;
 }
 
+export interface LocalPasture extends BaseLocalEntity {
+  nombre: string;
+  ubicacion?: string | null;
+  estado: 'Activo' | 'Inactivo';
+}
+
 export interface LocalMovement extends BaseLocalEntity {
   cattleId: string;
   origenLotId?: string;
   destinoLotId?: string;
+  origenPotreroId?: string;
+  destinoPotreroId?: string;
   /** Tipo de movimiento real del Backend (`Alta` | `CambioInterno` | `Traslado` | `Venta` | `Baja`). */
   tipo?: string;
   origenExterno?: string;

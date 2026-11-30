@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { generateUuid } from '../../lib/uuid';
@@ -50,6 +51,8 @@ import type {
   BoviScaleEstimationStep,
   EstimacionPesoBoviScaleDto
 } from '../../types/weighing';
+import { WEIGHING_ORIGIN_LABELS, weighingAmount } from '../../types/weighing';
+import { WeighingService } from '../../services/weighing.service';
 import AnimalSelectField from '../shared/AnimalSelectField';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
@@ -674,7 +677,7 @@ export default function BoviScalePage() {
         }
         const animalLabel = animalById.get(targetCattleId)?.arete || targetCattleId;
         setFeedbackMsg(
-          `Pesaje registrado para ${animalLabel}: ${result.estimation.pesoEstimadoKg} ${result.estimation.unidadPeso}.`
+          `Estimación registrada para ${animalLabel}: ${result.estimation.pesoEstimadoKg} ${result.estimation.unidadPeso}.`
         );
         await Promise.all([
           loadGallery(galleryAnimalFilter),
@@ -1034,13 +1037,11 @@ export default function BoviScalePage() {
               <canvas ref={canvasRef} className="hidden" />
             </div>
 
-            {/* Input de archivo oculto con capture="environment" para compatibilidad móvil */}
             <input
               ref={fileInputRef}
               id="boviscale-file-input"
               type="file"
               accept="image/jpeg,image/png,image/webp"
-              capture="environment"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -1066,13 +1067,14 @@ export default function BoviScalePage() {
                     )}
                   </button>
 
-                  <label
-                    htmlFor="boviscale-file-input"
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
                     className="flex-1 min-h-[42px] flex justify-center items-center gap-2 bg-surface-white border border-border-light hover:border-brand-primary/50 text-brand-slate px-4 rounded-md font-semibold text-[13px] transition-colors cursor-pointer"
                   >
                     <Upload size={16} />
                     <span>Seleccionar Fotografía</span>
-                  </label>
+                  </button>
                 </>
               )}
 
@@ -1490,16 +1492,16 @@ export default function BoviScalePage() {
               </p>
             ) : (
               <ul className="divide-y divide-border-light">
-                {animalWeighings.slice(0, 6).map((w) => (
+                {animalWeighings.slice(0, 6).map((item) => WeighingService.toWeighing(item)).map((w) => (
                   <li
                     key={w.id}
                     className="py-2.5 flex items-center justify-between gap-3 text-[13px]"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-brand-forest">
-                        {w.peso} kg{' '}
+                        {weighingAmount(w)} kg{' '}
                         <span className="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-surface-secondary text-brand-slate">
-                          {w.origenPesaje === 'boviscale_ia' ? 'BoviScale IA' : 'Manual'}
+                          {WEIGHING_ORIGIN_LABELS[w.origenPesaje]}
                         </span>
                       </p>
                       <p className="text-[11px] text-brand-slate/65 truncate">
@@ -1518,12 +1520,10 @@ export default function BoviScalePage() {
 
       {/* Modal de inspección ampliada */}
       {inspectPhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="inspect-photo-title"
-          onClick={() => setInspectPhoto(null)}
+        <ModalOverlay
+          className="bg-black/70"
+          labelledBy="inspect-photo-title"
+          onDismiss={() => setInspectPhoto(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden"
@@ -1573,17 +1573,14 @@ export default function BoviScalePage() {
               )}
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
       {/* Modal de confirmación de eliminación */}
       {confirmDeletePhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-delete-photo-title"
-          onClick={() => !isDeleting && setConfirmDeletePhoto(null)}
+        <ModalOverlay
+          labelledBy="confirm-delete-photo-title"
+          onDismiss={() => !isDeleting && setConfirmDeletePhoto(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1618,7 +1615,7 @@ export default function BoviScalePage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

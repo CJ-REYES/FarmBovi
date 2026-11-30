@@ -171,6 +171,7 @@ export interface BackendAnimalDto {
   idAnimal: string;
   idRancho: string;
   idLote: string | null;
+  idPotrero?: string | null;
   arete: string;
   raza: string;
   sexo: string;
@@ -195,6 +196,7 @@ export interface BackendAnimalPayload {
   idAnimal: string;
   idRancho: string;
   idLote: string | null;
+  idPotrero?: string | null;
   arete: string;
   raza: string;
   sexo: CattleSex;
@@ -246,6 +248,7 @@ export interface Cattle {
   remoteId?: string | number;
   idRancho: string;
   idLote: string | null;
+  idPotrero?: string | null;
   arete: string;
   raza: string;
   sexo: CattleSex;
@@ -269,6 +272,7 @@ export interface Cattle {
 export interface CattleInput {
   idRancho: string;
   idLote: string | null;
+  idPotrero?: string | null;
   arete: string;
   raza: string;
   sexo: CattleSex;

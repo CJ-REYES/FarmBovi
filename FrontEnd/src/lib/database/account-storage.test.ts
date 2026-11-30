@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetchBlob, apiRequest, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../api';
 import { DatabaseManager, DEFAULT_LOCAL_DB_NAME, FarmBoviLocalDB, LocalDatabaseLockedError, db } from './db';
@@ -8,6 +9,7 @@ import type { LocalOutboxQueue } from './schema';
 import { PushSyncEngine } from '../../services/sync/push-sync.engine';
 import { SyncPullEngine } from '../../services/sync/sync-pull.engine';
 import { AuthService } from '../../services/auth.service';
+import { generateAccountDataKey } from '../security/local-crypto';
 
 const A = 'a0000000-0000-4000-8000-000000000001';
 const B = 'a0000000-0000-4000-8000-000000000002';
@@ -33,6 +35,7 @@ async function createHistoricalLot(source: FarmBoviLocalDB, owner: string | null
 
 describe('Almacenamiento por cuenta', () => {
   beforeEach(() => {
+    mockLocalStorageKeyApi();
     AuthService.logout({ skipServerCall: true });
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -97,6 +100,33 @@ describe('Almacenamiento por cuenta', () => {
     await MigrationService.importOwnedHistory(target, A);
     expect(await target.lots.get(first.lot.id)).toEqual(first.lot);
     expect(await target.outbox.get(first.operation.id)).toEqual(first.operation);
+    legacy.close();
+  });
+
+  it('sella el historial de titularidad demostrada y conserva entradas ambiguas en su archivo original', async () => {
+    const legacy = new FarmBoviLocalDB();
+    const owned = await createHistoricalLot(legacy, A, 'Historial propio');
+    const ambiguous = await createHistoricalLot(legacy, null, 'Historial sin cuenta');
+    const key = await generateAccountDataKey();
+    const target = DatabaseManager.activateForUser(A, key);
+    await target.protectExistingRows();
+    await MigrationService.importOwnedHistory(target, A);
+    await MigrationService.protectOwnedArchive(target, A);
+    await MigrationService.protectOwnedArchive(target, A);
+
+    expect(await target.historicalArchive.toArray()).toEqual([expect.objectContaining({
+      operations: [owned.operation], entity: owned.lot
+    })]);
+    expect(await target.outbox.get(owned.operation.id)).toEqual(owned.operation);
+    expect(await legacy.outbox.get(owned.operation.id)).toBeUndefined();
+    expect(await legacy.lots.get(ambiguous.lot.id)).toEqual(ambiguous.lot);
+
+    const raw = new FarmBoviLocalDB(target.name);
+    const store = raw.table('historicalArchive');
+    const rows = await store.toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).not.toHaveProperty('operations');
+    raw.close();
     legacy.close();
   });
 

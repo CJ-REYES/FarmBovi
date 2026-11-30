@@ -1,4 +1,3 @@
-import { PERSISTED_SESSION_META_KEY } from '../../lib/api';
 import { DatabaseManager, db } from '../../lib/database/db';
 import { isValidGuid } from '../cattle.validation';
 import { PushSyncEngine } from './push-sync.engine';
@@ -11,73 +10,7 @@ import {
 import { BoviScaleAnalysisService } from '../boviscale-analysis.service';
 import { MediaSyncEngine, type MediaSyncSummary } from './media-sync.engine';
 import { SyncCrossTabLock } from './sync-lock';
-
-interface StoredSessionRanchInfo {
-  hasSession: boolean;
-  userId: string | null;
-  ranchIds: string[];
-  preferredRanchId?: string;
-}
-
-function readStoredSessionRanchInfo(): StoredSessionRanchInfo {
-  const activeDbUser = DatabaseManager.getActiveUserId();
-  if (typeof window === 'undefined') {
-    return { hasSession: false, userId: null, ranchIds: [] };
-  }
-  const candidates: Array<string | null> = [];
-  try {
-    if (window.sessionStorage) {
-      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
-    }
-  } catch {
-    // Ignorar si sessionStorage no es legible
-  }
-  try {
-    if (window.localStorage) {
-      candidates.push(window.localStorage.getItem(PERSISTED_SESSION_META_KEY));
-    }
-  } catch {
-    // Ignorar si localStorage no es legible
-  }
-
-  for (const raw of candidates) {
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw) as {
-        idUsuario?: unknown;
-        ranchos?: Array<{ idRancho?: string }>;
-        configuracion?: { ranchoPredeterminadoId?: string | null };
-      };
-      if (typeof parsed.idUsuario !== 'string' || (activeDbUser && parsed.idUsuario !== activeDbUser)) continue;
-
-      const ranchIds = Array.isArray(parsed.ranchos)
-        ? Array.from(
-            new Set(
-              parsed.ranchos
-                .map((r) => (typeof r?.idRancho === 'string' ? r.idRancho.trim() : ''))
-                .filter((id) => isValidGuid(id))
-            )
-          )
-        : [];
-      const rawPreferred =
-        (typeof window !== 'undefined' && window.localStorage
-          ? window.localStorage.getItem(`farmbovi_active_ranch_${parsed.idUsuario}`)
-          : null) || parsed.configuracion?.ranchoPredeterminadoId;
-      const preferredRanchId =
-        typeof rawPreferred === 'string' &&
-        isValidGuid(rawPreferred) &&
-        ranchIds.includes(rawPreferred)
-          ? rawPreferred
-          : undefined;
-
-      return { hasSession: true, userId: parsed.idUsuario, ranchIds, preferredRanchId };
-    } catch {
-      // Continuar con el siguiente origen
-    }
-  }
-
-  return { hasSession: false, userId: null, ranchIds: [] };
-}
+import { readSyncSession } from './sync-session';
 
 /**
  * Resuelve la lista ordenada de ranchos a sincronizar (priorizando el rancho predeterminado):
@@ -86,9 +19,9 @@ function readStoredSessionRanchInfo(): StoredSessionRanchInfo {
  * - Si no hay sesión persistida (p. ej. pruebas sin auth), usa los ranchos activos en IndexedDB.
  */
 async function resolveTargetRanchIds(explicitRanchId?: string): Promise<string[]> {
-  const sessionInfo = readStoredSessionRanchInfo();
+  const sessionInfo = readSyncSession();
 
-  if (sessionInfo.hasSession) {
+  if (sessionInfo) {
     // Cuando hay sesión activa, nunca usar ranchos residuales de otra cuenta en IndexedDB.
     if (sessionInfo.ranchIds.length === 0) {
       return [];
@@ -173,17 +106,17 @@ export const SyncEngine = {
       return await activeEngineCycle;
     }
 
-    const initialSession = readStoredSessionRanchInfo();
+    const initialSession = readSyncSession();
     const expectedUserId =
       pullOptions?.expectedUserId !== undefined
         ? pullOptions.expectedUserId
-        : initialSession.userId;
+        : initialSession?.userId ?? null;
     const isDatabaseCurrent = DatabaseManager.captureContext();
 
     const isContextStillValid = (): boolean => {
       if (!isDatabaseCurrent()) return false;
       if (expectedUserId !== null) {
-        const currentStoredUserId = readStoredSessionRanchInfo().userId;
+        const currentStoredUserId = readSyncSession()?.userId ?? null;
         if (currentStoredUserId !== null && currentStoredUserId !== expectedUserId) {
           return false;
         }
@@ -216,6 +149,7 @@ export const SyncEngine = {
 
             const push = await this.pushChanges({
               ignoreReconciliationBackoff: pullOptions?.ignoreReconciliationBackoff,
+              cycleOwnsLock: true,
               isSessionStillValid: isContextStillValid
             });
 
@@ -302,6 +236,7 @@ export const SyncEngine = {
               (push.unknownResultCount ?? 0) === 0 &&
               (push.forbiddenCount ?? 0) === 0 &&
               (push.notFoundErrorCount ?? 0) === 0 &&
+              push.skippedBlockedByOrderCount === 0 &&
               push.validationErrorCount === 0 &&
               push.conflictCount === 0;
 
@@ -333,6 +268,7 @@ export const SyncEngine = {
                 !pullOffline &&
                 !mediaAuthRequired &&
                 !mediaOffline &&
+                (mediaSummary?.deferredDependencyCount ?? 0) === 0 &&
                 (mediaSummary?.errorCount ?? 0) === 0,
               hasDataChanges: pushHasDataChanges || pullHasDataChanges || mediaHasDataChanges,
               syncedRanchIds: targetRanchIds,
@@ -365,6 +301,7 @@ export const SyncEngine = {
   async pushChanges(options?: {
     ignoreReconciliationBackoff?: boolean;
     isSessionStillValid?: () => boolean;
+    cycleOwnsLock?: boolean;
   }): Promise<PushEngineResult> {
     return await PushSyncEngine.pushPendingOperations(options);
   },

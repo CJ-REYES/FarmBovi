@@ -141,6 +141,15 @@ test('mantiene los controles y formularios dentro del viewport útil y abre Sani
     expect(await pending.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.getByRole('button', { name: 'Cerrar panel de sincronización' }).click();
 
+    await page.getByRole('link', { name: 'Añadir foto' }).click();
+    const galleryInput = page.locator('#boviscale-file-input');
+    expect(await galleryInput.getAttribute('capture')).toBeNull();
+    const selecting = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Seleccionar Fotografía' }).click();
+    const selection = await selecting;
+    await selection.setFiles('public/icons/pwa-192.png');
+    await expect(page.getByRole('button', { name: /Guardar Fotografía/i })).toBeVisible();
+
     await page.goto('/sanidad?origen=pwa');
     await expect(page).toHaveURL(/\/unlock$/);
     await page.getByLabel(/PIN local/i).fill('582913');

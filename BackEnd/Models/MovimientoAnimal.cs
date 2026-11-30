@@ -14,6 +14,8 @@ public sealed class MovimientoAnimal
 
     public Guid? IdLoteOrigen { get; set; }
     public Guid? IdLoteDestino { get; set; }
+    public Guid? IdPotreroOrigen { get; set; }
+    public Guid? IdPotreroDestino { get; set; }
 
     [Required]
     [MaxLength(30)]

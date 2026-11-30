@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useMemo, useEffect, useCallback, useDeferredValue } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import {
@@ -71,6 +72,7 @@ export default function CattleListPage() {
     cattle,
     ranches,
     lots,
+    pastures,
     loading,
     error,
     apiWarning,
@@ -98,6 +100,7 @@ export default function CattleListPage() {
   const [sexoFilter, setSexoFilter] = useState<string>('todos');
   const [estadoFilter, setEstadoFilter] = useState<string>('todos');
   const [lotFilter, setLotFilter] = useState<string>('todos');
+  const [pastureFilter, setPastureFilter] = useState('');
   const [includeDeleted, setIncludeDeleted] = useState<boolean>(false);
 
   const [actionTarget, setActionTarget] = useState<Cattle | null>(null);
@@ -149,6 +152,7 @@ export default function CattleListPage() {
     () => new Map(lots.map((l) => [l.id, l.nombre])),
     [lots]
   );
+  const pastureNameById = useMemo(() => new Map(pastures.map((p) => [p.id, p.nombre])), [pastures]);
 
   const filteredCattle = useMemo(() => {
     const query = deferredSearchTerm.trim().toLowerCase();
@@ -160,16 +164,19 @@ export default function CattleListPage() {
       if (lotFilter !== 'todos' && lotFilter !== 'sin_lote' && animal.idLote !== lotFilter) {
         return false;
       }
+      if (pastureFilter && animal.idPotrero !== pastureFilter) return false;
 
       if (!query) return true;
       const lotName = animal.idLote ? (lotNameById.get(animal.idLote) || '').toLowerCase() : '';
       const ranchName = (ranchNameById.get(animal.idRancho) || '').toLowerCase();
+      const pastureName = (pastureNameById.get(animal.idPotrero ?? '') || '').toLowerCase();
       return (
         animal.arete.toLowerCase().includes(query) ||
         animal.raza.toLowerCase().includes(query) ||
         animal.procedencia.toLowerCase().includes(query) ||
         (animal.observaciones || '').toLowerCase().includes(query) ||
         lotName.includes(query) ||
+        pastureName.includes(query) ||
         ranchName.includes(query)
       );
     });
@@ -181,6 +188,8 @@ export default function CattleListPage() {
     lotFilter,
     includeDeleted,
     lotNameById,
+    pastureFilter,
+    pastureNameById,
     ranchNameById
   ]);
 
@@ -297,10 +306,19 @@ export default function CattleListPage() {
       },
       {
         key: 'lote',
-        header: 'Potrero / Lote',
+        header: 'Lote',
         renderCell: (animal) => (
           <span className="text-[13px] text-brand-slate/85">
             {animal.idLote ? lotNameById.get(animal.idLote) || 'Lote asignado' : 'Sin asignar'}
+          </span>
+        )
+      },
+      {
+        key: 'pasture',
+        header: 'Potrero',
+        renderCell: (animal) => (
+          <span className="text-[13px] text-brand-slate/85">
+            {animal.idPotrero ? pastureNameById.get(animal.idPotrero) || 'Potrero asignado' : 'Sin asignar'}
           </span>
         )
       },
@@ -310,7 +328,7 @@ export default function CattleListPage() {
         renderCell: (animal) => renderEstadoBadge(animal.estado, animal.deletedAt)
       }
     ],
-    [profilePhotoByCattleId, lotNameById]
+    [profilePhotoByCattleId, lotNameById, pastureNameById]
   );
 
   const renderCardHeader = useCallback(
@@ -381,7 +399,7 @@ export default function CattleListPage() {
     searchTerm.trim().length > 0 ||
     sexoFilter !== 'todos' ||
     estadoFilter !== 'todos' ||
-    lotFilter !== 'todos';
+    lotFilter !== 'todos' || Boolean(pastureFilter);
 
   return (
     <div className="space-y-6 pb-8 animate-in fade-in duration-300">
@@ -492,18 +510,29 @@ export default function CattleListPage() {
 
           <div className="md:col-span-3">
             <select
-              aria-label="Filtrar por potrero o lote"
+              aria-label="Filtrar por lote"
               value={lotFilter}
               onChange={(e) => setLotFilter(e.target.value)}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
-              <option value="todos">Potrero / Lote: Todos</option>
-              <option value="sin_lote">Sin potrero asignado</option>
+              <option value="todos">Lote: Todos</option>
+              <option value="sin_lote">Sin lote asignado</option>
               {lots.map((lot) => (
                 <option key={lot.id} value={lot.id}>
                   {lot.nombre}
                 </option>
               ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <select
+              aria-label="Filtrar por potrero"
+              value={pastureFilter}
+              onChange={(e) => setPastureFilter(e.target.value)}
+              className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate"
+            >
+              <option value="">Potrero: Todos</option>
+              {pastures.map((pasture) => <option key={pasture.id} value={pasture.id}>{pasture.nombre}</option>)}
             </select>
           </div>
         </div>
@@ -558,6 +587,7 @@ export default function CattleListPage() {
                     setSexoFilter('todos');
                     setEstadoFilter('todos');
                     setLotFilter('todos');
+                    setPastureFilter('');
                   }
                 : () => navigate('/cattle/new')
             }
@@ -576,12 +606,9 @@ export default function CattleListPage() {
 
       {/* Modal de Desactivación / Registro de Salida (conservando historial — Regla 08) */}
       {actionTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-animal-title"
-          onClick={() => !isProcessingAction && setActionTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-animal-title"
+          onDismiss={() => !isProcessingAction && setActionTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -690,7 +717,7 @@ export default function CattleListPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

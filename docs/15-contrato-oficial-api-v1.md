@@ -23,6 +23,10 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 
 ---
 
+### Sobre de la clave del navegador
+
+`POST /api/auth/local-storage-key` depende de una sesión activa vinculada a un dispositivo. `{}` crea una clave aleatoria, `{ "envelope": "…" }` reabre un sobre y `{ "dataKey": "…" }` vincula una clave previamente creada offline. El cuerpo exitoso contiene `envelope` y `dataKey` (32 bytes codificados en Base64) bajo `Cache-Control: no-store`. Un sobre de otro usuario o dispositivo devuelve `400`. `POST /api/auth/revalidate` incluye `expiraEn` con la expiración del JWT en UTC.
+
 ## 2. Semántica de Códigos HTTP
 
 - `200 OK`: Consulta, actualización con payload o operación idempotente ya procesada (`duplicadoIgnorado: true`).
@@ -82,7 +86,8 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 - **Animales:** `/api/animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`) — catálogo estricto de `procedencia` + `procedenciaDetalle`.
 - El mismo arete solo puede figurar en un expediente en toda la plataforma, incluidas las bajas lógicas. El arete es texto y conserva los ceros iniciales. La comparación ignora espacios exteriores, mayúsculas y acentos según `utf8mb4_unicode_ci`. Un traslado conserva el UUID y el arete originales. Un alta o edición que choque con otro expediente devuelve `409 EAR_TAG_UNAVAILABLE`, sin identificar al expediente, al rancho o al titular que reserva el arete.
 - Una purga autorizada puede reservar el arete sin conservar el expediente. REST y Sync devuelven el mismo `409 EAR_TAG_UNAVAILABLE` para esos aretes.
-- **Lotes / Potreros:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Lotes ganaderos:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+- **Potreros físicos:** Push en `POST /api/sync/operaciones` con entidad `Potrero` y Pull en `GET /api/sync/cambios?entidad=pastures&idRancho={uuid}`. Cada potrero pertenece a un rancho, con nombre, referencia opcional y estado. `Animal.idPotrero` es una asignación independiente de `Animal.idLote`.
 - **Movimientos:** `/api/movimientos-animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`, traslados entre ranchos)
 - **Alimentación:** `/api/alimentacion` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Sanidad:** `/api/eventos-sanitarios` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)

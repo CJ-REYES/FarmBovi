@@ -1,4 +1,5 @@
-import { PERSISTED_SESSION_META_KEY, hasActiveAuthSession } from '../../lib/api';
+import { hasActiveAuthSession } from '../../lib/api';
+import { readSyncSession } from './sync-session';
 import { DatabaseManager, db } from '../../lib/database/db';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
@@ -8,7 +9,7 @@ import { SyncMetadataRepository } from '../../lib/database/repositories/sync-met
 import type { SyncEntityName } from '../../lib/database/schema';
 import { StorageMonitor } from '../../lib/database/storage-monitor';
 import { ConnectivityService } from '../connectivity.service';
-import { MediaSyncEngine } from './media-sync.engine';
+import { MAX_MEDIA_UPLOAD_RETRIES, MediaSyncEngine } from './media-sync.engine';
 import { SyncHttpClient } from './sync-http.client';
 import { SyncEngine, type FullSyncCycleResult } from './sync-engine';
 import { SyncCrossTabChannel, SyncCrossTabLock, type CrossTabSyncEvent } from './sync-lock';
@@ -184,38 +185,6 @@ function resolveConnectivityState(isOnline: boolean): ConnectivityState {
   return 'offline';
 }
 
-function readStoredSessionUserId(): string | null {
-  if (typeof window === 'undefined') return null;
-  const candidates: Array<string | null> = [];
-  try {
-    if (window.sessionStorage) {
-      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
-    }
-  } catch {
-    // Ignorar si sessionStorage no es legible
-  }
-  try {
-    if (window.localStorage) {
-      candidates.push(window.localStorage.getItem(PERSISTED_SESSION_META_KEY));
-    }
-  } catch {
-    // Ignorar si localStorage no es legible
-  }
-
-  for (const raw of candidates) {
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw) as { idUsuario?: unknown };
-      if (typeof parsed.idUsuario === 'string' && parsed.idUsuario.trim().length > 0) {
-        return parsed.idUsuario.trim();
-      }
-    } catch {
-      // Ignorar JSON malformado
-    }
-  }
-  return null;
-}
-
 function createEmptyCounts(): SyncQueueCounts {
   return {
     pendingOperationsCount: 0,
@@ -303,7 +272,7 @@ let sessionEpoch = 0;
 let stateReadSeq = 0;
 let latestCommittedStateSeq = 0;
 let syncRunSeq = 0;
-let activeSessionUserId: string | null = readStoredSessionUserId();
+let activeSessionUserId: string | null = (readSyncSession()?.userId ?? null);
 
 let lastTriggerAttemptMs: Partial<Record<SyncTriggerReason, number>> = {};
 
@@ -316,7 +285,7 @@ let detachDbHooks: (() => void) | null = null;
 let attachedDbName: string | null = null;
 
 function resolveActiveUserId(): string | null {
-  return DatabaseManager.getActiveUserId() ?? readStoredSessionUserId() ?? activeSessionUserId;
+  return DatabaseManager.getActiveUserId() ?? readSyncSession()?.userId ?? activeSessionUserId;
 }
 
 function clearRetryTimer(): void {
@@ -763,6 +732,7 @@ async function readCountsFromIndexedDb(): Promise<{
   let interventionRequiredCount = 0;
   let conflictOperationsCount = 0;
   const entitiesWithActivePushIssues = new Set<string>();
+  const pendingMediaIds = new Set(activeMedia.filter((file) => file.estadoArchivo !== 'subido').map((file) => file.id));
 
   for (const op of allOutbox) {
     if (op.reintentosAgotados && op.estado !== 'confirmed') {
@@ -770,6 +740,12 @@ async function readCountsFromIndexedDb(): Promise<{
     }
     if (op.requiereIntervencion && op.estado !== 'confirmed') {
       interventionRequiredCount++;
+    }
+    // Una subida aparece en el Outbox para conservar el recibo y en multimedia
+    // para conservar el binario. El usuario debe contarla una sola vez.
+    if (op.entidad === 'media' && op.tipoOperacion === 'CREATE' && pendingMediaIds.has(op.idEntidad) &&
+        op.estado !== 'confirmed' && op.estado !== 'conflict') {
+      continue;
     }
     if (op.estado === 'pending') {
       queuedPendingOperationsCount++;
@@ -802,10 +778,11 @@ async function readCountsFromIndexedDb(): Promise<{
   let pendingFilesCount = 0;
   let failedFilesCount = 0;
   for (const media of activeMedia) {
-    if (media.estadoArchivo === 'pendiente_subida' || media.estadoArchivo === 'subiendo') {
-      pendingFilesCount++;
-    } else if (media.estadoArchivo === 'error_subida') {
+    if (media.estadoArchivo === 'error_subida' &&
+        (media.errorSubidaPermanente || media.intentosSubida >= MAX_MEDIA_UPLOAD_RETRIES)) {
       failedFilesCount++;
+    } else if (media.estadoArchivo !== 'subido') {
+      pendingFilesCount++;
     }
   }
 
@@ -905,9 +882,15 @@ export const SyncScheduler = {
         const pushTouchedState =
           cycle.push.confirmedCount > 0 ||
           cycle.push.conflictCount > 0 ||
-          cycle.push.validationErrorCount > 0;
+          cycle.push.validationErrorCount > 0 ||
+          (cycle.push.forbiddenCount ?? 0) > 0 ||
+          (cycle.push.notFoundErrorCount ?? 0) > 0 ||
+          (cycle.push.unknownResultCount ?? 0) > 0;
+        const mediaTouchedState = entitySet.has('media') && cycle.media &&
+          (cycle.media.uploadedCount > 0 || cycle.media.deletedCount > 0 ||
+            cycle.media.pulledCount > 0 || cycle.media.errorCount > 0);
 
-        if (pullTouchedEntities || pushTouchedState) {
+        if (pullTouchedEntities || pushTouchedState || mediaTouchedState) {
           onDataUpdated();
         }
         return;
@@ -965,7 +948,7 @@ export const SyncScheduler = {
       lastTriggerAttemptMs = {};
       clearRetryTimer();
       clearPendingDebounceTimers();
-      SyncCrossTabLock.forceReleaseLocalLease();
+      SyncCrossTabLock.releaseOwnedLocalLease();
 
       // Restablecer estado derivado del usuario anterior antes de leer la BD del nuevo usuario
       const baseOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -1136,7 +1119,7 @@ export const SyncScheduler = {
     };
 
     emitSnapshot(next);
-    return next;
+    return snapshot;
   },
 
   /**
@@ -1274,10 +1257,13 @@ export const SyncScheduler = {
 
     // 1. Recuperar integridad local tras cualquier cierre inesperado (operaciones `processing`,
     //    archivos `subiendo`, trabajos IA interrumpidos y desalineaciones entidad<->Outbox<->conflicto)
-    await Promise.all([
-      StorageMonitor.verifyAndRecoverIntegrity(new Set()),
-      MediaSyncEngine.recoverInterruptedUploads()
-    ]);
+    await SyncCrossTabLock.runExclusive(async () => {
+      if (mySessionEpoch !== sessionEpoch) return;
+      await Promise.all([
+        StorageMonitor.verifyAndRecoverIntegrity(new Set()),
+        MediaSyncEngine.recoverInterruptedUploads()
+      ]);
+    }, { userId: resolveActiveUserId() });
 
     if (mySessionEpoch !== sessionEpoch) return;
 

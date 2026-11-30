@@ -1,6 +1,7 @@
 import { hasActiveAuthSession } from '../lib/api';
 import { generateUuid } from '../lib/uuid';
 import { db } from '../lib/database/db';
+import { classifyStoredWeighing } from '../lib/database/weighing-origin';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import { WeighingRepository } from '../lib/database/repositories/weighing.repository';
@@ -63,6 +64,7 @@ function normalizeDateTimeForBackend(raw: string): string {
 
 export const WeighingService = {
   toWeighing(local: LocalWeighing): Weighing {
+    const amount = classifyStoredWeighing(local, local.origenPesaje, local.fuenteBascula, local.observaciones);
     const parsedVersion =
       typeof local.serverVersion === 'number'
         ? local.serverVersion
@@ -76,12 +78,14 @@ export const WeighingService = {
       remoteId: local.remoteId,
       idRancho: local.ranchId || '',
       idAnimal: local.cattleId,
-      pesoRealKg: local.peso,
+      pesoRealKg: amount.peso ?? null,
+      pesoEstimadoKg: amount.pesoEstimadoKg ?? null,
+      pesoOrigenNoConfirmadoKg: amount.pesoOrigenNoConfirmadoKg ?? null,
       fecha: local.fecha,
       fuenteBascula: local.fuenteBascula || 'Báscula registrada en campo',
       responsable: local.responsable || 'No especificado',
       observaciones: local.observaciones?.trim() ? local.observaciones : null,
-      origenPesaje: local.origenPesaje === 'boviscale_ia' ? 'boviscale_ia' : 'manual',
+      origenPesaje: amount.origenPesaje,
       sourceAnalysisJobId: local.sourceAnalysisJobId ?? null,
       sourceMediaId: local.sourceMediaId ?? null,
       versionRegistro: parsedVersion,
@@ -187,11 +191,10 @@ export const WeighingService = {
 
     const jobsWithWeight = jobs
       .map((j) => ({
-        pesoKg: j.pesoConfirmadoKg ?? j.pesoEstimadoKg ?? null,
+        pesoKg: j.pesoEstimadoKg ?? null,
         fecha: j.completadoEn || j.analizadoEn || j.fechaCreacion,
         confianzaModelo: j.confianzaModelo ?? null,
-        sourceLabel:
-          j.pesoConfirmadoKg != null ? 'Pesaje BoviScale confirmado' : 'Estimación BoviScale'
+        sourceLabel: 'Estimación BoviScale'
       }))
       .filter((j): j is { pesoKg: number; fecha: string; confianzaModelo: number | null; sourceLabel: string } =>
         typeof j.pesoKg === 'number' && Number.isFinite(j.pesoKg) && j.pesoKg > 0
@@ -199,7 +202,10 @@ export const WeighingService = {
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
 
     const weighingsSorted = boviScaleWeighings
-      .filter((w) => typeof w.peso === 'number' && Number.isFinite(w.peso) && w.peso > 0)
+      .map((w) => ({ fecha: w.fecha, pesoEstimadoKg: w.pesoEstimadoKg ?? w.peso }))
+      .filter((w): w is { fecha: string; pesoEstimadoKg: number } =>
+        typeof w.pesoEstimadoKg === 'number' && Number.isFinite(w.pesoEstimadoKg) && w.pesoEstimadoKg > 0
+      )
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
 
     const latestJob = jobsWithWeight[0];
@@ -220,10 +226,10 @@ export const WeighingService = {
     if (latestWeighing) {
       return {
         hasWeight: true,
-        pesoKg: latestWeighing.peso,
+        pesoKg: latestWeighing.pesoEstimadoKg,
         fecha: latestWeighing.fecha,
         confianzaModelo: null,
-        sourceLabel: 'Pesaje registrado en BoviScale',
+        sourceLabel: 'Estimación BoviScale',
         hasPhotoWithoutWeight: false,
         photoCount: boviScalePhotos.length
       };
@@ -347,6 +353,9 @@ export const WeighingService = {
     const existing = await WeighingRepository.resolveByIdentifier(id);
     if (!existing || existing.deletedAt) {
       throw new Error('El pesaje que intentas editar no existe o fue desactivado.');
+    }
+    if (this.toWeighing(existing).origenPesaje !== 'manual') {
+      throw new Error('Solo los pesajes de báscula admiten edición manual.');
     }
 
     // `idAnimal` permanece inmutable en edición para conservar la integridad del expediente

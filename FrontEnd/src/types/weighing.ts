@@ -1,6 +1,12 @@
 import type { SyncStatus } from '../lib/database/schema';
 
-export type WeighingOrigin = 'manual' | 'boviscale_ia';
+export type WeighingOrigin = 'manual' | 'boviscale_ia' | 'historico_sin_verificar';
+
+export const WEIGHING_ORIGIN_LABELS: Record<WeighingOrigin, string> = {
+  manual: 'Báscula',
+  boviscale_ia: 'Estimación BoviScale',
+  historico_sin_verificar: 'Origen sin verificar'
+};
 
 /**
  * Payload alineado al modelo lógico real `Pesaje` del diagrama ER v0.1.0 / v0.2.0
@@ -25,7 +31,9 @@ export interface Weighing {
   remoteId?: string | number | null;
   idRancho: string;
   idAnimal: string;
-  pesoRealKg: number;
+  pesoRealKg: number | null;
+  pesoEstimadoKg?: number | null;
+  pesoOrigenNoConfirmadoKg?: number | null;
   fecha: string;
   fuenteBascula: string;
   responsable: string;
@@ -38,6 +46,19 @@ export interface Weighing {
   updatedAt: string;
   deletedAt: string | null;
   syncStatus: SyncStatus;
+}
+
+export type ScaleWeighing = Weighing & { pesoRealKg: number };
+
+export function isScaleWeighing(weighing: Weighing): weighing is ScaleWeighing {
+  return weighing.origenPesaje === 'manual' &&
+    typeof weighing.pesoRealKg === 'number' &&
+    Number.isFinite(weighing.pesoRealKg) &&
+    weighing.pesoRealKg > 0;
+}
+
+export function weighingAmount(weighing: Weighing): number | null {
+  return weighing.pesoRealKg ?? weighing.pesoEstimadoKg ?? weighing.pesoOrigenNoConfirmadoKg ?? null;
 }
 
 export interface WeighingInput {

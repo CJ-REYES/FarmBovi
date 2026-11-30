@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -1106,7 +1107,7 @@ export default function AlertsPage() {
                 Tratamientos Pendientes ({pendingTreatments.length})
               </h2>
               <Link
-                to="/health"
+                to="/sanidad"
                 className="text-[12px] font-semibold text-brand-primary hover:underline"
               >
                 Ver Salud
@@ -1217,12 +1218,9 @@ export default function AlertsPage() {
 
       {/* Modal de confirmación de desactivación */}
       {confirmDeactivate && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-deactivate-alert-title"
-          onClick={() => !isDeactivating && setConfirmDeactivate(null)}
+        <ModalOverlay
+          labelledBy="confirm-deactivate-alert-title"
+          onDismiss={() => !isDeactivating && setConfirmDeactivate(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1258,7 +1256,7 @@ export default function AlertsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

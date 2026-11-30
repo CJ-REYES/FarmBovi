@@ -78,6 +78,7 @@ export const BACKEND_ROUTES = {
   AUTH_LOGIN: '/auth/login',
   AUTH_REGISTER: '/auth/register',
   AUTH_SESSION: '/auth/session',
+  AUTH_LOCAL_STORAGE_KEY: '/auth/local-storage-key',
   AUTH_REFRESH: '/auth/refresh',
   AUTH_REVALIDATE: '/auth/revalidate',
   AUTH_SESSIONS: '/auth/sessions',
@@ -487,7 +488,7 @@ export async function apiRequest<T>(
   // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401:
   // si existe renovador registrado (refresh token), renovar en single-flight antes de abortar.
   if (!isPublicAuthPath(path)) {
-    const activeToken = AuthTokenStore.getAccessToken();
+    const activeToken = options.headers?.Authorization?.replace(/^Bearer /i, '') ?? AuthTokenStore.getAccessToken();
     if (activeToken && isTokenOrExpiryExpired(activeToken)) {
       const refreshed = !options._skipAuthRefresh
         ? await attemptSingleFlightTokenRefresh()
@@ -869,6 +870,19 @@ export const authApi = {
       method: 'GET'
     });
     return res.data;
+  },
+
+  async openLocalStorageKey(
+    userId: string, input: { envelope?: string; dataKey?: string }, token?: string, signal?: AbortSignal
+  ): Promise<{ envelope: string; dataKey: string }> {
+    const response = await apiRequest<{ envelope: string; dataKey: string }>(BACKEND_ROUTES.AUTH_LOCAL_STORAGE_KEY, {
+      method: 'POST',
+      body: input,
+      headers: { 'X-Expected-User-Id': userId, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal,
+      _skipAuthRefresh: true
+    });
+    return response.data;
   },
 
   async refresh(refreshToken: string, idDispositivo?: string | null): Promise<LoginResponseDto> {

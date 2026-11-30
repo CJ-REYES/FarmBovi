@@ -26,7 +26,7 @@ function compareAlertsChronologically(
 
 class AlertTransactionalRepository extends BaseTransactionalRepository<LocalAlert> {
   constructor() {
-    super('alerts', db.alerts);
+    super('alerts');
   }
 
   async getAllWithOptions(options?: {

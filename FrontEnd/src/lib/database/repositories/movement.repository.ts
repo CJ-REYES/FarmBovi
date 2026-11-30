@@ -34,7 +34,7 @@ function compareMovementsChronologically(
 
 class MovementTransactionalRepository extends BaseTransactionalRepository<LocalMovement> {
   constructor() {
-    super('movements', db.movements);
+    super('movements');
   }
 
   async getAllWithOptions(options?: {
@@ -49,6 +49,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
       items = await db.movements.toArray();
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((m) => !m.deletedAt);
     }

@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -17,6 +18,7 @@ const USER_ID = '22222222-2222-4222-8222-222222222222';
 describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) y Botón Sincronizar', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     window.sessionStorage.clear();
     AuthService.logout();
     DatabaseManager.resetToDefaultDatabase();

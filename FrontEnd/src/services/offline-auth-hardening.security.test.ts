@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
 import { AuthTokenStore } from '../lib/auth-storage';
@@ -45,6 +46,7 @@ async function clearVault(): Promise<void> {
 describe('Hardening de autenticación offline, aislamiento multiusuario, revocación y protección de tokens', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     OfflineUnlockService.__setPbkdf2IterationsForTests(1000);
@@ -136,7 +138,9 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect(window.sessionStorage.getItem('farmbovi_session_user') ?? '').not.toContain(jwtA);
 
     // Usuario A crea operación local + checkpoint asociado a USER_A
-    const databaseA = DatabaseManager.activateForUser(USER_A);
+    const accountDataKey = DatabaseManager.getDataKey(USER_A);
+    expect(accountDataKey).not.toBeNull();
+    const databaseA = DatabaseManager.getActiveDatabaseName();
     const lotA = await LotRepository.create({
       ranchId: RANCH_SHARED,
       nombre: 'Lote Creado Por A',
@@ -182,7 +186,8 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect(await db.outbox.get(opA!.idOperacion)).toBeUndefined();
 
     // La operación de Usuario A sigue intacta sin perderse ni incrementar intentos
-    const restoredA = new FarmBoviLocalDB(databaseA.name);
+    const restoredA = new FarmBoviLocalDB(databaseA, { userId: USER_A, key: accountDataKey! });
+    await restoredA.protectExistingRows();
     const stillPendingA = await restoredA.outbox.get(opA!.idOperacion);
     restoredA.close();
     expect(stillPendingA?.estado).toBe('pending');

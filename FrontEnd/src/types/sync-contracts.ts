@@ -134,6 +134,7 @@ export interface SyncRemoteChangeItemDto<TData = Record<string, unknown>> {
   versionServidor: number | string;
   datos: TData | null;
   eliminado: boolean;
+  retiradoDelRancho?: boolean;
   actualizadoEnServidor: string;
 }
 

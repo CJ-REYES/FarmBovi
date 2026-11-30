@@ -22,6 +22,9 @@ public sealed class AnimalCreateDto : IValidatableObject
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdLote { get; set; }
 
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotrero { get; set; }
+
     private string arete = string.Empty;
 
     [Required, NotWhiteSpace, EarTagLength]
@@ -106,6 +109,22 @@ public sealed class AnimalUpdateDto : IValidatableObject
 
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdLote { get; set; }
+
+    private Guid? _idPotrero;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncluyeIdPotrero { get; private set; }
+
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotrero
+    {
+        get => _idPotrero;
+        set
+        {
+            _idPotrero = value;
+            IncluyeIdPotrero = true;
+        }
+    }
 
     private string arete = string.Empty;
 
@@ -192,6 +211,7 @@ public sealed class AnimalResponseDto
     public Guid IdAnimal { get; set; }
     public Guid IdRancho { get; set; }
     public Guid? IdLote { get; set; }
+    public Guid? IdPotrero { get; set; }
     public string Arete { get; set; } = string.Empty;
     public string Raza { get; set; } = string.Empty;
     public string Sexo { get; set; } = string.Empty;

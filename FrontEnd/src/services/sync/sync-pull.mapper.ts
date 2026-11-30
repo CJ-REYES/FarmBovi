@@ -1,3 +1,4 @@
+import { classifyStoredWeighing } from '../../lib/database/weighing-origin';
 import type { Table } from 'dexie';
 import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
@@ -14,6 +15,7 @@ import type {
   LocalLot,
   LocalMedia,
   LocalMovement,
+  LocalPasture,
   LocalRanch,
   LocalReproductionRecord,
   LocalWeighing,
@@ -133,6 +135,8 @@ export function getSyncEntityTable(
       return db.reproductionRecords as unknown as Table<BaseLocalEntity, string>;
     case 'lots':
       return db.lots as unknown as Table<BaseLocalEntity, string>;
+    case 'pastures':
+      return db.pastures as unknown as Table<BaseLocalEntity, string>;
     case 'movements':
       return db.movements as unknown as Table<BaseLocalEntity, string>;
     case 'genealogy':
@@ -253,6 +257,12 @@ export async function mapRemoteChangeToLocalEntity(
             rawLoteId
           )
         : undefined;
+      const rawPastureId = readNullableString(
+        data, ['idPotrero', 'potreroId', 'pastureId'], existingCattle?.potreroId
+      );
+      const potreroId = rawPastureId
+        ? await resolveLocalForeignUuid(db.pastures as unknown as Table<BaseLocalEntity, string>, rawPastureId)
+        : undefined;
 
       if (!arete && !nombre) {
         throw new Error(
@@ -275,7 +285,8 @@ export async function mapRemoteChangeToLocalEntity(
         estado,
         fechaSalida,
         observaciones,
-        loteId
+        loteId,
+        potreroId
       };
       return cattleRecord;
     }
@@ -283,10 +294,22 @@ export async function mapRemoteChangeToLocalEntity(
     case 'weighings': {
       const existingWeighing = existing as LocalWeighing | undefined;
       const rawCattleId = readString(data, ['idAnimal', 'cattleId', 'animalId', 'bovinoId']);
-      const peso = readNumber(data, ['pesoRealKg', 'peso', 'weight', 'weightKg']);
       const fecha = readString(data, ['fecha', 'date', 'fechaPesaje'], change.actualizadoEnServidor);
+      const fuenteBascula = readString(data, ['fuenteBascula'], existingWeighing?.fuenteBascula);
+      const observaciones = readNullableString(data, ['observaciones', 'notes'], existingWeighing?.observaciones);
+      const amount = classifyStoredWeighing(
+        {
+          peso: readNumber(data, ['pesoRealKg', 'peso', 'weight', 'weightKg']),
+          pesoEstimadoKg: readNumber(data, ['pesoEstimadoKg']),
+          pesoOrigenNoConfirmadoKg: readNumber(data, ['pesoOrigenNoConfirmadoKg'])
+        },
+        readString(data, ['origenPesaje'], existingWeighing?.origenPesaje),
+        fuenteBascula,
+        observaciones
+      );
+      const weight = amount.peso ?? amount.pesoEstimadoKg ?? amount.pesoOrigenNoConfirmadoKg;
 
-      if (!rawCattleId || peso === undefined || peso <= 0 || !fecha) {
+      if (!rawCattleId || weight === undefined || weight <= 0 || !fecha) {
         throw new Error(
           `Registro remoto de pesaje inválido (remoteId=${String(change.remoteId)}).`
         );
@@ -303,27 +326,15 @@ export async function mapRemoteChangeToLocalEntity(
         resolvedRanchId = parentAnimal?.ranchId;
       }
 
-      const origenPesaje =
-        data.origenPesaje === 'boviscale_ia'
-          ? 'boviscale_ia'
-          : data.origenPesaje === 'manual'
-            ? 'manual'
-            : (existingWeighing?.origenPesaje ?? 'manual');
-
       const weighingRecord: LocalWeighing = {
         ...baseFields,
         ranchId: resolvedRanchId,
         cattleId,
-        peso,
+        ...amount,
         fecha,
-        fuenteBascula: readString(data, ['fuenteBascula'], existingWeighing?.fuenteBascula),
+        fuenteBascula,
         responsable: readString(data, ['responsable'], existingWeighing?.responsable),
-        observaciones: readNullableString(
-          data,
-          ['observaciones', 'notes'],
-          existingWeighing?.observaciones
-        ),
-        origenPesaje,
+        observaciones,
         sourceAnalysisJobId:
           readNullableString(
             data,
@@ -602,6 +613,20 @@ export async function mapRemoteChangeToLocalEntity(
       return lotRecord;
     }
 
+    case 'pastures': {
+      const nombre = readString(data, ['nombre']);
+      if (!nombre || !baseFields.ranchId) {
+        throw new Error(`Registro remoto de potrero inválido (remoteId=${String(change.remoteId)}).`);
+      }
+      const pasture: LocalPasture = {
+        ...baseFields,
+        nombre,
+        ubicacion: readNullableString(data, ['ubicacion']),
+        estado: data.estado === 'Inactivo' ? 'Inactivo' : 'Activo'
+      };
+      return pasture;
+    }
+
     case 'movements': {
       const existingMovement = existing as LocalMovement | undefined;
       const rawCattleId = readString(data, ['idAnimal', 'cattleId', 'animalId', 'bovinoId']);
@@ -617,6 +642,12 @@ export async function mapRemoteChangeToLocalEntity(
         data,
         ['idLoteDestino', 'destinoLotId', 'destinationLotId'],
         existingMovement?.destinoLotId
+      );
+      const origenPotreroId = readNullableString(
+        data, ['idPotreroOrigen', 'origenPotreroId'], existingMovement?.origenPotreroId
+      );
+      const destinoPotreroId = readNullableString(
+        data, ['idPotreroDestino', 'destinoPotreroId'], existingMovement?.destinoPotreroId
       );
       const tipo = readString(data, ['tipo'], existingMovement?.tipo ?? 'CambioInterno');
       const origenExterno = readNullableString(
@@ -647,6 +678,8 @@ export async function mapRemoteChangeToLocalEntity(
         cattleId,
         origenLotId: rawOrigen ? await resolveLocalForeignUuid(lotsTable, rawOrigen) : undefined,
         destinoLotId: rawDestino ? await resolveLocalForeignUuid(lotsTable, rawDestino) : undefined,
+        origenPotreroId,
+        destinoPotreroId,
         tipo,
         origenExterno,
         destinoExterno,

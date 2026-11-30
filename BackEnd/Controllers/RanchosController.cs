@@ -177,6 +177,7 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
 
         var hasDependencies =
             await db.Lotes.AsNoTracking().AnyAsync(l => l.IdRancho == id && l.EliminadoEn == null, ct) ||
+            await db.Potreros.AsNoTracking().AnyAsync(p => p.IdRancho == id && p.EliminadoEn == null, ct) ||
             await db.Animales.AsNoTracking().AnyAsync(a => a.IdRancho == id && a.EliminadoEn == null, ct) ||
             await db.UsuarioRanchos.AsNoTracking().AnyAsync(
                 ur => ur.IdRancho == id && ur.FechaBaja == null && ur.IdUsuario != currentUserId,

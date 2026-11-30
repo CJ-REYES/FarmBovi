@@ -16,6 +16,7 @@ describe('API Contract Unification v1 (Frontend <-> Backend)', () => {
       AUTH_LOGIN: '/auth/login',
       AUTH_REGISTER: '/auth/register',
       AUTH_SESSION: '/auth/session',
+      AUTH_LOCAL_STORAGE_KEY: '/auth/local-storage-key',
       AUTH_REFRESH: '/auth/refresh',
       AUTH_REVALIDATE: '/auth/revalidate',
       AUTH_SESSIONS: '/auth/sessions',

@@ -370,6 +370,7 @@ class BackendSyncServerSimulator {
       ranches: ['Rancho'],
       cattle: ['Animal'],
       lots: ['Lote'],
+      pastures: ['Potrero'],
       genealogy: ['GenealogiaAnimal', 'Genealogia'],
       weighings: ['Pesaje'],
       healthRecords: ['EventoSanitario'],

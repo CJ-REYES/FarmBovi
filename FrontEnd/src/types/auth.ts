@@ -112,6 +112,7 @@ export interface RevalidateSessionResponseDto {
   ranchos: LoginRanchoDto[];
   ranchosRevocados: string[];
   fechaServidorUtc: string;
+  expiraEn?: string;
 }
 
 export interface UsuarioResponseDto {

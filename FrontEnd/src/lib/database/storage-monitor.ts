@@ -122,6 +122,8 @@ function getEntityTableForIntegrity(
       return db.reproductionRecords as unknown as Table<BaseLocalEntity, string>;
     case 'lots':
       return db.lots as unknown as Table<BaseLocalEntity, string>;
+    case 'pastures':
+      return db.pastures as unknown as Table<BaseLocalEntity, string>;
     case 'movements':
       return db.movements as unknown as Table<BaseLocalEntity, string>;
     case 'genealogy':
@@ -138,6 +140,7 @@ function getEntityTableForIntegrity(
 const INTEGRITY_ENTITY_NAMES: readonly SyncEntityName[] = [
   'ranches',
   'lots',
+  'pastures',
   'cattle',
   'genealogy',
   'movements',
@@ -334,6 +337,7 @@ export const StorageMonitor = {
     const allTables = [
       db.ranches,
       db.lots,
+      db.pastures,
       db.cattle,
       db.genealogy,
       db.movements,

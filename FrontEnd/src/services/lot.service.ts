@@ -169,15 +169,15 @@ export const LotService = {
         const reason = lotsRes.reason;
         if (reason instanceof ApiError && reason.status === 401) {
           warning =
-            'Sesión no autenticada en el servidor (401). Mostrando potreros locales guardados en IndexedDB.';
+            'Sesión no autenticada en el servidor (401). Mostrando lotes locales guardados en IndexedDB.';
         } else if (reason instanceof ApiError && reason.status === 403) {
           warning =
-            'Sin permisos para consultar los potreros en el servidor (403). Mostrando copia local.';
+            'Sin permisos para consultar los lotes en el servidor (403). Mostrando copia local.';
         } else {
           warning =
             reason instanceof Error
-              ? `${reason.message} Mostrando potreros guardados localmente.`
-              : 'No se pudo consultar el servidor. Mostrando potreros locales.';
+              ? `${reason.message} Mostrando lotes guardados localmente.`
+              : 'No se pudo consultar el servidor. Mostrando lotes locales.';
         }
       }
     }
@@ -221,7 +221,7 @@ export const LotService = {
       }
     }
 
-    if (!local) return undefined;
+    if (!local || local.scopeRemoved) return undefined;
     const count = await LotRepository.countActiveAnimals(local.id);
     return this.toLot(local, count);
   },
@@ -236,7 +236,7 @@ export const LotService = {
       return {
         synced: false,
         syncMessage:
-          'Sin conexión: el potrero se guardó localmente en IndexedDB y se sincronizará automáticamente al recuperar Internet.'
+          'Sin conexión: el lote se guardó localmente en IndexedDB y se sincronizará automáticamente al recuperar Internet.'
       };
     }
 
@@ -302,7 +302,7 @@ export const LotService = {
     });
 
     if (Object.keys(fieldErrors).length > 0) {
-      const firstMsg = Object.values(fieldErrors)[0] || 'Revisa los datos del potrero.';
+      const firstMsg = Object.values(fieldErrors)[0] || 'Revisa los datos del lote.';
       throw new LotValidationError(firstMsg, fieldErrors);
     }
 
@@ -334,7 +334,7 @@ export const LotService = {
   async update(id: string, rawInput: LotInput): Promise<LotMutationResult> {
     const existing = await LotRepository.resolveByIdentifier(id);
     if (!existing || existing.deletedAt) {
-      throw new Error('El potrero que intentas editar no existe o fue desactivado.');
+      throw new Error('El lote que intentas editar no existe o fue desactivado.');
     }
 
     // Regla del Backend (`SincronizacionController` AllowedUpdateProperties): IdRancho es inmutable en edición.
@@ -355,7 +355,7 @@ export const LotService = {
     });
 
     if (Object.keys(fieldErrors).length > 0) {
-      const firstMsg = Object.values(fieldErrors)[0] || 'Revisa los datos del potrero.';
+      const firstMsg = Object.values(fieldErrors)[0] || 'Revisa los datos del lote.';
       throw new LotValidationError(firstMsg, fieldErrors);
     }
 
@@ -387,7 +387,7 @@ export const LotService = {
   async setEstado(id: string, estado: LotEstado): Promise<LotMutationResult> {
     const existing = await LotRepository.resolveByIdentifier(id);
     if (!existing || existing.deletedAt) {
-      throw new Error('Potrero no encontrado para cambiar estado.');
+      throw new Error('Lote no encontrado para cambiar estado.');
     }
 
     return await this.update(existing.id, {
@@ -406,13 +406,13 @@ export const LotService = {
   async deactivate(id: string): Promise<{ synced: boolean; syncMessage?: string }> {
     const existing = await LotRepository.resolveByIdentifier(id);
     if (!existing) {
-      throw new Error('El potrero no fue encontrado.');
+      throw new Error('El lote no fue encontrado.');
     }
 
     const activeAnimalsCount = await LotRepository.countActiveAnimals(existing.id);
     if (activeAnimalsCount > 0) {
       throw new Error(
-        `No se puede desactivar el potrero "${existing.nombre}" porque tiene ${activeAnimalsCount} animal(es) activo(s) asignado(s). Traslada primero a los animales o márcalo como Inactivo.`
+        `No se puede desactivar el lote "${existing.nombre}" porque tiene ${activeAnimalsCount} animal(es) activo(s) asignado(s). Traslada primero a los animales o márcalo como Inactivo.`
       );
     }
 

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildReportCsv, buildReportJson } from './reports.export';
+import { buildReportCsv, buildReportJson, escapeCsvCell } from './reports.export';
+
+it('neutraliza fórmulas de texto en CSV y conserva valores numéricos', () => {
+  expect(escapeCsvCell('  =1+1')).toBe('"\'  =1+1"');
+  expect(escapeCsvCell('\t@campo')).toBe('"\'\t@campo"');
+  expect(escapeCsvCell(-25)).toBe('"-25"');
+  expect(escapeCsvCell('Rancho "El Norte"')).toBe('"Rancho ""El Norte"""');
+});
 import { classifyAnimalCategory, ReportsService } from './reports.service';
 import {
   INITIAL_REPORT_FILTERS,
@@ -458,11 +465,11 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
 
     // Suma de categorías === total de animales
     expect(result.porCategoria.reduce((s, x) => s + x.count, 0)).toBe(4);
-    // Suma de potreros === total de animales (2 Norte, 1 Sur, 1 Sin potrero)
-    expect(result.porPotrero.reduce((s, x) => s + x.count, 0)).toBe(4);
-    expect(result.porPotrero.find((p) => p.key === LOT_NORTE)?.count).toBe(2);
-    expect(result.porPotrero.find((p) => p.key === LOT_SUR)?.count).toBe(1);
-    expect(result.porPotrero.find((p) => p.key === UNASSIGNED_LOT_FILTER_VALUE)?.count).toBe(1);
+    // Suma de potreros === total de animales (2 Norte, 1 Sur, 1 Sin lote)
+    expect(result.porLote.reduce((s, x) => s + x.count, 0)).toBe(4);
+    expect(result.porLote.find((p) => p.key === LOT_NORTE)?.count).toBe(2);
+    expect(result.porLote.find((p) => p.key === LOT_SUR)?.count).toBe(1);
+    expect(result.porLote.find((p) => p.key === UNASSIGNED_LOT_FILTER_VALUE)?.count).toBe(1);
 
     // Pesajes: 3 registros; último peso por animal: Vaca=450, Becerro=150 -> promedio = 300.0
     expect(result.kpis.totalPesajes).toBe(3);
@@ -481,6 +488,25 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
     // Reproducción y Movimientos
     expect(result.kpis.eventosReproductivos).toBe(2);
     expect(result.kpis.movimientosRegistrados).toBe(2);
+  });
+
+  it('filtra y exporta ubicación y agrupación por separado', () => {
+    const dataset = buildFixtureDataset();
+    const pastureId = 'potrero-nuevo';
+    dataset.pastures = [{
+      id: pastureId, nombre: 'Pasto de descanso', estado: 'Activo',
+      createdAt: REF_DATE.toISOString(), updatedAt: REF_DATE.toISOString(), syncStatus: 'synced'
+    }];
+    dataset.cattle = dataset.cattle.map((animal) =>
+      animal.id === ANIMAL_VACA ? { ...animal, idPotrero: pastureId } : animal);
+    const filters = { ...INITIAL_REPORT_FILTERS, loteId: LOT_NORTE, potreroId: pastureId };
+    const reports = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(reports.filteredAnimals.map((animal) => animal.id)).toEqual([ANIMAL_VACA]);
+    expect(reports.porLote[0]).toMatchObject({ key: LOT_NORTE, count: 1 });
+    expect(reports.porPotrero[0]).toMatchObject({ key: pastureId, label: 'Pasto de descanso', count: 1 });
+    const csv = buildReportCsv('animales', reports, filters);
+    expect(csv.content).toContain('"Lote","Potrero"');
+    expect(csv.content).toContain('"Potrero Norte","Pasto de descanso"');
   });
 
   it('filtra correctamente por rango de fechas, animal, categoría y potrero', () => {
@@ -524,10 +550,10 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
     expect(novillaReport.kpis.tratamientosPendientes).toBe(1);
     expect(novillaReport.kpis.actividadesAlimentacion).toBe(1);
 
-    // Filtro por potrero sin asignar
+    // Filtro por lote sin asignar
     const unassignedReport = ReportsService.computeReports(
       dataset,
-      { ...INITIAL_REPORT_FILTERS, potreroId: UNASSIGNED_LOT_FILTER_VALUE },
+      { ...INITIAL_REPORT_FILTERS, loteId: UNASSIGNED_LOT_FILTER_VALUE },
       REF_DATE
     );
     expect(unassignedReport.kpis.totalAnimales).toBe(1);

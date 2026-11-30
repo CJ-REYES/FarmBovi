@@ -9,6 +9,7 @@ internal static class ApiRateLimits
     public const string Login = "auth-login";
     public const string Register = "auth-register";
     public const string Refresh = "auth-refresh";
+    public const string LocalStorageKey = "auth-local-storage-key";
     public const string Sync = "sync";
     public const string Media = "media";
     public const string BoviScale = "boviscale";
@@ -40,6 +41,7 @@ internal static class ApiRateLimits
             AddWindow(options, Login, 20, SourceAddress);
             AddWindow(options, Register, 12, SourceAddress);
             AddWindow(options, Refresh, 40, SourceAddress);
+            AddWindow(options, LocalStorageKey, 40, AccountOrSourceAddress);
             AddWindow(options, Sync, 300, AccountOrSourceAddress);
             AddWindow(options, Media, 120, AccountOrSourceAddress);
             AddWindow(options, BoviScale, 60, AccountOrSourceAddress);

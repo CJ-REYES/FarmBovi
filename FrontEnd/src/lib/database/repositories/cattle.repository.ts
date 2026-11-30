@@ -8,7 +8,7 @@ import { CattleValidationError, EAR_TAG_UNAVAILABLE_MESSAGE } from '../../../ser
 
 class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCattle> {
   constructor() {
-    super('cattle', db.cattle);
+    super('cattle');
   }
 
   async getByEarTag(arete: string): Promise<LocalCattle | undefined> {
@@ -103,9 +103,9 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
       ? db.cattle.where('ranchId').equals(options.ranchId)
       : db.cattle.toCollection();
 
-    const items = options?.includeDeleted
-      ? await collection.toArray()
-      : await collection.filter((c) => !c.deletedAt).toArray();
+    const items = await collection.filter((c) =>
+      !c.scopeRemoved && (options?.includeDeleted || !c.deletedAt)
+    ).toArray();
 
     return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -118,7 +118,7 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
     return await db.cattle
       .where('loteId')
       .equals(loteId)
-      .filter((c) => !c.deletedAt)
+      .filter((c) => !c.deletedAt && !c.scopeRemoved)
       .toArray();
   }
 }

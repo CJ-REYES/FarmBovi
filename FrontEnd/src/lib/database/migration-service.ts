@@ -1,78 +1,91 @@
 import Dexie from 'dexie';
+import { bytesToBase64Url, sha256Bytes, utf8ToBytes } from '../security/local-crypto';
 import { DEFAULT_LOCAL_DB_NAME, type FarmBoviLocalDB } from './db';
+import { readLocalBlobBytes } from './private-rows';
 import type { LocalOutboxQueue, LocalSyncConflict } from './schema';
 
 const SHARED_DB_MIGRATION = 'shared-outbox-v1';
 const ENTITY_TABLES = new Set([
-  'ranches', 'cattle', 'lots', 'weighings', 'healthRecords', 'treatments',
+  'ranches', 'cattle', 'lots', 'pastures', 'weighings', 'healthRecords', 'treatments',
   'feedingRecords', 'reproductionRecords', 'movements', 'genealogy', 'alerts',
   'media', 'weighingAnalysisJobs'
 ]);
 
 interface OwnedHistory {
   operations: LocalOutboxQueue[];
-  entity?: unknown;
+  entity?: Record<string, unknown>;
   conflicts: LocalSyncConflict[];
 }
 
-async function readOwnedHistory(userId: string): Promise<OwnedHistory[]> {
-  if (!await Dexie.exists(DEFAULT_LOCAL_DB_NAME)) return [];
+export interface ArchivedAccountHistory extends OwnedHistory {
+  id: string;
+  blobData?: Blob;
+}
 
-  // Sin registrar versiones, Dexie abre el esquema real sin ejecutar las migraciones del candidato.
-  const source = new Dexie(DEFAULT_LOCAL_DB_NAME);
-  try {
-    await source.open();
-    const tables = new Set(source.tables.map((table) => table.name));
-    if (!tables.has('outbox')) return [];
+async function openSharedHistory(): Promise<Dexie | null> {
+  if (!await Dexie.exists(DEFAULT_LOCAL_DB_NAME)) return null;
+  // Open the actual legacy schema without upgrading the shared backup.
+  return await new Dexie(DEFAULT_LOCAL_DB_NAME).open();
+}
 
-    return await source.transaction('r', source.tables, async () => {
-      const operations = await source.table<LocalOutboxQueue>('outbox').toArray();
-      const groups = new Map<string, LocalOutboxQueue[]>();
-      for (const operation of operations) {
-        if (!ENTITY_TABLES.has(operation.entidad) || !operation.idEntidad) continue;
-        const key = `${operation.entidad}:${operation.idEntidad}`;
-        const matches = groups.get(key) ?? [];
-        matches.push(operation);
-        groups.set(key, matches);
-      }
-
-      const conflicts = tables.has('syncConflicts')
-        ? await source.table<LocalSyncConflict>('syncConflicts').toArray()
-        : [];
-      const owned: OwnedHistory[] = [];
-      for (const history of groups.values()) {
-        if (history.some((op) => op.idUsuario !== userId || !op.idOperacion || op.id !== op.idOperacion)) {
-          continue;
-        }
-        const ids = new Set(history.map((op) => op.idOperacion));
-        const relatedConflicts = conflicts.filter((conflict) => ids.has(conflict.idOperacion));
-        if (relatedConflicts.some((conflict) => conflict.operacionLocal?.idUsuario !== userId)) continue;
-
-        const [{ entidad, idEntidad }] = history;
-        const pending = history.some((op) => op.estado !== 'confirmed');
-        const entity = pending && tables.has(entidad) ? await source.table(entidad).get(idEntidad) : undefined;
-        // Una creación sin su entidad local no tiene los datos suficientes para recuperarla.
-        if (!entity && history.some((op) => op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed')) continue;
-        owned.push({ operations: history, entity, conflicts: relatedConflicts });
-      }
-      return owned;
-    });
-  } finally {
-    source.close();
+async function readOwnedHistory(source: Dexie, userId: string, archive = false): Promise<OwnedHistory[]> {
+  const tables = new Set(source.tables.map((table) => table.name));
+  if (!tables.has('outbox')) return [];
+  const operations = await source.table<LocalOutboxQueue>('outbox').toArray();
+  const groups = new Map<string, LocalOutboxQueue[]>();
+  for (const operation of operations) {
+    if (!ENTITY_TABLES.has(operation.entidad) || !operation.idEntidad) continue;
+    const key = `${operation.entidad}:${operation.idEntidad}`;
+    const group = groups.get(key) ?? [];
+    group.push(operation);
+    groups.set(key, group);
   }
+
+  const conflicts = tables.has('syncConflicts') ? await source.table<LocalSyncConflict>('syncConflicts').toArray() : [];
+  const owned: OwnedHistory[] = [];
+  for (const history of groups.values()) {
+    if (history.some((op) => op.idUsuario !== userId || !op.idOperacion || op.id !== op.idOperacion)) continue;
+    const ids = new Set(history.map((op) => op.idOperacion));
+    const relatedConflicts = conflicts.filter((conflict) => ids.has(conflict.idOperacion));
+    if (relatedConflicts.some((conflict) => conflict.operacionLocal?.idUsuario !== userId)) continue;
+
+    const [{ entidad, idEntidad }] = history;
+    const pending = history.some((op) => op.estado !== 'confirmed');
+    const entity = (pending || archive) && tables.has(entidad)
+      ? await source.table<Record<string, unknown>>(entidad).get(idEntidad) : undefined;
+    if (!entity && history.some((op) => op.tipoOperacion === 'CREATE' && op.estado !== 'confirmed')) continue;
+    owned.push({ operations: history, entity, conflicts: relatedConflicts });
+  }
+  return owned;
+}
+
+async function archiveRecord(history: OwnedHistory): Promise<ArchivedAccountHistory | null> {
+  const { blobData, ...entity } = history.entity ?? {};
+  const file = blobData instanceof Blob ? blobData : undefined;
+  if (blobData != null && !file) return null;
+  const fileHash = file ? bytesToBase64Url(await sha256Bytes(new Uint8Array(await readLocalBlobBytes(file)))) : null;
+  const content = { ...history, entity: history.entity ? entity : undefined };
+  const fingerprint = JSON.stringify([content, file?.type, fileHash]);
+  const id = bytesToBase64Url(await sha256Bytes(utf8ToBytes(fingerprint)));
+  return { ...content, id, blobData: file };
 }
 
 export const MigrationService = {
   async importOwnedHistory(target: FarmBoviLocalDB, userId: string): Promise<void> {
     if (await target.localMigrations.get(SHARED_DB_MIGRATION)) return;
-
-    const owned = await readOwnedHistory(userId);
+    const source = await openSharedHistory();
+    let owned: OwnedHistory[] = [];
+    try {
+      if (source) owned = await source.transaction('r', source.tables, () => readOwnedHistory(source, userId));
+    } finally {
+      source?.close();
+    }
     await target.transaction('rw', target.tables, async () => {
       if (await target.localMigrations.get(SHARED_DB_MIGRATION)) return;
       for (const { operations, entity, conflicts } of owned) {
         const [{ entidad, idEntidad }] = operations;
         const table = target.table(entidad);
-        // La base personal puede contener datos más recientes. El historial original queda archivado.
+        // Preserve newer personal data when an older copy collides.
         if ((entity && await table.get(idEntidad)) ||
             (await target.outbox.bulkGet(operations.map((op) => op.idOperacion))).some(Boolean) ||
             (await target.syncConflicts.bulkGet(conflicts.map((conflict) => conflict.idConflicto))).some(Boolean)) {
@@ -84,5 +97,39 @@ export const MigrationService = {
       }
       await target.localMigrations.add({ id: SHARED_DB_MIGRATION });
     });
+  },
+
+  async protectOwnedArchive(target: FarmBoviLocalDB, userId: string): Promise<void> {
+    const source = await openSharedHistory();
+    if (!source) return;
+    try {
+      const owned = await source.transaction('r', source.tables, () => readOwnedHistory(source, userId, true));
+      const archived = new Set<string>();
+      for (const history of owned) {
+        if (!target.hasDataKey()) return;
+        const record = await archiveRecord(history);
+        if (!record) continue;
+        // IndexedDB cannot transact across databases. Keep the source until the sealed copy commits.
+        await target.historicalArchive.put(record);
+        archived.add(record.id);
+      }
+      if (!archived.size) return;
+
+      await source.transaction('rw', source.tables, async () => {
+        const current = await readOwnedHistory(source, userId, true);
+        for (const history of current) {
+          const record = await Dexie.waitFor(archiveRecord(history));
+          if (!target.hasDataKey() || !record || !archived.has(record.id)) continue;
+          const [{ entidad, idEntidad }] = history.operations;
+          if (history.entity) await source.table(entidad).delete(idEntidad);
+          await source.table('outbox').bulkDelete(history.operations.map((operation) => operation.id));
+          if (history.conflicts.length) {
+            await source.table('syncConflicts').bulkDelete(history.conflicts.map((conflict) => conflict.idConflicto));
+          }
+        }
+      });
+    } finally {
+      source.close();
+    }
   }
 };

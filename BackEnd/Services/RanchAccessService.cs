@@ -310,6 +310,8 @@ public sealed class RanchAccessService(FarmDbContext db)
     {
         RanchResource.Rancho => RanchOfRanchAsync(id, ct),
         RanchResource.Lote => RanchOfLoteAsync(id, ct),
+        RanchResource.Potrero => db.Potreros.AsNoTracking().Where(p => p.IdPotrero == id)
+            .Select(p => (Guid?)p.IdRancho).FirstOrDefaultAsync(ct),
         RanchResource.Animal => RanchOfAnimalAsync(id, ct),
         RanchResource.EventoSanitario => RanchOfEventoSanitarioAsync(id, ct),
         RanchResource.EventoReproductivo => RanchOfEventoReproductivoAsync(id, ct),

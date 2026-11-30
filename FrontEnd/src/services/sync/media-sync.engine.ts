@@ -1,6 +1,5 @@
 import {
   ApiError,
-  PERSISTED_SESSION_META_KEY,
   hasActiveAuthSession,
   mediaApi
 } from '../../lib/api';
@@ -10,9 +9,12 @@ import { SyncMetadataRepository } from '../../lib/database/repositories/sync-met
 import type { LocalMedia } from '../../lib/database/schema';
 import { PHOTO_CAPTURE_LIMITS, type BackendArchivoMultimediaDto } from '../../types/media';
 import { isValidGuid } from '../cattle.validation';
+import { hasUnconfirmedCreate } from './sync-dependencies';
+import { readSyncSession } from './sync-session';
 
 export const MAX_MEDIA_UPLOAD_RETRIES = 5;
 export const MEDIA_RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000] as const;
+const MISSING_MEDIA_SCOPE = 'Debes indicar el animal o rancho al que pertenece la fotografía.';
 
 export interface MediaSyncSummary {
   uploadedCount: number;
@@ -22,6 +24,7 @@ export interface MediaSyncSummary {
   skippedDuplicateCount?: number;
   skippedForeignRanchCount?: number;
   skippedBackoffCount?: number;
+  deferredDependencyCount?: number;
   authRequired?: boolean;
   offlineInterrupted?: boolean;
 }
@@ -38,10 +41,21 @@ function mediaFlightKey(id: string): string {
   return `${DatabaseManager.getActiveDatabaseName()}:${id}`;
 }
 
+function mediaCattleId(item: LocalMedia): string | undefined {
+  if (item.cattleId && isValidGuid(item.cattleId)) return item.cattleId;
+  // Algunas capturas históricas tenían únicamente el UUID de la relación.
+  if ((!item.entidadRelacionada || item.entidadRelacionada === 'cattle') &&
+      item.idEntidadRelacionada && isValidGuid(item.idEntidadRelacionada)) {
+    return item.idEntidadRelacionada;
+  }
+  return undefined;
+}
+
 function appendMediaIdentity(form: FormData, item: LocalMedia, ranchId: string | null): void {
   form.append('idArchivo', item.id);
   if (ranchId) form.append('idRancho', ranchId);
-  if (item.cattleId) form.append('idAnimal', item.cattleId);
+  const cattleId = mediaCattleId(item);
+  if (cattleId) form.append('idAnimal', cattleId);
   form.append('entidadRelacionada', item.entidadRelacionada || 'cattle');
   if (item.idEntidadRelacionada) form.append('idEntidadRelacionada', item.idEntidadRelacionada);
   form.append('tipo', item.tipo);
@@ -76,60 +90,12 @@ function computeNextRetryIso(attemptNumber: number, retryAfterMs?: number | null
   return new Date(Date.now() + delayMs).toISOString();
 }
 
-function readAuthorizedSessionRanchIds(): { hasSession: boolean; ranchIds: string[] } {
-  const activeUser = DatabaseManager.getActiveUserId();
-  if (typeof window === 'undefined') {
-    return { hasSession: false, ranchIds: [] };
-  }
-  const candidates: Array<string | null> = [];
-  try {
-    if (window.sessionStorage) {
-      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
-    }
-  } catch {
-    // Ignorar errores de almacenamiento
-  }
-  try {
-    if (window.localStorage) {
-      candidates.push(window.localStorage.getItem(PERSISTED_SESSION_META_KEY));
-    }
-  } catch {
-    // Ignorar errores de almacenamiento
-  }
-
-  for (const raw of candidates) {
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw) as {
-        idUsuario?: unknown;
-        ranchos?: Array<{ idRancho?: string }>;
-      };
-      if (typeof parsed.idUsuario !== 'string' || (activeUser && parsed.idUsuario !== activeUser)) continue;
-
-      const ranchIds = Array.isArray(parsed.ranchos)
-        ? Array.from(
-            new Set(
-              parsed.ranchos
-                .map((r) => (typeof r?.idRancho === 'string' ? r.idRancho.trim() : ''))
-                .filter((id) => isValidGuid(id))
-            )
-          )
-        : [];
-      return { hasSession: true, ranchIds };
-    } catch {
-      // Continuar con el siguiente candidato
-    }
-  }
-
-  return { hasSession: false, ranchIds: [] };
-}
-
 function resolveAuthorizedRanchSet(explicitRanchIds?: readonly string[]): ReadonlySet<string> | null {
   if (explicitRanchIds !== undefined) {
     return new Set(explicitRanchIds.filter((id) => isValidGuid(id)));
   }
-  const sessionInfo = readAuthorizedSessionRanchIds();
-  if (sessionInfo.hasSession) {
+  const sessionInfo = readSyncSession();
+  if (sessionInfo) {
     return new Set(sessionInfo.ranchIds);
   }
   return null;
@@ -148,14 +114,29 @@ async function resolveItemRanchId(item: LocalMedia): Promise<string | null> {
   if (item.ranchId && isValidGuid(item.ranchId)) {
     return item.ranchId;
   }
-  const cattleId = item.cattleId || item.idEntidadRelacionada;
-  if (cattleId && isValidGuid(cattleId)) {
+  const cattleId = mediaCattleId(item);
+  if (cattleId) {
     const animal = await db.cattle.get(cattleId);
     if (animal?.ranchId && isValidGuid(animal.ranchId)) {
       return animal.ranchId;
     }
   }
   return null;
+}
+
+async function hasUnconfirmedMediaDependency(item: LocalMedia, ranchId: string | null): Promise<boolean> {
+  if (ranchId && await hasUnconfirmedCreate('ranches', ranchId)) return true;
+
+  const relatedId = item.idEntidadRelacionada;
+  const cattleId = mediaCattleId(item);
+  if (cattleId) {
+    if (await hasUnconfirmedCreate('cattle', cattleId)) return true;
+    const animal = await db.cattle.get(cattleId);
+    if (animal?.syncStatus === 'pending' && !animal.remoteId && !animal.serverVersion) return true;
+  }
+
+  return Boolean(relatedId && item.entidadRelacionada !== 'cattle' &&
+    await hasUnconfirmedCreate(item.entidadRelacionada, relatedId));
 }
 
 async function markMediaOutboxConfirmed(
@@ -211,6 +192,9 @@ async function uploadLocalMediaItem(
   // Respetar estrictamente los permisos del usuario por rancho
   const resolvedRanchId = await resolveItemRanchId(item);
   if (!isCurrent()) return 'duplicate_skipped';
+  const waiting = await hasUnconfirmedMediaDependency(item, resolvedRanchId);
+  if (!isCurrent()) return 'duplicate_skipped';
+  if (waiting) return 'deferred_parent_pending';
   if (!isRanchAllowed(resolvedRanchId, allowedRanchSet)) {
     return 'foreign_ranch';
   }
@@ -232,6 +216,8 @@ async function uploadLocalMediaItem(
           !m.deletedAt &&
           m.checksumSha256 === item.checksumSha256 &&
           m.tipo === item.tipo &&
+          m.entidadRelacionada === item.entidadRelacionada &&
+          m.idEntidadRelacionada === item.idEntidadRelacionada &&
           m.estadoArchivo === 'subido' &&
           Boolean(m.remoteId || m.urlRemota)
       )
@@ -328,14 +314,6 @@ async function uploadLocalMediaItem(
     return 'error';
   }
 
-  // Si el animal padre aún está pendiente de sincronizar (creado offline), diferir sin quemar reintentos
-  if (item.cattleId) {
-    const parentAnimal = await db.cattle.get(item.cattleId);
-    if (parentAnimal && parentAnimal.syncStatus === 'pending' && !parentAnimal.remoteId) {
-      return 'deferred_parent_pending';
-    }
-  }
-
   if (!isCurrent() || inFlightMediaIds.has(flightKey)) return 'duplicate_skipped';
   inFlightMediaIds.add(flightKey);
 
@@ -346,6 +324,9 @@ async function uploadLocalMediaItem(
       const current = await db.media.get(item.id);
       if (!current || current.deletedAt || current.estadoArchivo === 'subido') return false;
       await db.media.update(item.id, {
+        // Persistir la relación recuperada al reclamar el envío. Si el servidor la rechaza,
+        // este registro queda disponible para revisión manual y no se reenvía en cada ciclo.
+        cattleId: mediaCattleId(item) ?? item.cattleId,
         estadoArchivo: 'subiendo',
         updatedAt: now
       });
@@ -397,6 +378,7 @@ async function uploadLocalMediaItem(
         await db.media.update(item.id, {
           remoteId: uploaded.idArchivo,
           ranchId: uploaded.idRancho || resolvedRanchId || item.ranchId,
+          cattleId: uploaded.idAnimal ?? mediaCattleId(item),
           urlRemota: confirmedUrl,
           rutaArchivoRemota: uploaded.rutaArchivo ?? null,
           proveedorAlmacenamiento: uploaded.proveedorAlmacenamiento ?? 'LocalFileSystem',
@@ -665,6 +647,8 @@ export const MediaSyncEngine = {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
     if (!hasActiveAuthSession()) return 0;
 
+    const isCurrent = DatabaseManager.captureContext();
+
     const allowedRanchSet = resolveAuthorizedRanchSet(options?.ranchIds);
 
     // Determinar los ranchos objetivo para evitar descargar metadatos de ranchos ajenos
@@ -686,7 +670,7 @@ export const MediaSyncEngine = {
     }
 
     try {
-      const isCurrent = DatabaseManager.captureContext();
+      if (options?.cattleId && await hasUnconfirmedCreate('cattle', options.cattleId)) return 0;
       const remoteList: BackendArchivoMultimediaDto[] = [];
       for (const targetRanchId of ranchQueries) {
         if (!isCurrent()) return 0;
@@ -832,7 +816,9 @@ export const MediaSyncEngine = {
         }
 
         if (item.estadoArchivo === 'error_subida') {
-          if (item.errorSubidaPermanente) {
+          const recoverableLegacyScope = Boolean(item.ultimoErrorSubida?.includes(MISSING_MEDIA_SCOPE) &&
+            mediaCattleId(item) && mediaCattleId(item) !== item.cattleId);
+          if (item.errorSubidaPermanente && !recoverableLegacyScope) {
             continue;
           }
           if ((item.intentosSubida ?? 0) >= MAX_MEDIA_UPLOAD_RETRIES) {
@@ -853,8 +839,7 @@ export const MediaSyncEngine = {
         } else if (outcome === 'foreign_ranch') {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
         } else if (outcome === 'deferred_parent_pending') {
-          // El animal padre aún no ha sido sincronizado; se reintentará en el próximo ciclo sin error
-          continue;
+          summary.deferredDependencyCount = (summary.deferredDependencyCount ?? 0) + 1;
         } else if (outcome === 'auth_required') {
           summary.authRequired = true;
           return summary;
@@ -886,7 +871,13 @@ export const MediaSyncEngine = {
         if (inFlightMediaIds.has(mediaFlightKey(op.idEntidad))) continue;
         const local = await db.media.get(op.idEntidad);
         if (!isCurrent()) return summary;
-        const targetRanchId = op.idRancho || local?.ranchId || null;
+        const targetRanchId = op.idRancho || (local ? await resolveItemRanchId(local) : null);
+        const waiting = local && !local.remoteId && await hasUnconfirmedMediaDependency(local, targetRanchId);
+        if (!isCurrent()) return summary;
+        if (waiting) {
+          summary.deferredDependencyCount = (summary.deferredDependencyCount ?? 0) + 1;
+          continue;
+        }
         if (!isRanchAllowed(targetRanchId, allowedRanchSet)) {
           summary.skippedForeignRanchCount = (summary.skippedForeignRanchCount ?? 0) + 1;
           continue;

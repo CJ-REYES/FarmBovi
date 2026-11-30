@@ -118,6 +118,8 @@ public sealed class MovimientoAnimalResponseDto
     public Guid IdAnimal { get; set; }
     public Guid? IdLoteOrigen { get; set; }
     public Guid? IdLoteDestino { get; set; }
+    public Guid? IdPotreroOrigen { get; set; }
+    public Guid? IdPotreroDestino { get; set; }
     public string Tipo { get; set; } = string.Empty;
     public DateTime Fecha { get; set; }
     public string? OrigenExterno { get; set; }
@@ -139,6 +141,9 @@ public sealed class TrasladoAnimalRanchoDto
 
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdLoteDestino { get; set; }
+
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotreroDestino { get; set; }
 
     [ValidDateRange(AllowNull = true)]
     public DateTime? Fecha { get; set; }
@@ -170,6 +175,9 @@ public sealed class TrasladoLoteRanchoDto : IValidatableObject
 
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdLoteDestino { get; set; }
+
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotreroDestino { get; set; }
 
     [ValidDateRange(AllowNull = true)]
     public DateTime? Fecha { get; set; }

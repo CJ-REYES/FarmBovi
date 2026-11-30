@@ -26,6 +26,7 @@ const ENTITY_NAMES: Record<string, string> = {
   feedingRecords: 'Alimentación',
   reproductionRecords: 'Reproducción',
   lots: 'Lote',
+  pastures: 'Potrero',
   movements: 'Movimiento',
   genealogy: 'Genealogía',
   alerts: 'Alerta',

@@ -159,7 +159,7 @@ describe('DashboardPage — KPIs reales (Preñez, Distribución por Lotes, Pobla
         remoteId: '77777777-7777-4777-8777-777777777772',
         ranchId: RANCH_A,
         cattleId: COW_2,
-        evento: 'Diagnóstico de gestación',
+        evento: 'Confirmación de gestación',
         fecha: '2026-11-16T09:00:00.000Z',
         resultado: 'Negativo / Vacía',
         createdAt: now,

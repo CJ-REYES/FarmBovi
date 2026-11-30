@@ -1,7 +1,9 @@
 import type { Cattle } from '../types/cattle';
+import { isScaleWeighing } from '../types/weighing';
 import { MOVEMENT_TYPE_LABELS, type MovementType } from '../types/movement';
 import {
   UNASSIGNED_LOT_FILTER_VALUE,
+  UNASSIGNED_PASTURE_FILTER_VALUE,
   type ComputedReports,
   type DistributionItem,
   type ReportCategory,
@@ -128,9 +130,10 @@ export const ReportsService = {
    * Carga todos los conjuntos reales desde los servicios del proyecto (API REST cuando hay red
    * + respaldo IndexedDB para operación 100% offline).
    */
-  async loadDataset(options?: { includeDeleted?: boolean }): Promise<ReportDataset> {
+  async loadDataset(options?: { includeDeleted?: boolean; ranchId?: string }): Promise<ReportDataset> {
     const includeDeleted = Boolean(options?.includeDeleted);
     const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const matchesRanch = (id: string | undefined) => !options?.ranchId || id === options.ranchId;
 
     const [
       cattleRes,
@@ -176,7 +179,7 @@ export const ReportsService = {
     else if (cattleRes.value.warning) warnings.push(cattleRes.value.warning);
 
     const lots = lotsRes.status === 'fulfilled' ? lotsRes.value.data : [];
-    if (lotsRes.status === 'rejected') registerRejection('Potreros', lotsRes.reason);
+    if (lotsRes.status === 'rejected') registerRejection('Lotes', lotsRes.reason);
     else if (lotsRes.value.warning) warnings.push(lotsRes.value.warning);
 
     const weighings = weighingsRes.status === 'fulfilled' ? weighingsRes.value.data : [];
@@ -221,14 +224,16 @@ export const ReportsService = {
           : 'mixed';
 
     return {
-      cattle,
-      lots,
-      weighings,
-      healthEvents,
-      treatments,
-      feedingRecords,
-      reproductionEvents,
-      movements,
+      cattle: cattle.filter((row) => matchesRanch(row.idRancho)),
+      lots: lots.filter((row) => matchesRanch(row.idRancho)),
+      pastures: (cattleRes.status === 'fulfilled' ? cattleRes.value.pastures ?? [] : [])
+        .filter((row) => matchesRanch(row.ranchId)),
+      weighings: weighings.filter((row) => matchesRanch(row.idRancho)),
+      healthEvents: healthEvents.filter((row) => matchesRanch(row.idRancho)),
+      treatments: treatments.filter((row) => matchesRanch(row.idRancho)),
+      feedingRecords: feedingRecords.filter((row) => matchesRanch(row.idRancho)),
+      reproductionEvents: reproductionEvents.filter((row) => matchesRanch(row.idRancho)),
+      movements: movements.filter((row) => matchesRanch(row.idRancho)),
       dataSource,
       isOffline,
       warnings: Array.from(new Set(warnings)),
@@ -246,6 +251,10 @@ export const ReportsService = {
     referenceDate: Date = new Date()
   ): ComputedReports {
     const lotNameById: Record<string, string> = {};
+    const pastureNameById: Record<string, string> = {};
+    for (const pasture of dataset.pastures ?? []) {
+      pastureNameById[pasture.id] = pasture.nombre;
+    }
     for (const lot of dataset.lots) {
       lotNameById[lot.idLote] = lot.nombre;
       lotNameById[lot.id] = lot.nombre;
@@ -276,10 +285,17 @@ export const ReportsService = {
         if (cat !== filters.categoria) return false;
       }
 
-      if (filters.potreroId) {
-        if (filters.potreroId === UNASSIGNED_LOT_FILTER_VALUE) {
+      if (filters.loteId) {
+        if (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE) {
           if (animal.idLote) return false;
-        } else if (animal.idLote !== filters.potreroId) {
+        } else if (animal.idLote !== filters.loteId) {
+          return false;
+        }
+      }
+      if (filters.potreroId) {
+        if (filters.potreroId === UNASSIGNED_PASTURE_FILTER_VALUE) {
+          if (animal.idPotrero) return false;
+        } else if (animal.idPotrero !== filters.potreroId) {
           return false;
         }
       }
@@ -287,7 +303,7 @@ export const ReportsService = {
       return true;
     });
 
-    const hasCohortFilter = Boolean(filters.animalId || filters.categoria || filters.potreroId);
+    const hasCohortFilter = Boolean(filters.animalId || filters.categoria || filters.loteId || filters.potreroId);
     const allowedAnimalIds = new Set<string>();
     const allowedLotIdsFromCohort = new Set<string>();
     for (const animal of filteredAnimals) {
@@ -341,17 +357,20 @@ export const ReportsService = {
       }
 
       if (f.idLote) {
-        if (filters.potreroId === UNASSIGNED_LOT_FILTER_VALUE) {
+        if (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE) {
           return false;
         }
         if (filters.animalId) {
           const selectedLot = animalLotById.get(filters.animalId);
           return Boolean(selectedLot && selectedLot === f.idLote);
         }
-        if (filters.potreroId) {
-          return f.idLote === filters.potreroId;
+        if (filters.potreroId && !allowedLotIdsFromCohort.has(f.idLote)) {
+          return false;
         }
-        if (filters.categoria) {
+        if (filters.loteId) {
+          return f.idLote === filters.loteId;
+        }
+        if (filters.categoria || filters.potreroId) {
           return allowedLotIdsFromCohort.has(f.idLote);
         }
       }
@@ -378,13 +397,19 @@ export const ReportsService = {
       }
 
       if (filters.potreroId) {
-        if (filters.potreroId === UNASSIGNED_LOT_FILTER_VALUE) {
+        if (allowedAnimalIds.has(m.idAnimal)) return true;
+        if (filters.loteId || filters.potreroId === UNASSIGNED_PASTURE_FILTER_VALUE) return false;
+        return m.idPotreroOrigen === filters.potreroId || m.idPotreroDestino === filters.potreroId;
+      }
+
+      if (filters.loteId) {
+        if (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE) {
           return allowedAnimalIds.has(m.idAnimal);
         }
         return (
           allowedAnimalIds.has(m.idAnimal) ||
-          m.idLoteOrigen === filters.potreroId ||
-          m.idLoteDestino === filters.potreroId
+          m.idLoteOrigen === filters.loteId ||
+          m.idLoteDestino === filters.loteId
         );
       }
 
@@ -393,7 +418,8 @@ export const ReportsService = {
 
     // 8. Distribuciones del padrón filtrado
     const categoryCounts = new Map<string, { label: string; count: number }>();
-    const potreroCounts = new Map<string, { label: string; count: number; detail?: string }>();
+    const lotCounts = new Map<string, { label: string; count: number; detail?: string }>();
+    const pastureCounts = new Map<string, { label: string; count: number }>();
     const sexoCounts = new Map<string, { label: string; count: number }>();
     const estadoCounts = new Map<string, { label: string; count: number }>();
 
@@ -410,11 +436,18 @@ export const ReportsService = {
 
       const lotKey = animal.idLote || UNASSIGNED_LOT_FILTER_VALUE;
       const lotLabel = animal.idLote
-        ? lotNameById[animal.idLote] || `Potrero (${animal.idLote.slice(0, 8)})`
-        : 'Sin potrero asignado';
-      const lotEntry = potreroCounts.get(lotKey) ?? { label: lotLabel, count: 0 };
+        ? lotNameById[animal.idLote] || `Lote (${animal.idLote.slice(0, 8)})`
+        : 'Sin lote asignado';
+      const lotEntry = lotCounts.get(lotKey) ?? { label: lotLabel, count: 0 };
       lotEntry.count += 1;
-      potreroCounts.set(lotKey, lotEntry);
+      lotCounts.set(lotKey, lotEntry);
+      const pastureKey = animal.idPotrero || UNASSIGNED_PASTURE_FILTER_VALUE;
+      const pastureLabel = animal.idPotrero
+        ? pastureNameById[animal.idPotrero] ?? 'Potrero asignado'
+        : 'Sin potrero asignado';
+      const pastureEntry = pastureCounts.get(pastureKey) ?? { label: pastureLabel, count: 0 };
+      pastureEntry.count += 1;
+      pastureCounts.set(pastureKey, pastureEntry);
 
       const sexLabel = animal.sexo || 'Sin definir';
       const sexEntry = sexoCounts.get(sexLabel) ?? { label: sexLabel, count: 0 };
@@ -443,9 +476,9 @@ export const ReportsService = {
       filters.animalId || 'todos'
     );
     const latestWeights = rawWeightAnalytics.latestByAnimal.map((item) => item.latestWeightKg);
-    const allWeights = filteredWeighings.map((w) => w.pesoRealKg);
+    const allWeights = filteredWeighings.filter(isScaleWeighing).map((w) => w.pesoRealKg);
     const evolucionPeso = {
-      totalWeighings: filteredWeighings.length,
+      totalWeighings: allWeights.length,
       averageLatestWeightKg:
         latestWeights.length > 0
           ? Math.round(
@@ -521,7 +554,7 @@ export const ReportsService = {
         animalesVendidos,
         animalesBaja,
         ingresosEnPeriodo,
-        totalPesajes: filteredWeighings.length,
+        totalPesajes: allWeights.length,
         pesoPromedioKg: evolucionPeso.averageLatestWeightKg,
         eventosSanitarios: filteredHealthEvents.length,
         tratamientosPendientes: tratamientosPendientesLista.length,
@@ -530,7 +563,8 @@ export const ReportsService = {
         movimientosRegistrados: filteredMovements.length
       },
       porCategoria: buildDistribution(categoryCounts, filteredAnimals.length),
-      porPotrero: buildDistribution(potreroCounts, filteredAnimals.length),
+      porLote: buildDistribution(lotCounts, filteredAnimals.length),
+      porPotrero: buildDistribution(pastureCounts, filteredAnimals.length),
       porSexo: buildDistribution(sexoCounts, filteredAnimals.length),
       porEstado: buildDistribution(estadoCounts, filteredAnimals.length),
       evolucionPeso,
@@ -553,6 +587,7 @@ export const ReportsService = {
       filteredReproduction,
       filteredMovements,
       lotNameById,
+      pastureNameById,
       animalAreteById,
       animalCategoryById
     };

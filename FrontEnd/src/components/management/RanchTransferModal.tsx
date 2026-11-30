@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useMemo, useRef, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -18,11 +19,13 @@ import type {
   TrasladoRanchoResultDto
 } from '../../types/movement';
 import AnimalSelectField from '../shared/AnimalSelectField';
+import type { LocalPasture } from '../../lib/database/schema';
 
 export interface RanchTransferModalProps {
   animals: Cattle[];
   lots: LotOption[];
   ranches: RanchOption[];
+  pastures: LocalPasture[];
   isOnline: boolean;
   onClose: () => void;
   onTransferAnimal: (payload: TrasladoAnimalRanchoPayload) => Promise<TrasladoRanchoResultDto>;
@@ -39,6 +42,7 @@ export default function RanchTransferModal({
   animals,
   lots,
   ranches,
+  pastures,
   isOnline,
   onClose,
   onTransferAnimal,
@@ -57,6 +61,9 @@ export default function RanchTransferModal({
   const [lotMode, setLotMode] = useState<LotTransferMode>('MoverLoteCompleto');
   const [lotDestRanchId, setLotDestRanchId] = useState<string>('');
   const [lotDestLotId, setLotDestLotId] = useState<string>('');
+  const [destinationPasture, setDestinationPasture] = useState<{ ranchId: string; id: string } | null>(null);
+  const destinationRanchId = targetType === 'animal' ? animalDestRanchId : lotDestRanchId;
+  const destinationPastureId = destinationPasture?.ranchId === destinationRanchId ? destinationPasture.id : '';
 
   // Comunes
   const [fecha, setFecha] = useState<string>(() => toDatetimeLocalNow());
@@ -100,8 +107,8 @@ export default function RanchTransferModal({
       activeAnimals.map((animal) => {
         const ranchLabel = ranchNameById.get(animal.idRancho) || 'Rancho actual';
         const lotLabel = animal.idLote
-          ? lotNameById.get(animal.idLote) || 'Potrero'
-          : 'Sin potrero';
+          ? lotNameById.get(animal.idLote) || 'Lote'
+          : 'Sin lote';
         return {
           id: animal.id,
           arete: animal.arete,
@@ -190,7 +197,7 @@ export default function RanchTransferModal({
       }
     } else {
       if (!selectedLotId) {
-        setFormError('Selecciona el lote o potrero que deseas trasladar.');
+        setFormError('Selecciona el lote que deseas trasladar.');
         return;
       }
       if (!lotDestRanchId) {
@@ -217,6 +224,7 @@ export default function RanchTransferModal({
           idAnimal: selectedAnimalId,
           idRanchoDestino: animalDestRanchId,
           idLoteDestino: animalDestLotId || null,
+          idPotreroDestino: destinationPastureId || null,
           fecha: fecha || undefined,
           motivo: motivo.trim() || null
         });
@@ -227,6 +235,7 @@ export default function RanchTransferModal({
           modoLote: lotMode,
           idLoteDestino:
             lotMode === 'ReubicarAnimalesEnLoteDestino' ? lotDestLotId || null : null,
+          idPotreroDestino: destinationPastureId || null,
           fecha: fecha || undefined,
           motivo: motivo.trim() || null
         });
@@ -250,12 +259,9 @@ export default function RanchTransferModal({
     : 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="ranch-transfer-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="ranch-transfer-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
@@ -333,7 +339,7 @@ export default function RanchTransferModal({
             </div>
           )}
 
-          {/* Selector de objetivo: Bovino individual vs Lote / Potrero */}
+          {/* Selector de objetivo: Bovino individual vs Lote */}
           <div
             role="tablist"
             aria-label="Tipo de traslado entre ranchos"
@@ -395,10 +401,10 @@ export default function RanchTransferModal({
                     {ranchNameById.get(selectedAnimal.idRancho) || 'Rancho actual'}
                   </span>
                   <span>
-                    <strong>Potrero actual:</strong>{' '}
+                    <strong>Lote actual:</strong>{' '}
                     {selectedAnimal.idLote
                       ? lotNameById.get(selectedAnimal.idLote) || 'Asignado'
-                      : 'Sin potrero'}
+                      : 'Sin lote'}
                   </span>
                 </div>
               )}
@@ -436,7 +442,7 @@ export default function RanchTransferModal({
                     htmlFor="transfer-animal-dest-lot"
                     className="block text-[13px] font-semibold text-brand-slate"
                   >
-                    Potrero en Rancho Destino (opcional)
+                    Lote en el rancho de destino (opcional)
                   </label>
                   <select
                     id="transfer-animal-dest-lot"
@@ -445,7 +451,7 @@ export default function RanchTransferModal({
                     disabled={!animalDestRanchId}
                     className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary disabled:opacity-60"
                   >
-                    <option value="">Sin asignar potrero</option>
+                    <option value="">Sin asignar lote</option>
                     {animalDestinationLots.map((l) => (
                       <option key={l.id} value={l.id}>
                         {l.nombre}
@@ -463,7 +469,7 @@ export default function RanchTransferModal({
                   htmlFor="transfer-lot-select"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Lote / Potrero de Origen <span className="text-status-error">*</span>
+                  Lote de Origen <span className="text-status-error">*</span>
                 </label>
                 <select
                   id="transfer-lot-select"
@@ -471,7 +477,7 @@ export default function RanchTransferModal({
                   onChange={(e) => handleSelectLot(e.target.value)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
                 >
-                  <option value="">Selecciona un lote o potrero</option>
+                  <option value="">Selecciona un lote</option>
                   {lots.map((l) => {
                     const count = activeAnimalsByLotId.get(l.id) ?? 0;
                     const ranchName = ranchNameById.get(l.idRancho) || 'Rancho';
@@ -521,7 +527,7 @@ export default function RanchTransferModal({
                     />
                     <strong>Mover lote completo</strong>
                     <p className="text-[11px] text-brand-slate/70 mt-1">
-                      Cambia el lote y todos sus bovinos activos al rancho destino manteniendo el mismo potrero.
+                      Cambia el lote y todos sus bovinos activos al rancho destino manteniendo el mismo grupo.
                     </p>
                   </label>
 
@@ -542,7 +548,7 @@ export default function RanchTransferModal({
                     />
                     <strong>Reubicar solo animales</strong>
                     <p className="text-[11px] text-brand-slate/70 mt-1">
-                      Mueve los bovinos del lote hacia un potrero del rancho destino y conserva el lote origen vacío.
+                      Mueve los bovinos del lote hacia un lote del rancho de destino y conserva el lote origen vacío.
                     </p>
                   </label>
                 </div>
@@ -582,7 +588,7 @@ export default function RanchTransferModal({
                       htmlFor="transfer-lot-dest-lot"
                       className="block text-[13px] font-semibold text-brand-slate"
                     >
-                      Potrero Destino en Rancho (opcional)
+                      Lote en el rancho de destino (opcional)
                     </label>
                     <select
                       id="transfer-lot-dest-lot"
@@ -591,7 +597,7 @@ export default function RanchTransferModal({
                       disabled={!lotDestRanchId}
                       className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary disabled:opacity-60"
                     >
-                      <option value="">Sin asignar potrero</option>
+                      <option value="">Sin asignar lote</option>
                       {lotDestinationLots.map((l) => (
                         <option key={l.id} value={l.id}>
                           {l.nombre}
@@ -606,6 +612,19 @@ export default function RanchTransferModal({
           )}
 
           {/* Fecha y Motivo */}
+          <label className="block space-y-1.5 text-[13px] font-semibold text-brand-slate">
+            <span>Potrero de destino</span>
+            <select
+              value={destinationPastureId}
+              disabled={!destinationRanchId}
+              onChange={(event) => setDestinationPasture({ ranchId: destinationRanchId, id: event.target.value })}
+              className="block min-h-11 w-full rounded-md border border-border-light bg-surface-app px-3"
+            >
+              <option value="">Sin potrero asignado</option>
+              {pastures.filter((p) => p.ranchId === destinationRanchId && p.estado === 'Activo')
+                .map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+            </select>
+          </label>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label
@@ -678,6 +697,6 @@ export default function RanchTransferModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

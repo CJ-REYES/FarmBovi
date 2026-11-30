@@ -111,6 +111,21 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     expect(await screen.findByText(/No se detectó ninguna cámara física/i)).toBeInTheDocument();
   });
 
+  it('abre el selector de archivos sin forzar la cámara ni solicitar permisos', async () => {
+    const media = { getUserMedia: vi.fn() };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: media });
+    const { container } = renderPage();
+    const input = container.querySelector<HTMLInputElement>('#boviscale-file-input');
+    expect(input).not.toBeNull();
+    expect(input).not.toHaveAttribute('capture');
+    const chooseFile = vi.spyOn(input!, 'click');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Seleccionar Fotografía' }));
+
+    expect(chooseFile).toHaveBeenCalledOnce();
+    expect(media.getUserMedia).not.toHaveBeenCalled();
+  });
+
   it('captura fotografía desde la cámara, libera los tracks, permite descartar y revoca el ObjectURL', async () => {
     const user = userEvent.setup();
     const stopSpy = vi.fn();
@@ -378,7 +393,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       name: /Historial de pesajes del bovino/i
     });
     expect(await within(historySection).findByText(/482\.5 kg/i)).toBeInTheDocument();
-    expect(within(historySection).getByText(/^BoviScale IA$/i)).toBeInTheDocument();
+    expect(within(historySection).getByText(/^Estimación BoviScale$/i)).toBeInTheDocument();
   });
 
   it('flujo de error en UI: si Python no responde (503) muestra Error de procesamiento, no registra pesaje y permite reintentar; si JWT expira (401) activa manejador de sesión', async () => {

@@ -1,3 +1,4 @@
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
@@ -13,6 +14,7 @@ import {
   OutboxRepository
 } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
+import { generateAccountDataKey } from '../../lib/security/local-crypto';
 import { AuthService } from '../auth.service';
 import { ConnectivityService } from '../connectivity.service';
 import { LotService } from '../lot.service';
@@ -116,6 +118,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
   beforeEach(async () => {
     DatabaseManager.resetToDefaultDatabase();
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     window.sessionStorage.clear();
@@ -265,7 +268,8 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
   });
 
   it('3. Expiración y renovación automática de JWT (single-flight): renueva con /auth/refresh y completa Push con mismo idOperacion; si falla, pausa sin perder ni quemar intentos', async () => {
-    DatabaseManager.activateForUser(USER_ID);
+    const key = await generateAccountDataKey();
+    DatabaseManager.activateForUser(USER_ID, key);
     setOnline(false);
     const created = await LotService.create({
       idRancho: RANCH_ID,
@@ -356,7 +360,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
     const failedAuthPush = await PushSyncEngine.pushPendingOperations();
     expect(failedAuthPush.status).toBe('session_changed');
     expect(DatabaseManager.isLocked()).toBe(true);
-    DatabaseManager.activateForUser(USER_ID);
+    DatabaseManager.activateForUser(USER_ID, key);
     await OutboxRepository.recoverInterruptedOperations(new Set());
     const op2After = await db.outbox.get(op2.idOperacion);
     expect(op2After?.estado).toBe('unknown_result');

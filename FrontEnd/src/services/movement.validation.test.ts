@@ -110,7 +110,7 @@ describe('movement.validation', () => {
     );
     expect(emptyErrors.idAnimal).toMatch(/seleccionar el animal/i);
     expect(emptyErrors.fecha).toMatch(/obligatoria/i);
-    expect(emptyErrors.idLoteDestino).toMatch(/potrero de destino/i);
+    expect(emptyErrors.idLoteDestino).toMatch(/lote de destino/i);
 
     const soldErrors = validateMovementInput(
       validInternalMove({ idAnimal: ANIMAL_SOLD, idLoteOrigen: null }),

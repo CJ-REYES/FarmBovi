@@ -30,6 +30,7 @@ const VALID_ENTITIES = new Set<SyncEntityName>([
   'feedingRecords',
   'reproductionRecords',
   'lots',
+  'pastures',
   'movements',
   'genealogy',
   'alerts',
@@ -47,6 +48,9 @@ const SERVER_ENTITY_TO_CLIENT: Record<string, SyncEntityName> = {
   lote: 'lots',
   lotes: 'lots',
   lots: 'lots',
+  potrero: 'pastures',
+  potreros: 'pastures',
+  pastures: 'pastures',
   pesaje: 'weighings',
   pesajes: 'weighings',
   weighings: 'weighings',
@@ -328,6 +332,10 @@ export function validateSyncPullResponse<TData = Record<string, unknown>>(
     if (typeof rawItem.eliminado !== 'boolean') {
       return { valid: false, reason: 'Un cambio remoto omite el indicador eliminado.' };
     }
+    if (rawItem.retiradoDelRancho === true &&
+        (rawItem.operacion !== 'DELETE' || rawItem.eliminado || rawItem.datos !== null)) {
+      return { valid: false, reason: 'El retiro de rancho debe carecer de contenido y de baja global.' };
+    }
 
     if (!rawItem.eliminado && rawItem.operacion === 'UPSERT' && !isRecord(rawItem.datos)) {
       return {
@@ -354,6 +362,7 @@ export function validateSyncPullResponse<TData = Record<string, unknown>>(
       versionServidor: rawItem.versionServidor,
       datos: isRecord(rawItem.datos) ? (rawItem.datos as TData) : null,
       eliminado: rawItem.eliminado,
+      ...(rawItem.retiradoDelRancho === true ? { retiradoDelRancho: true } : {}),
       actualizadoEnServidor: rawItem.actualizadoEnServidor
     });
   }

@@ -1,13 +1,8 @@
-import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
-import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { BaseTransactionalRepository } from './base-transactional.repository';
-import { OutboxRepository } from './outbox.repository';
 import type { LocalWeighing } from '../schema';
 import type { EstimacionPesoBoviScaleDto } from '../../../types/weighing';
-
-const inFlightConfirmationJobs = new Set<string>();
 
 function compareWeighingsChronologically(
   a: LocalWeighing,
@@ -33,7 +28,7 @@ function compareWeighingsChronologically(
 
 class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalWeighing> {
   constructor() {
-    super('weighings', db.weighings);
+    super('weighings');
   }
 
   async getAllWithOptions(options?: {
@@ -48,6 +43,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
       items = await db.weighings.toArray();
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((w) => !w.deletedAt);
     }
@@ -85,7 +81,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
           ? await db.weighings
               .where('sourceAnalysisJobId')
               .equals(dto.idSolicitud)
-              .filter((w) => !w.deletedAt)
+              .filter((w) => !w.deletedAt && !w.scopeRemoved)
               .first()
           : undefined;
 
@@ -98,7 +94,7 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
         remoteId: dto.idPesaje,
         ranchId: dto.idRancho,
         cattleId: dto.idAnimal,
-        peso: Number(dto.pesoEstimadoKg.toFixed(3)),
+        pesoEstimadoKg: Number(dto.pesoEstimadoKg.toFixed(3)),
         fecha: dto.fechaPesaje || now,
         fuenteBascula: dto.fuenteBascula || 'BoviScale IA',
         responsable: dto.responsable || 'Operador de campo',
@@ -116,134 +112,6 @@ class WeighingTransactionalRepository extends BaseTransactionalRepository<LocalW
       await db.weighings.put(record);
       return record;
     });
-  }
-
-  /**
-   * Convierte un trabajo analizado y revisado por el usuario en un pesaje definitivo
-   * y encola su operación en db.outbox dentro de una transacción Dexie atómica e idempotente.
-   */
-  async confirmFromAnalysisJob(params: {
-    idTrabajo: string;
-    pesoConfirmadoKg: number;
-    fecha?: string;
-    observaciones?: string;
-  }): Promise<LocalWeighing> {
-    if (!Number.isFinite(params.pesoConfirmadoKg) || params.pesoConfirmadoKg <= 0) {
-      throw new Error('El peso confirmado debe ser un valor numérico mayor a 0 kg.');
-    }
-
-    if (inFlightConfirmationJobs.has(params.idTrabajo)) {
-      throw new Error('Ya existe una confirmación en curso para esta captura.');
-    }
-
-    inFlightConfirmationJobs.add(params.idTrabajo);
-    const preparedWeighingId = generateUuid();
-    const preparedOpId = generateUuid();
-
-    try {
-      return await db.transaction(
-        'rw',
-        [db.weighings, db.weighingAnalysisJobs, db.outbox],
-        async () => {
-          const job = await db.weighingAnalysisJobs.get(params.idTrabajo);
-          if (!job) {
-            throw new Error('Trabajo de análisis de pesaje no encontrado.');
-          }
-          if (job.estado === 'cancelado') {
-            throw new Error('No se puede confirmar un trabajo de análisis cancelado.');
-          }
-
-          // Protección idempotente: si ya fue confirmado previamente, no duplica pesajes ni outbox
-          if (job.estado === 'confirmado' && job.idPesajeConfirmado) {
-            const existingConfirmed = await db.weighings.get(job.idPesajeConfirmado);
-            if (existingConfirmed && !existingConfirmed.deletedAt) {
-              return existingConfirmed;
-            }
-          }
-
-          const alreadyLinked = await db.weighings
-            .where('sourceAnalysisJobId')
-            .equals(job.idTrabajo)
-            .filter((w) => !w.deletedAt)
-            .first();
-          if (alreadyLinked) {
-            return alreadyLinked;
-          }
-
-          if (job.estado !== 'pendiente_de_revision') {
-            throw new Error(
-              'La captura aún no cuenta con una estimación revisable del servicio de análisis.'
-            );
-          }
-
-          const now = new Date().toISOString();
-          const weighingId = preparedWeighingId;
-          const fechaPesaje = params.fecha || now;
-
-          const defaultNote =
-            job.pesoEstimadoKg !== null && job.pesoEstimadoKg !== undefined
-              ? `Validado BoviScale IA (Est. modelo: ${job.pesoEstimadoKg.toFixed(1)} kg)`
-              : 'Validado BoviScale IA';
-
-          const confirmedWeighing: LocalWeighing = {
-            id: weighingId,
-            localNumericId: computeStableNegativeId(weighingId),
-            ranchId: job.ranchId,
-            cattleId: job.idBovino,
-            peso: Number(params.pesoConfirmadoKg.toFixed(2)),
-            fecha: fechaPesaje,
-            observaciones: params.observaciones?.trim() || defaultNote,
-            origenPesaje: 'boviscale_ia',
-            sourceAnalysisJobId: job.idTrabajo,
-            sourceMediaId: job.idMedia,
-            createdAt: now,
-            updatedAt: now,
-            syncStatus: 'pending',
-            serverVersion: null,
-            deletedAt: null
-          };
-
-          await db.weighings.put(confirmedWeighing);
-
-          const outboxOp = OutboxRepository.createOperationRecord({
-            idOperacion: preparedOpId,
-            entidad: 'weighings',
-            idEntidad: weighingId,
-            tipoOperacion: 'CREATE',
-            versionBase: null,
-            idRancho: job.ranchId ?? null,
-            payload: {
-              ...confirmedWeighing,
-              sourceAnalysisJobId: job.idTrabajo,
-              sourceMediaId: job.idMedia
-            }
-          });
-
-          await db.outbox.add(outboxOp);
-
-          await db.weighingAnalysisJobs.update(job.idTrabajo, {
-            estado: 'confirmado',
-            idOperacion: outboxOp.idOperacion,
-            pesoConfirmadoKg: confirmedWeighing.peso,
-            idPesajeConfirmado: weighingId,
-            actualizadoEn: now,
-            completadoEn: now
-          });
-
-          return confirmedWeighing;
-        }
-      );
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        throw new StorageQuotaExceededError(undefined, {
-          cause: err,
-          entityName: 'weighings'
-        });
-      }
-      throw err;
-    } finally {
-      inFlightConfirmationJobs.delete(params.idTrabajo);
-    }
   }
 }
 

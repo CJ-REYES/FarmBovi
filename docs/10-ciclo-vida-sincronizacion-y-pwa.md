@@ -42,7 +42,8 @@ Este documento describe la integración completa de `SyncScheduler` con el ciclo
 
 ### Exclusión mutua y coordinación entre pestañas (`FrontEnd/src/services/sync/sync-lock.ts`)
 - **Web Locks API (`navigator.locks`)**: candado exclusivo no bloqueante (`ifAvailable: true`) que el navegador libera automáticamente si una pestaña muere inesperadamente.
-- **Respaldo `localStorage` con TTL y Heartbeat**: para entornos sin Web Locks, adquiere un lease (`farmbovi_sync_cross_tab_lock_v1`) con TTL acotado (`60 s` por defecto) y lo renueva automáticamente cada `TTL / 3` mientras el ciclo sigue ejecutándose, evitando robos prematuros de candado en sincronizaciones largas. Si la pestaña se cierra abruptamente, el lease expira y es reclamado automáticamente.
+- **Respaldo `localStorage` con TTL y heartbeat**. Para entornos sin Web Locks, cada adquisición genera su identificador de lease y la pestaña lo renueva cada `TTL / 3` mientras siga vigente. El TTL predeterminado es de 60 segundos. Si se cierra la pestaña, otro ciclo puede reclamar el lease al expirar. Una finalización tardía solo libera el lease que adquirió.
+- El Push invocado desde un formulario y la recuperación de operaciones interrumpidas al iniciar comparten el candado del ciclo. El cambio de cuenta solo libera el lease de la pestaña propietaria.
 - **Contención sin falsos errores**: cuando otra pestaña sostiene el candado vigente, `SyncEngine.getLastSkipReason()` informa `'locked_by_other_tab'` y `SyncScheduler` mantiene los indicadores estables sin marcar error fatal.
 - **Difusión entre pestañas (`SyncCrossTabChannel`)**: al completar un ciclo, la pestaña ganadora publica `SYNC_CYCLE_COMPLETED` por `BroadcastChannel` (con respaldo `localStorage` `storage` event). Las demás pestañas abiertas de la misma cuenta actualizan al instante sus indicadores y notifican a las vistas suscritas a `subscribeToDataUpdates`.
 

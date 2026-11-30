@@ -26,7 +26,7 @@ function compareFeedingChronologically(
 
 class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFeedingRecord> {
   constructor() {
-    super('feedingRecords', db.feedingRecords);
+    super('feedingRecords');
   }
 
   async getAllWithOptions(options?: {
@@ -38,14 +38,17 @@ class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFe
     let items: LocalFeedingRecord[];
     if (options?.lotId) {
       items = await db.feedingRecords.where('lotId').equals(options.lotId).toArray();
+    } else if (options?.cattleId) {
+      items = await db.feedingRecords.where('cattleId').equals(options.cattleId).toArray();
     } else {
       items = await db.feedingRecords.toArray();
     }
 
-    if (options?.cattleId) {
+    if (options?.cattleId && options?.lotId) {
       items = items.filter((f) => f.cattleId === options.cattleId);
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((f) => !f.deletedAt);
     }
@@ -62,7 +65,7 @@ class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFe
     return await db.feedingRecords
       .orderBy('fecha')
       .reverse()
-      .filter((f) => !f.deletedAt)
+      .filter((f) => !f.deletedAt && !f.scopeRemoved)
       .limit(limit)
       .toArray();
   }
