@@ -2,6 +2,7 @@ import type { Table } from 'dexie';
 import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
 import { computeStableNegativeId } from '../../lib/database/migrations';
+import { normalizeEarTag } from '../../lib/ear-tag';
 import type {
   BaseLocalEntity,
   LocalAlert,
@@ -23,22 +24,26 @@ import type { SyncRemoteChangeItemDto } from '../../types/sync-contracts';
 function readString(
   data: Record<string, unknown>,
   keys: readonly string[],
-  fallback: string
+  fallback: string,
+  normalize?: (value: string) => string
 ): string;
 function readString(
   data: Record<string, unknown>,
   keys: readonly string[],
-  fallback?: string
+  fallback?: string,
+  normalize?: (value: string) => string
 ): string | undefined;
 function readString(
   data: Record<string, unknown>,
   keys: readonly string[],
-  fallback?: string
+  fallback?: string,
+  normalize: (value: string) => string = (value) => value.trim()
 ): string | undefined {
   for (const key of keys) {
     const val = data[key];
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim();
+    if (typeof val === 'string') {
+      const normalized = normalize(val);
+      if (normalized) return normalized;
     }
     if (typeof val === 'number' && Number.isFinite(val)) {
       return String(val);
@@ -205,7 +210,7 @@ export async function mapRemoteChangeToLocalEntity(
     case 'cattle': {
       const existingCattle = existing as LocalCattle | undefined;
       const arete =
-        readString(data, ['arete', 'areteSiniiga', 'tagNumber', 'earTag'], existingCattle?.arete ?? '') ??
+        readString(data, ['arete', 'areteSiniiga', 'tagNumber', 'earTag'], existingCattle?.arete ?? '', normalizeEarTag) ??
         '';
       const raza = readString(data, ['raza', 'breed'], existingCattle?.raza ?? 'Cruzado') ?? 'Cruzado';
       const sexo =

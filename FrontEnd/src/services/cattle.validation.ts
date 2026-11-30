@@ -1,3 +1,4 @@
+import { normalizeEarTag } from '../lib/ear-tag';
 import {
   normalizeProcedenciaCode,
   TIPO_NACIMIENTO_OPTIONS,
@@ -206,7 +207,7 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
   return {
     idRancho: input.idRancho.trim(),
     idLote: input.idLote && input.idLote.trim().length > 0 ? input.idLote.trim() : null,
-    arete: input.arete.trim(),
+    arete: normalizeEarTag(input.arete),
     raza: input.raza.trim(),
     sexo: normalizeAnimalSex(input.sexo),
     fechaNacimiento,
@@ -234,7 +235,7 @@ export function validateCattleInput(
 
   const idRancho = input.idRancho.trim();
   const idLote = input.idLote?.trim() || null;
-  const arete = input.arete.trim();
+  const arete = normalizeEarTag(input.arete);
   const raza = input.raza.trim();
   const procedencia = input.procedencia.trim();
   const estado = input.estado.trim();
@@ -267,9 +268,9 @@ export function validateCattleInput(
     }
   }
 
-  if (!arete) {
+  if (!arete || /^\p{White_Space}+$/u.test(arete)) {
     errors.arete = 'El arete / identificación del animal es obligatorio.';
-  } else if (arete.length > ANIMAL_FIELD_LIMITS.areteMax) {
+  } else if ([...arete].length > ANIMAL_FIELD_LIMITS.areteMax) {
     errors.arete = `El arete no puede exceder ${ANIMAL_FIELD_LIMITS.areteMax} caracteres.`;
   }
 

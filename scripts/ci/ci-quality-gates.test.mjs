@@ -32,6 +32,11 @@ test('ci.yml se dispara en develop/main y PRs y nunca usa continue-on-error ni |
   assert.match(yaml, /FARMBOVI_REQUIRE_REAL_DB:\s*"true"/, 'Debe exigir BD real en pruebas de integración');
   assert.match(yaml, /-warnaserror/, 'Debe compilar backend tratando warnings como errores');
   assert.match(yaml, /dotnet ef migrations has-pending-model-changes/, 'Debe validar migraciones pendientes');
+  assert.equal((yaml.match(/dotnet artifacts\/migration-app\/FarmBovi\.Api\.dll --migrate-database/g) ?? []).length,
+    2, 'Debe aplicar y reaplicar el comando de despliegue');
+  assert.match(yaml, /for connection in "\$MIGRATION_MARIADB" "\$MIGRATION_MYSQL"/,
+    'Debe aplicar el mismo comando en ambos motores');
+  assert.doesNotMatch(yaml, /dotnet ef migrations script --idempotent/, 'CI no debe publicar el SQL incompatible');
   assert.match(yaml, /npm audit --audit-level=high/, 'Debe ejecutar auditoría de dependencias npm');
 });
 

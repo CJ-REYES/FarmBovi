@@ -2,10 +2,9 @@ import { db } from '../db';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import { OutboxRepository } from './outbox.repository';
 import { isQuotaExceededError, StorageQuotaExceededError } from '../storage-monitor';
+import { localEarTagKey, normalizeEarTag } from '../../ear-tag';
 import type { LocalCattle, OutboxOperationType } from '../schema';
 import { CattleValidationError, EAR_TAG_UNAVAILABLE_MESSAGE } from '../../../services/cattle.validation';
-
-const earTagCollator = new Intl.Collator('en', { sensitivity: 'base' });
 
 class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCattle> {
   constructor() {
@@ -13,13 +12,13 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
   }
 
   async getByEarTag(arete: string): Promise<LocalCattle | undefined> {
-    const normalized = arete.trim().toLowerCase();
+    const normalized = normalizeEarTag(arete).toLowerCase();
     return await db.cattle
       .filter(
         (c) =>
           !c.deletedAt &&
-          (c.arete?.trim().toLowerCase() === normalized ||
-            c.areteSiniiga?.trim().toLowerCase() === normalized)
+          (normalizeEarTag(c.arete).toLowerCase() === normalized ||
+            normalizeEarTag(c.areteSiniiga).toLowerCase() === normalized)
       )
       .first();
   }
@@ -29,8 +28,8 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
     operation: OutboxOperationType,
     payload?: unknown
   ): Promise<LocalCattle> {
-    const arete = data.arete?.trim() || data.areteSiniiga?.trim();
-    if (!arete || operation === 'DELETE') {
+    const tag = localEarTagKey(data.arete) || localEarTagKey(data.areteSiniiga);
+    if (!tag || operation === 'DELETE') {
       return await super.executeOutboxTransaction(data, operation, payload);
     }
 
@@ -39,9 +38,8 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
         const duplicate = await this.table.filter((animal) => {
           const reservesTag = !animal.deletedAt || animal.remoteId || animal.serverVersion != null ||
             animal.syncStatus !== 'synced';
-          const assignedTag = animal.arete?.trim() || animal.areteSiniiga?.trim();
-          return animal.id !== data.id && Boolean(reservesTag && assignedTag &&
-            earTagCollator.compare(assignedTag, arete) === 0);
+          const assignedTag = localEarTagKey(animal.arete) || localEarTagKey(animal.areteSiniiga);
+          return animal.id !== data.id && Boolean(reservesTag) && assignedTag === tag;
         }).first();
 
         if (duplicate) {

@@ -17,7 +17,28 @@ $env:ConnectionStrings__GanaBivi = 'Server=localhost;Port=3306;Database=farmbovi
 dotnet run --project BackEnd
 ```
 
-En desarrollo la API aplica migraciones al arrancar. En producción aplica `dotnet ef database update --project BackEnd --startup-project BackEnd` durante el despliegue, antes de iniciar la nueva versión.
+En desarrollo local la API aplica las migraciones al arrancar. Para instalaciones y actualizaciones usa el [procedimiento oficial de despliegue](#migraciones-de-despliegue).
+
+## Migraciones de despliegue
+
+El ejecutable publicado de GanaBivi aplica las migraciones con EF Core. Ejecuta el mismo artefacto que se va a desplegar, con el runtime .NET 10 y `ConnectionStrings__GanaBivi` inyectada desde el entorno autorizado. La base debe existir, aunque esté vacía. La cuenta de migración necesita acceso al catálogo, lectura de bovinos y reservas, escritura en el historial EF y permisos DDL, incluida la creación de triggers. Ensaya con la política de binlog y el usuario que quedará como definidor de los triggers.
+
+1. Activa el modo de mantenimiento. Detén la API y los procesos que escriban en la base. El bloqueo de EF coordina migradores y los procesos de negocio requieren su propia suspensión. Toma un respaldo completo, incluidos triggers e historial de EF, y comprueba que se pueda restaurar.
+2. Con una cuenta de solo lectura ejecuta el preflight. El código de salida `0` indica que la comprobación pasó, `2` indica colisiones y `1` indica un fallo del comando. Las bajas lógicas se incluyen. Para una revisión autorizada, añade `--details` al preflight y guarda el resultado en un lugar restringido. Solo se añaden grupos e identificadores técnicos `IdAnimal`. La salida habitual contiene conteos.
+3. Con la cuenta de migración, aplica el comando oficial. Repite el comando para confirmar que el esquema y el historial convergieron. Mantén el estado de mantenimiento si un comando falla.
+4. Después de la verificación, inicia la API nueva y confirma `/health`. El comando ya valida el índice único global, la tabla de reservas, los triggers de alta y edición y su correspondencia con el historial.
+
+```sh
+dotnet artifacts/publish/FarmBovi.Api.dll --preflight-ear-tags
+dotnet artifacts/publish/FarmBovi.Api.dll --migrate-database
+dotnet artifacts/publish/FarmBovi.Api.dll --migrate-database
+```
+
+El preflight compara los aretes con `TRIM` y `utf8mb4_unicode_ci`, tal como hace el índice global. El arete sigue siendo texto, conserva sus ceros iniciales y admite hasta 50 caracteres Unicode. Solo se recortan espacios U+0020 en los extremos. IndexedDB reconoce coincidencias locales exactas o con diferencia de mayúsculas ASCII. El servidor decide las equivalencias de colación y devuelve `409 EAR_TAG_UNAVAILABLE` sin identificar registros ajenos. Si se detectan colisiones entre bovinos o con reservas, detén la actualización hasta que el propietario resuelva y verifique los datos. El comando repite el preflight antes de aplicar cambios.
+
+Si una ejecución se interrumpe y deja el índice global o una tabla `AreteReservado` sin su registro de migración, vuelve a ejecutar el mismo migrador durante el mantenimiento. Comprueba las definiciones reales y crea únicamente los triggers faltantes. Solo actualiza el historial después de verificar el resultado. Las reservas existentes se conservan. Un objeto incompatible o un historial registrado con objetos faltantes detiene el comando. En ese caso, conserva el respaldo y el esquema para diagnóstico y ensaya la recuperación en una copia antes de reintentar. MySQL y MariaDB pueden confirmar DDL de manera implícita. El respaldo es el punto de recuperación para volver a la versión previa.
+
+CI aplica este procedimiento en MySQL 8.0 y MariaDB 11 y ejercita la recuperación en bases desechables. El paquete 12.1 se validó localmente con MySQL 8.0.46 y MariaDB 11.8.10. El antiguo SQL idempotente envolvía `CREATE TRIGGER` en un bloque condicional que MariaDB rechazaba. Los datos reales requieren un preflight autorizado del entorno antes de aplicar la migración.
 
 ## Controladores CRUD y autorización
 
@@ -63,7 +84,7 @@ Para crear una migración después de modificar los modelos:
 dotnet ef migrations add NombreDelCambio --project BackEnd --startup-project BackEnd
 ```
 
-Revisa la migración y aplícala con `dotnet ef database update --project BackEnd --startup-project BackEnd`.
+Revisa la migración y pruébala con el [procedimiento oficial de despliegue](#migraciones-de-despliegue).
 
 ## Pruebas
 

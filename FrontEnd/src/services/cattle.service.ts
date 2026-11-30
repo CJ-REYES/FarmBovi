@@ -6,6 +6,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
@@ -110,7 +111,7 @@ function mapBackendLotToLocal(remote: BackendLoteDto, existing?: LocalLot): Loca
 function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattle): LocalCattle {
   const now = new Date().toISOString();
   const id = existing?.id || remote.idAnimal;
-  const arete = remote.arete?.trim() || existing?.arete || existing?.areteSiniiga || '';
+  const arete = normalizeEarTag(remote.arete) || existing?.arete || existing?.areteSiniiga || '';
   const sexo = normalizeAnimalSex(remote.sexo);
   const fechaNacimiento = toDateInputValue(remote.fechaNacimiento) || undefined;
   const fechaIngreso =

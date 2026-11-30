@@ -1455,7 +1455,7 @@ public sealed partial class SincronizacionController(
                 if (a.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
                 a.Arete = AnimalEarTag.Normalize(a.Arete);
-                if (a.Arete.Length is 0 or > AnimalEarTag.MaxLength)
+                if (string.IsNullOrWhiteSpace(a.Arete) || AnimalEarTag.ExceedsMaxLength(a.Arete))
                     return this.ValidationError($"El arete es obligatorio y admite hasta {AnimalEarTag.MaxLength} caracteres.", "arete");
                 if (a.IdLote.HasValue && a.IdLote.Value != Guid.Empty)
                 {

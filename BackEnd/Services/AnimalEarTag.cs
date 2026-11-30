@@ -1,3 +1,4 @@
+using System.Text;
 using FarmBovi.Api.Data;
 using Microsoft.EntityFrameworkCore;
 using MySql.Data.MySqlClient;
@@ -13,7 +14,9 @@ internal static class AnimalEarTag
     public const string ConflictDetail = "El arete indicado no está disponible. Revisa la identificación del bovino.";
     public const int MaxLength = 50;
 
-    public static string Normalize(string? tag) => tag?.Trim() ?? string.Empty;
+    public static string Normalize(string? tag) => tag?.Trim(' ') ?? string.Empty;
+
+    public static bool ExceedsMaxLength(string tag) => tag.EnumerateRunes().Count() > MaxLength;
 
     public static async Task<bool> IsUnavailableAsync(
         FarmDbContext db, string normalizedTag, Guid animalId, CancellationToken ct)
@@ -27,7 +30,7 @@ internal static class AnimalEarTag
         }
 
         return await others.AnyAsync(
-            a => string.Equals(a.Arete.Trim(), normalizedTag, StringComparison.OrdinalIgnoreCase), ct);
+            a => string.Equals(a.Arete.Trim(' '), normalizedTag, StringComparison.OrdinalIgnoreCase), ct);
     }
 
     public static bool IsAvailabilityViolation(DbUpdateException error) =>

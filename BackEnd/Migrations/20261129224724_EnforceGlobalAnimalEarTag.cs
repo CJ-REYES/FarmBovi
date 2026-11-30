@@ -7,6 +7,9 @@ namespace FarmBovi.Api.Migrations
     /// <inheritdoc />
     public partial class EnforceGlobalAnimalEarTag : Migration
     {
+        internal const string MigrationId = "20261129224724_EnforceGlobalAnimalEarTag";
+        internal const string NormalizedExpression = "TRIM(`Arete`)";
+
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {

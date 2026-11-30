@@ -13,7 +13,24 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.OpenApi.Models;
 using Swashbuckle.AspNetCore.SwaggerGen;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrationCommand = DatabaseMigrationCommand.IsRequested(args);
+var builder = WebApplication.CreateBuilder(migrationCommand ? [] : args);
+var connectionString = builder.Configuration.GetConnectionString("GanaBivi")
+    ?? builder.Configuration.GetConnectionString("FarmBovi");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.");
+
+void ConfigureDatabase(DbContextOptionsBuilder options) => options.UseMySQL(connectionString)
+    .ReplaceService<IHistoryRepository, MariaDbCompatibleHistoryRepository>();
+
+if (migrationCommand)
+{
+    var options = new DbContextOptionsBuilder<FarmDbContext>();
+    ConfigureDatabase(options);
+    await using var db = new FarmDbContext(options.Options);
+    Environment.ExitCode = await DatabaseMigrationCommand.RunAsync(db, args, Console.Out, Console.Error);
+    return;
+}
 
 builder.Services.AddControllers(options =>
     {
@@ -90,15 +107,7 @@ builder.Services.AddHttpClient<IBoviScalePythonClient, BoviScalePythonClient>(cl
 });
 builder.Services.AddScoped<BoviScaleEstimationService>();
 
-var connectionString =
-    builder.Configuration.GetConnectionString("GanaBivi")
-    ?? builder.Configuration.GetConnectionString("FarmBovi");
-if (string.IsNullOrWhiteSpace(connectionString))
-    throw new InvalidOperationException("Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.");
-
-builder.Services.AddDbContext<FarmDbContext>(options => options
-    .UseMySQL(connectionString)
-    .ReplaceService<IHistoryRepository, MariaDbCompatibleHistoryRepository>());
+builder.Services.AddDbContext<FarmDbContext>(ConfigureDatabase);
 builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];

@@ -6,6 +6,7 @@ import {
   buildApiUrl
 } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
+import { normalizeEarTag } from '../../lib/ear-tag';
 import { OfflineUnlockService } from '../offline-unlock.service';
 import type { LocalOutboxQueue, OutboxOperationType, SyncEntityName } from '../../lib/database/schema';
 import type {
@@ -159,9 +160,9 @@ function normalizeCattlePayloadForBackend(
 
   const arete =
     typeof rawPayload.arete === 'string'
-      ? rawPayload.arete.trim()
+      ? normalizeEarTag(rawPayload.arete)
       : typeof rawPayload.areteSiniiga === 'string'
-        ? rawPayload.areteSiniiga.trim()
+        ? normalizeEarTag(rawPayload.areteSiniiga)
         : undefined;
   const sexo =
     typeof rawPayload.sexo === 'string'

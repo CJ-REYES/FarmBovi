@@ -255,6 +255,10 @@ jobs:
     name: EF Core Migrations & DB Integrity
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      FARMBOVI_REQUIRE_REAL_DB: "true"
+      MIGRATION_MARIADB: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
+      MIGRATION_MYSQL: "Server=127.0.0.1;Port=3307;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mysql_pw;"
     services:
       mariadb:
         image: mariadb:11
@@ -265,6 +269,18 @@ jobs:
           - 3306:3306
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_ephemeral_mysql_pw
+          MYSQL_DATABASE: farmbovi_migrations
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -p'ci_ephemeral_mysql_pw'"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=12
@@ -300,45 +316,45 @@ jobs:
           --configuration Release
           --no-build
 
-      - name: Generate idempotent EF Core migration SQL script
-        env:
-          ASPNETCORE_ENVIRONMENT: "Testing"
-          ConnectionStrings__FarmBovi: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
-          Jwt__SigningKey: "ci-ephemeral-migrations-validation-key-32-bytes"
-        run: >-
-          dotnet ef migrations script --idempotent
-          --project BackEnd/FarmBovi.Api.csproj
-          --configuration Release
-          --no-build
-          --output artifacts/migrations/idempotent.sql
+      - name: Run the deployment migrator twice on MariaDB and MySQL
+        run: |
+          dotnet publish BackEnd/FarmBovi.Api.csproj -c Release --no-build --output artifacts/migration-app
+          for connection in "$MIGRATION_MARIADB" "$MIGRATION_MYSQL"; do
+            export ConnectionStrings__GanaBivi="$connection"
+            dotnet artifacts/migration-app/FarmBovi.Api.dll --preflight-ear-tags
+            dotnet artifacts/migration-app/FarmBovi.Api.dll --migrate-database
+            dotnet artifacts/migration-app/FarmBovi.Api.dll --migrate-database
+          done
 
-      - name: Run database integrity, fresh vs incremental upgrade & rollback tests
-        env:
-          FARMBOVI_REQUIRE_REAL_DB: "true"
-          FARMBOVI_TEST_CONNECTION: "Server=127.0.0.1;Port=3306;Database=farmbovi_migrations;User ID=root;Password=ci_ephemeral_mig_pw;"
-        run: >-
-          dotnet test BackEnd.Tests/BackEnd.Tests.csproj
-          --configuration Release
-          --no-build
-          --filter "FullyQualifiedName~DatabaseIntegrityAuditTests|FullyQualifiedName~MariaDbDatabaseIntegrityIntegrationTests|FullyQualifiedName~MySqlIntegrationTests"
-          --logger "trx;LogFileName=migrations-integrity.trx"
-          --results-directory artifacts/test-results/migrations
+      - name: Verify upgrades, partial recovery, data preservation, and ear-tag enforcement
+        run: |
+          for engine in mariadb mysql; do
+            if [[ "$engine" == mariadb ]]; then
+              export FARMBOVI_TEST_CONNECTION="$MIGRATION_MARIADB"
+            else
+              export FARMBOVI_TEST_CONNECTION="$MIGRATION_MYSQL"
+            fi
+            dotnet test BackEnd.Tests/BackEnd.Tests.csproj -c Release --no-build \
+              --filter "FullyQualifiedName~DatabaseIntegrityAuditTests|FullyQualifiedName~MariaDbDatabaseIntegrityIntegrationTests|FullyQualifiedName~MySqlIntegrationTests|FullyQualifiedName~TenantIsolationIntegrationTests" \
+              --logger "trx;LogFileName=migrations-$engine.trx" \
+              --results-directory artifacts/test-results/migrations
+          done
 
       - name: Publish Migrations summary report
         if: always()
-        run: >-
-          node scripts/ci/generate-ci-summary.mjs
-          --title "EF Core Migrations & DB Integrity"
-          --trx artifacts/test-results/migrations/migrations-integrity.trx
+        run: |
+          for engine in mariadb mysql; do
+            node scripts/ci/generate-ci-summary.mjs \
+              --title "EF Core Migrations & DB Integrity ($engine)" \
+              --trx "artifacts/test-results/migrations/migrations-$engine.trx"
+          done
 
-      - name: Upload idempotent SQL & migration test report
+      - name: Upload migration test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ef-migrations-sql-and-reports
-          path: |
-            artifacts/migrations/idempotent.sql
-            artifacts/test-results/migrations/**
+          name: ef-migrations-reports
+          path: artifacts/test-results/migrations/**
           retention-days: 14
           if-no-files-found: warn
 

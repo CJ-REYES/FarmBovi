@@ -19,6 +19,9 @@ namespace FarmBovi.Tests;
 public sealed class TenantIsolationIntegrationTests
 {
     private const string Password = "PruebaAislamiento123!";
+    private const string BeforeGlobalEarTags = "20261129070643_HardenDatabaseIntegrityAndAudit";
+    private const string GlobalEarTags = "20261129224724_EnforceGlobalAnimalEarTag";
+    private const string ReservedEarTags = "20261129232000_ReservePurgedAnimalEarTags";
 
     [MySqlIntegrationFact]
     public async Task AreteReservado_ImpideReutilizarTrasLaPurgaPorRestSyncYSql()
@@ -113,21 +116,31 @@ public sealed class TenantIsolationIntegrationTests
     [MySqlIntegrationFact]
     public async Task AreteGlobal_MigracionBloqueaDuplicadosHistoricosSinCambiarDatosNiIndiceAnterior()
     {
-        const string previous = "20261129070643_HardenDatabaseIntegrityAndAudit";
         await WithTenantsAsync(async world =>
         {
             var migrator = world.Db.GetService<IMigrator>();
-            await migrator.MigrateAsync(previous);
+            await migrator.MigrateAsync(BeforeGlobalEarTags);
             await world.Db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE `Animal` SET `Arete` = ' ten-a ' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}");
+                $"UPDATE `Animal` SET `Arete` = ' TÉN-a ', `EliminadoEn` = UTC_TIMESTAMP() WHERE `IdAnimal` = {world.AnimalB.IdAnimal}");
+
+            var (preflight, privateOutput) = await RunMigrationCommandAsync(world.Db, "--preflight-ear-tags");
+            Assert.Equal(2, preflight);
+            Assert.Contains("grupos duplicados=1, bovinos en grupos=2", privateOutput);
+            Assert.DoesNotContain(world.AnimalA.IdAnimal.ToString(), privateOutput, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("TÉN-a", privateOutput, StringComparison.OrdinalIgnoreCase);
+            var (details, reviewOutput) = await RunMigrationCommandAsync(world.Db, "--preflight-ear-tags", "--details");
+            Assert.Equal(2, details);
+            Assert.Contains(world.AnimalA.IdAnimal.ToString(), reviewOutput, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(world.AnimalB.IdAnimal.ToString(), reviewOutput, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(2, (await RunMigrationCommandAsync(world.Db, "--migrate-database")).ExitCode);
 
             var collision = await Assert.ThrowsAsync<MySqlException>(() => migrator.MigrateAsync());
             // MariaDB puede rechazar el ALTER de una tabla referenciada con 1834 cuando el nuevo índice encuentra duplicados.
             Assert.Contains(collision.Number, new[] { 1062, 1834 });
-            Assert.DoesNotContain("20261129224724_EnforceGlobalAnimalEarTag", await world.Db.Database.GetAppliedMigrationsAsync());
+            Assert.DoesNotContain(GlobalEarTags, await world.Db.Database.GetAppliedMigrationsAsync());
             var retained = await world.Db.Database.SqlQueryRaw<string>("SELECT `Arete` AS `Value` FROM `Animal` ORDER BY `Arete`").ToListAsync();
             Assert.Equal(2, retained.Count);
-            Assert.Contains(" ten-a ", retained);
+            Assert.Contains(" TÉN-a ", retained);
             Assert.Contains("TEN-A", retained);
             var index = await world.Db.Database.SqlQueryRaw<string>(
                 "SELECT DISTINCT INDEX_NAME AS `Value` FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Animal' AND INDEX_NAME IN ('IX_Animal_IdRancho_Arete', 'IX_Animal_AreteNormalizado')").SingleAsync();
@@ -135,9 +148,9 @@ public sealed class TenantIsolationIntegrationTests
 
             await world.Db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE `Animal` SET `Arete` = 'TEN-B' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}");
-            await migrator.MigrateAsync();
+            Assert.Equal(0, (await RunMigrationCommandAsync(world.Db, "--migrate-database")).ExitCode);
             Assert.Equal(2, await world.Db.Animales.CountAsync());
-            Assert.Contains("20261129224724_EnforceGlobalAnimalEarTag", await world.Db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains(ReservedEarTags, await world.Db.Database.GetAppliedMigrationsAsync());
 
             var databaseRejection = await Assert.ThrowsAsync<MySqlException>(() =>
                 world.Db.Database.ExecuteSqlInterpolatedAsync(
@@ -146,6 +159,183 @@ public sealed class TenantIsolationIntegrationTests
             Assert.Equal("TEN-B", await world.Db.Animales.AsNoTracking().Where(a => a.IdAnimal == world.AnimalB.IdAnimal)
                 .Select(a => a.Arete).SingleAsync());
         });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task Migrador_InstalaEnBaseVaciaYReejecutaConElMismoHistorial()
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("ear_deploy_empty");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            Assert.Equal(0, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+            var applied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+            Assert.Equal(db.Database.GetMigrations(), applied);
+            Assert.Contains(GlobalEarTags, applied);
+            Assert.Contains(ReservedEarTags, applied);
+            Assert.Equal(0, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+            Assert.Equal(applied, await db.Database.GetAppliedMigrationsAsync());
+
+            await db.GetService<IMigrator>().MigrateAsync(GlobalEarTags);
+            // El ALTER ya se confirmó y el proceso se interrumpió antes de que EF anotara el historial.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM `__EFMigrationsHistory` WHERE MigrationId = {GlobalEarTags}");
+            var recovered = await RunMigrationCommandAsync(db, "--migrate-database");
+            Assert.Equal(0, recovered.ExitCode);
+            Assert.Contains("Historial del índice global recuperado", recovered.Output);
+            Assert.Equal(applied, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(0, await db.Animales.CountAsync());
+            Assert.Equal(0, (await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM AreteReservado").ToListAsync()).Single());
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+        }
+    }
+
+    [MySqlIntegrationFact]
+    public async Task Migrador_RecuperaTablaSinTriggersYConservaLasReservasDespuesDeReejecutar()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            await db.GetService<IMigrator>().MigrateAsync(GlobalEarTags);
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE AreteReservado (
+                    Arete varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL PRIMARY KEY
+                ) ENGINE=InnoDB;
+                """);
+            await db.Database.ExecuteSqlRawAsync("INSERT INTO AreteReservado (Arete) VALUES ('000Á-7'), ('ten-a')");
+            var (preflight, review) = await RunMigrationCommandAsync(db, "--preflight-ear-tags", "--details");
+            Assert.Equal(2, preflight);
+            Assert.Contains("coincidencias con reservas=1", review);
+            Assert.Contains(world.AnimalA.IdAnimal.ToString(), review, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(2, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+            Assert.Contains(GlobalEarTags, await db.Database.GetAppliedMigrationsAsync());
+            Assert.DoesNotContain(ReservedEarTags, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(2, (await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM AreteReservado").ToListAsync()).Single());
+            Assert.Equal(2, await db.Animales.CountAsync());
+
+            // El propietario corrige el caso sintético. El migrador jamás modifica reservas ni bovinos.
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM AreteReservado WHERE Arete = 'ten-a'");
+            var recovered = await RunMigrationCommandAsync(db, "--migrate-database");
+            Assert.Equal(0, recovered.ExitCode);
+            Assert.Contains("Migración de reservas recuperada", recovered.Output);
+            var history = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+            Assert.Equal(db.Database.GetMigrations(), history);
+            Assert.Equal(0, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER TR_Animal_AreteReservado_Update");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM `__EFMigrationsHistory` WHERE MigrationId = {ReservedEarTags}");
+            Assert.Equal(0, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+            Assert.Equal(history, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(new[] { "000Á-7" }, await db.Database.SqlQueryRaw<string>(
+                "SELECT Arete AS Value FROM AreteReservado").ToListAsync());
+            var animals = await db.Animales.AsNoTracking().ToDictionaryAsync(animal => animal.IdAnimal, animal => animal.Arete);
+            Assert.Equal(2, animals.Count);
+            Assert.Equal("TEN-A", animals[world.AnimalA.IdAnimal]);
+            Assert.Equal("TEN-B", animals[world.AnimalB.IdAnimal]);
+
+            var sql = await Assert.ThrowsAsync<MySqlException>(() => db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE Animal SET Arete = ' 000a-7 ' WHERE IdAnimal = {world.AnimalA.IdAnimal}"));
+            Assert.Equal(1644, sql.Number);
+            Assert.Equal("EAR_TAG_RESERVED", sql.Message);
+            var reuse = NewAnimal("000a-7", world.RanchA, world.OwnerA);
+            db.Animales.Add(reuse);
+            var rejectedInsert = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            sql = Assert.IsType<MySqlException>(rejectedInsert.InnerException);
+            Assert.Equal(1644, sql.Number);
+            Assert.Equal("EAR_TAG_RESERVED", sql.Message);
+            Assert.False(await db.Animales.AsNoTracking().AnyAsync(animal => animal.IdAnimal == reuse.IdAnimal));
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task Migrador_RechazaDefinicionesIncompatiblesAunqueSusNombresCoincidan()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER TR_Animal_AreteReservado_Insert");
+            Assert.Equal(1, (await RunMigrationCommandAsync(db, "--migrate-database")).ExitCode);
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER TR_Animal_AreteReservado_Insert BEFORE INSERT ON Animal
+                FOR EACH ROW SET NEW.Arete = NEW.Arete;
+                """);
+            var rejected = await RunMigrationCommandAsync(db, "--migrate-database");
+            Assert.Equal(1, rejected.ExitCode);
+            Assert.Contains("trigger TR_Animal_AreteReservado_Insert", rejected.Output);
+
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER TR_Animal_AreteReservado_Insert");
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE AreteReservado MODIFY Arete varchar(49)
+                    CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL;
+                """);
+            rejected = await RunMigrationCommandAsync(db, "--migrate-database");
+            Assert.Equal(1, rejected.ExitCode);
+            Assert.Contains("AreteReservado tiene una definición incompatible", rejected.Output);
+
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE Animal DROP INDEX IX_Animal_AreteNormalizado,
+                    ADD UNIQUE INDEX IX_Animal_AreteNormalizado (AreteNormalizado(10));
+                """);
+            rejected = await RunMigrationCommandAsync(db, "--migrate-database");
+            Assert.Equal(1, rejected.ExitCode);
+            Assert.Contains("índice global de aretes tiene una definición incompatible", rejected.Output);
+            Assert.Contains(ReservedEarTags, await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(2, await db.Animales.CountAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task AreteGlobal_ConservaTextoYExpedienteAlEditarSinCambiarAreteYTrasladar()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            var db = world.Db;
+            db.UsuarioRanchos.Add(Member(world.OwnerA, world.RanchB, "Admin"));
+            await db.SaveChangesAsync();
+            using var owner = await world.LoginAsync(world.OwnerA, "ear-edit-transfer");
+            var id = Guid.NewGuid();
+            var tag = "000-\t" + string.Concat(Enumerable.Repeat("🐄", 45));
+            using var created = await owner.PostAsJsonAsync("/api/animales", AnimalPayload(world.RanchA, id, $" {tag} "));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+            using var updated = await owner.PutAsJsonAsync($"/api/animales/{id}", AnimalPayload(world.RanchA, id, tag));
+            Assert.Equal(HttpStatusCode.NoContent, updated.StatusCode);
+            var beforeTransfer = await db.Animales.AsNoTracking().SingleAsync(animal => animal.IdAnimal == id);
+            Assert.Equal(tag, beforeTransfer.Arete);
+            Assert.Equal(2, beforeTransfer.VersionRegistro);
+
+            var rejectedId = Guid.NewGuid();
+            var overLimit = NewOperation(world.RanchB, "ear-edit-transfer", "Animal", rejectedId,
+                AnimalPayload(world.RanchB, rejectedId, tag + "A"));
+            using var invalid = await owner.PostAsJsonAsync("/api/sync/operaciones", overLimit);
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            Assert.False(await db.RegistrosSyncServidor.AnyAsync(receipt => receipt.IdOperacion == overLimit.IdOperacion));
+
+            using var transferred = await owner.PostAsJsonAsync("/api/movimientos-animales/traslado-rancho/animal",
+                new { idAnimal = id, idRanchoDestino = world.RanchB.IdRancho, motivo = "Cambio de rancho" });
+            Assert.Equal(HttpStatusCode.OK, transferred.StatusCode);
+            var persisted = await db.Animales.AsNoTracking().SingleAsync(animal => animal.Arete == tag);
+            Assert.Equal(id, persisted.IdAnimal);
+            Assert.Equal(tag, persisted.Arete);
+            Assert.Equal(world.RanchB.IdRancho, persisted.IdRancho);
+            Assert.Equal(3, persisted.VersionRegistro);
+            var movements = await db.MovimientosAnimales.AsNoTracking().Where(item => item.IdAnimal == id)
+                .Select(item => item.Tipo).ToListAsync();
+            Assert.Equal(2, movements.Count);
+            Assert.Contains("Alta", movements);
+            Assert.Contains("Traslado", movements);
+        });
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunMigrationCommandAsync(FarmDbContext db, params string[] args)
+    {
+        using var output = new StringWriter();
+        var exitCode = await DatabaseMigrationCommand.RunAsync(db, args, output, output);
+        return (exitCode, output.ToString());
     }
 
     private static async Task<JsonElement> AssertEarTagUnavailableAsync(HttpResponseMessage response)

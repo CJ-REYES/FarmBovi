@@ -8,6 +8,22 @@ namespace FarmBovi.Api.Migrations;
 [Migration("20261129232000_ReservePurgedAnimalEarTags")]
 public sealed class ReservePurgedAnimalEarTags : Migration
 {
+    internal const string MigrationId = "20261129232000_ReservePurgedAnimalEarTags";
+    internal const string InsertTrigger = "TR_Animal_AreteReservado_Insert";
+    internal const string UpdateTrigger = "TR_Animal_AreteReservado_Update";
+
+    internal const string GuardBody = """
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM `AreteReservado`
+                WHERE `Arete` = CONVERT(TRIM(NEW.`Arete`) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                FOR UPDATE
+            ) THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'EAR_TAG_RESERVED';
+            END IF;
+        END
+        """;
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
@@ -17,8 +33,8 @@ public sealed class ReservePurgedAnimalEarTags : Migration
             ) ENGINE=InnoDB;
             """, suppressTransaction: true);
 
-        AddAnimalGuard(migrationBuilder, "TR_Animal_AreteReservado_Insert", "INSERT");
-        AddAnimalGuard(migrationBuilder, "TR_Animal_AreteReservado_Update", "UPDATE");
+        migrationBuilder.Sql(CreateAnimalGuard(InsertTrigger, "INSERT"), suppressTransaction: true);
+        migrationBuilder.Sql(CreateAnimalGuard(UpdateTrigger, "UPDATE"), suppressTransaction: true);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
@@ -36,17 +52,6 @@ public sealed class ReservePurgedAnimalEarTags : Migration
         migrationBuilder.Sql("DROP TABLE `AreteReservado`;", suppressTransaction: true);
     }
 
-    private static void AddAnimalGuard(MigrationBuilder migrationBuilder, string name, string operation) =>
-        migrationBuilder.Sql($"""
-            CREATE TRIGGER `{name}` BEFORE {operation} ON `Animal` FOR EACH ROW
-            BEGIN
-                IF EXISTS (
-                    SELECT 1 FROM `AreteReservado`
-                    WHERE `Arete` = CONVERT(TRIM(NEW.`Arete`) USING utf8mb4) COLLATE utf8mb4_unicode_ci
-                    FOR UPDATE
-                ) THEN
-                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'EAR_TAG_RESERVED';
-                END IF;
-            END;
-            """, suppressTransaction: true);
+    internal static string CreateAnimalGuard(string name, string operation) =>
+        $"CREATE TRIGGER `{name}` BEFORE {operation} ON `Animal` FOR EACH ROW\n{GuardBody};";
 }

@@ -5,6 +5,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
@@ -82,7 +83,7 @@ function mapBackendAnimalToLocalSynced(
 ): LocalCattle {
   const now = new Date().toISOString();
   const id = existing?.id || remote.idAnimal;
-  const arete = remote.arete?.trim() || existing?.arete || existing?.areteSiniiga || '';
+  const arete = normalizeEarTag(remote.arete) || existing?.arete || existing?.areteSiniiga || '';
   const sexo = remote.sexo?.trim() || existing?.sexo || 'Hembra';
   return {
     id,

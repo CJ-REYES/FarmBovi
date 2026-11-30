@@ -40,6 +40,15 @@ function validInput(overrides: Partial<CattleInput> = {}): CattleInput {
 }
 
 describe('cattle.validation', () => {
+  it('normaliza solo espacios SQL, conserva ceros y cuenta caracteres Unicode', () => {
+    const tag = '000-\t' + '🐄'.repeat(45);
+    const padded = validInput({ arete: ` ${tag} ` });
+    expect(normalizeCattleInput(padded).arete).toBe(tag);
+    expect(validateCattleInput(padded).arete).toBeUndefined();
+    expect(validateCattleInput(validInput({ arete: tag + 'A' })).arete).toMatch(/50/);
+    expect(validateCattleInput(validInput({ arete: '\t\u00a0' })).arete).toBeDefined();
+  });
+
   it('valida correctamente un animal completo conforme al contrato Backend', () => {
     const errors = validateCattleInput(validInput(), {
       ranches,

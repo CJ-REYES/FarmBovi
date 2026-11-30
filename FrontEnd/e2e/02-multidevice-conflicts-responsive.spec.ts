@@ -152,15 +152,15 @@ test.describe('Escenarios D, H y O — Multidispositivo, Resolución de Conflict
       await expect(keepLocalBtn).toBeVisible();
       await keepLocalBtn.click();
 
-      // Esperar a que la operación rebasada se confirme (0 conflictos pendientes y 0 outbox pendiente)
+      // La cola puede parecer vacía antes de que la UI termine de encolar el rebase.
+      await expect.poll(async () => {
+        const animals = await fetchServerAnimals(request, account.token);
+        const resolved = animals.find((a) => a.arete === areteDesktop);
+        return { version: resolved?.versionRegistro, observations: resolved?.observaciones };
+      }, { timeout: 20_000 }).toEqual({ version: 3, observations: 'Edición Móvil Ganadora v3' });
+
       await waitForZeroPendingOutbox(mobilePage, account.idUsuario);
       await expect(mobilePage.getByTestId('panel-conflicts-count')).toHaveText('0');
-
-      // Confirmar en MariaDB que la versión final es v3 con el valor resuelto desde Móvil
-      const finalServerAnimals = await fetchServerAnimals(request, account.token);
-      const resolvedAnimal = finalServerAnimals.find((a) => a.arete === areteDesktop);
-      expect(resolvedAnimal?.versionRegistro).toBe(3);
-      expect(resolvedAnimal?.observaciones).toBe('Edición Móvil Ganadora v3');
     } finally {
       await desktopCtx.close();
       await mobileCtx.close();

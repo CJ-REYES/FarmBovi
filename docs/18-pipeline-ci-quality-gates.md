@@ -64,9 +64,9 @@ flowchart LR
 ### 3.4 `EF Core Migrations & DB Integrity` (`migrations-and-db-integrity`)
 - Restaura herramientas locales (`dotnet tool restore` desde `.config/dotnet-tools.json`, `dotnet-ef 10.0.14`).
 - **Detección de cambios de modelo sin migración**: `dotnet ef migrations has-pending-model-changes --project BackEnd/FarmBovi.Api.csproj --configuration Release --no-build`. Falla inmediatamente si `FarmDbContext` difiere del `FarmDbContextModelSnapshot`.
-- **Generación de script SQL idempotente**: `dotnet ef migrations script --idempotent --output artifacts/migrations/idempotent.sql`.
-- **Validación sobre motor MariaDB 11 real**: ejecuta `DatabaseIntegrityAuditTests`, `MariaDbDatabaseIntegrityIntegrationTests` y `MySqlIntegrationTests` verificando instalación limpia vs. actualización incremental, rollback/reaplicación, restricciones `CHECK` e integridad referencial.
-- **Artefacto**: publica `ef-migrations-sql-and-reports` con `idempotent.sql` y el reporte `.trx`.
+- **Aplicación y segunda ejecución** en servicios reales de MariaDB 11 y MySQL 8.0 con el [migrador del artefacto publicado](04-api-y-datos.md#migraciones-de-despliegue).
+- **Integridad y recuperación** en ambos motores con pruebas de instalación, actualización incremental, historial, definiciones de índice y triggers, reservas y conservación de datos ante colisiones o interrupciones.
+- **Artefacto** `ef-migrations-reports` con un reporte `.trx` por motor.
 
 ### 3.5 `API & Sync Contract Validation` (`contract-validation`)
 - **Contratos Backend**: ejecuta `ApiContractUnificationTests`, `ContractsValidationAndProblemDetailsTests`, `SyncPushAndAuditTests`, `SyncPullTests` y `SyncReconciliationTests` (valida OpenAPI/Swagger v1, ausencia de rutas duplicadas/obsoletas, RFC 7807 `ProblemDetails`, `camelCase`, `X-Api-Contract-Version` y paginación por `cursorOpaco`).
@@ -145,7 +145,8 @@ node scripts/ci/verify-backend-publish.mjs --dir artifacts/backend-publish
 # 4. Migraciones EF Core
 dotnet tool restore
 dotnet ef migrations has-pending-model-changes --project BackEnd/FarmBovi.Api.csproj --configuration Release --no-build
-dotnet ef migrations script --idempotent --project BackEnd/FarmBovi.Api.csproj --configuration Release --no-build --output artifacts/migrations/idempotent.sql
+ConnectionStrings__GanaBivi="<cadena-efimera>" dotnet artifacts/backend-publish/FarmBovi.Api.dll --migrate-database
+ConnectionStrings__GanaBivi="<cadena-efimera>" dotnet artifacts/backend-publish/FarmBovi.Api.dll --migrate-database
 
 # 5. Pruebas Backend (con MariaDB/MySQL real vía FARMBOVI_TEST_CONNECTION)
 FARMBOVI_REQUIRE_REAL_DB=true FARMBOVI_TEST_CONNECTION="<cadena-efimera>" \

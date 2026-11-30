@@ -52,11 +52,7 @@ dotnet user-secrets set --project BackEnd Jwt:Audience 'GanaBivi.Clients'
 
 La migración integrada de sincronización es `20261116232038_AddSincronizacionYAuditoriaModels`. Antes de aplicarla a una base con datos, respalda la base y revisa [la estrategia de migración](sync-push-auditoria.md#estrategia-de-migración-y-reversión-down): convierte claves existentes a GUID y no admite una reversión automática.
 
-```powershell
-dotnet ef database update --project BackEnd --startup-project BackEnd
-```
-
-Al iniciar con `ASPNETCORE_ENVIRONMENT=Development` la API también ejecuta migraciones automáticamente y expone Swagger. En producción hay que aplicar migraciones explícitamente antes del despliegue.
+Para instalación y actualización usa el [procedimiento oficial de migraciones](04-api-y-datos.md#migraciones-de-despliegue). El arranque en `Development` conserva la aplicación automática para desarrollo local y expone Swagger.
 
 ## Cuidado al integrar
 

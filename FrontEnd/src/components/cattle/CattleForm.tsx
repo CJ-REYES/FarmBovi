@@ -544,7 +544,6 @@ export default function CattleForm() {
                   type="text"
                   name="arete"
                   required
-                  maxLength={ANIMAL_FIELD_LIMITS.areteMax}
                   value={formData.arete}
                   onChange={(e) => {
                     setFormData((prev) => ({ ...prev, arete: e.target.value }));
@@ -555,7 +554,7 @@ export default function CattleForm() {
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none"
                 />
                 <p className="text-[11px] text-brand-slate/55">
-                  Debe ser único dentro del mismo rancho (máx. {ANIMAL_FIELD_LIMITS.areteMax} caracteres).
+                  Debe ser único en todo GanaBivi (máx. {ANIMAL_FIELD_LIMITS.areteMax} caracteres).
                 </p>
                 {fieldErrors.arete && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
