@@ -403,16 +403,11 @@ function buildSessionFromLoginResponse(
   };
 }
 
-function buildSessionFromServerInfo(
-  info: SessionInfoResponseDto,
-  existingToken: string
-): AuthSession {
-  const effectiveToken =
-    (typeof info.token === 'string' && info.token.trim().length > 0 ? info.token.trim() : '') ||
-    existingToken;
+function buildSessionFromServerInfo(info: SessionInfoResponseDto): AuthSession {
+  const token = AuthTokenStore.getAccessToken() ?? '';
   return {
-    token: effectiveToken,
-    authMode: effectiveToken ? 'bearer' : 'cookie',
+    token,
+    authMode: token ? 'bearer' : 'cookie',
     expiraEn: info.expiraEn,
     idUsuario: info.idUsuario,
     nombre: info.nombre,
@@ -965,7 +960,6 @@ export const AuthService = {
     const knownRanchIds = offlineSession.ranchos.map((r) => r.idRancho);
 
     try {
-      const activeToken = AuthTokenStore.getAccessToken() ?? '';
       let info: SessionInfoResponseDto | null = null;
       let revokedRanches: string[] = [];
 
@@ -1006,8 +1000,7 @@ export const AuthService = {
             correo: reval.correo,
             ranchos: Array.isArray(reval.ranchos) ? reval.ranchos : [],
             fotoPerfilUrl: offlineSession.fotoPerfilUrl ?? null,
-            configuracion: offlineSession.configuracion,
-            token: activeToken
+            configuracion: offlineSession.configuracion
           };
         }
       } catch (revalErr) {
@@ -1033,7 +1026,7 @@ export const AuthService = {
         return false;
       }
 
-      const refreshed = buildSessionFromServerInfo(info, activeToken);
+      const refreshed = buildSessionFromServerInfo(info);
       needsOnlineRevalidationFlag = false;
       emit(refreshed);
       await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
@@ -1173,7 +1166,7 @@ export const AuthService = {
 
       try {
         const info = await authApi.getSession();
-        const refreshed = buildSessionFromServerInfo(info, local.token);
+        const refreshed = buildSessionFromServerInfo(info);
         emit(refreshed);
         await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
         await this.refreshDownloadedRanchIds();

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { db } from '../../lib/database/db';
@@ -191,7 +191,14 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
       <MemoryRouter initialEntries={['/register']}>
         <Routes>
           <Route path="/register" element={<AuthPage key="register" initialMode="register" />} />
-          <Route path="/login" element={<AuthPage key="login" initialMode="login" />} />
+          <Route
+            path="/login"
+            element={
+              <section aria-label="Ruta de inicio de sesión">
+                <AuthPage key="login" initialMode="login" />
+              </section>
+            }
+          />
           <Route path="/dashboard" element={<div>Panel tras Crear Cuenta</div>} />
         </Routes>
       </MemoryRouter>
@@ -204,13 +211,14 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     await user.click(screen.getByRole('button', { name: /^Crear Cuenta$/i }));
 
     // Debe llevar a Iniciar Sesión y NO entrar directo al dashboard
-    expect(
-      await screen.findByRole('heading', { name: /Inicia sesión en GanaBivi/i })
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      const loginPage = within(screen.getByRole('region', { name: 'Ruta de inicio de sesión' }));
+      expect(loginPage.getByRole('heading', { name: /Inicia sesión en GanaBivi/i })).toBeInTheDocument();
+      expect(loginPage.getByLabelText(/Correo electrónico/i)).toHaveValue('ana@rancho.com');
+      expect(loginPage.getByRole('status')).toHaveTextContent(/Cuenta creada correctamente/i);
+    });
     expect(screen.queryByText('Panel tras Crear Cuenta')).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem('farmbovi_access_token')).toBeNull();
-    expect(screen.getByLabelText(/Correo electrónico/i)).toHaveValue('ana@rancho.com');
-    expect(screen.getByRole('status')).toHaveTextContent(/Cuenta creada correctamente/i);
     expect(captured.user).toEqual({
       nombre: 'Ana Ganadera',
       correo: 'ana@rancho.com',

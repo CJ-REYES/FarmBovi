@@ -73,7 +73,6 @@ export interface SessionInfoResponseDto {
   correo?: string | null;
   fotoPerfilUrl?: string | null;
   configuracion?: UserConfig | null;
-  token?: string | null;
   fechaServidorUtc?: string | null;
   idSesion?: string | null;
   idDispositivoUsuario?: string | null;

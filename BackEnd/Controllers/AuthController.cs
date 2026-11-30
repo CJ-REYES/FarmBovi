@@ -46,7 +46,6 @@ public sealed record SessionInfoResponse(
     string? Correo = null,
     string? FotoPerfilUrl = null,
     UserConfigDto? Configuracion = null,
-    string? Token = null,
     DateTime? FechaServidorUtc = null,
     Guid? IdSesion = null,
     Guid? IdDispositivoUsuario = null,
@@ -137,6 +136,7 @@ public sealed record RevokeDeviceResponse(
 
 [ApiController]
 [Route("api/auth")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class AuthController(
     FarmDbContext db,
     IConfiguration configuration,
@@ -273,7 +273,6 @@ public sealed class AuthController(
             ? DateTimeOffset.FromUnixTimeSeconds(expSeconds).UtcDateTime
             : TokenService.ResolveFallbackExpiration();
 
-        var activeToken = ExtractActiveRequestToken();
         var ranchos = await LoadActiveRanchesAsync(usuario.IdUsuario, ct);
         return Ok(new SessionInfoResponse(
             ExpiraEn: expiraEn,
@@ -285,7 +284,6 @@ public sealed class AuthController(
                 ? photoStorage.ToPublicUrl(usuario.FotoPerfilRuta)
                 : ProfilePhotoStorageService.ToPublicUrlStatic(usuario.FotoPerfilRuta),
             Configuracion: UserConfigDto.ParseOrDefault(usuario.ConfiguracionJson),
-            Token: activeToken,
             FechaServidorUtc: DateTime.UtcNow,
             IdSesion: session?.IdSesion,
             IdDispositivoUsuario: device?.IdDispositivoUsuario,
@@ -747,25 +745,6 @@ public sealed class AuthController(
             IdSesion: created.Session.IdSesion,
             IdDispositivoUsuario: created.Device.IdDispositivoUsuario,
             IdDispositivo: created.Device.IdentificadorCliente);
-    }
-
-    private string? ExtractActiveRequestToken()
-    {
-        var authHeader = Request?.Headers.Authorization.ToString();
-        if (!string.IsNullOrWhiteSpace(authHeader) &&
-            authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-        {
-            var bearer = authHeader["Bearer ".Length..].Trim();
-            if (!string.IsNullOrWhiteSpace(bearer)) return bearer;
-        }
-
-        if (Request?.Cookies.TryGetValue(AuthCookieName, out var cookieToken) == true &&
-            !string.IsNullOrWhiteSpace(cookieToken))
-        {
-            return cookieToken.Trim();
-        }
-
-        return null;
     }
 
     private Task<List<LoginRancho>> LoadActiveRanchesAsync(Guid userId, CancellationToken ct) =>

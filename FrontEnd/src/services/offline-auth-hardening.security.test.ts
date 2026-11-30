@@ -312,13 +312,12 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
       idUsuario: USER_A,
       nombre: 'Usuario A',
       correo: 'a@farmbovi.test',
-      ranchos: [{ idRancho: RANCH_SHARED, nombre: 'Rancho A', rol: 'Propietario' }],
-      token: freshJwt
+      ranchos: [{ idRancho: RANCH_SHARED, nombre: 'Rancho A', rol: 'Propietario' }]
     });
 
     const restored = await AuthService.bootstrapSession();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
-    expect(restored?.idUsuario).toBe(USER_A);
+    expect(restored).toMatchObject({ idUsuario: USER_A, authMode: 'bearer', token: freshJwt });
     expect(AuthTokenStore.getAccessToken()).toBe(freshJwt);
 
     // Escenario B: JWT expirado sin refresh token -> cierra sesión pero conserva Outbox pendiente

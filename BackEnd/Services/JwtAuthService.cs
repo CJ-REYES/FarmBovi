@@ -199,20 +199,16 @@ public sealed class CorsOriginEvaluator
         if (string.IsNullOrWhiteSpace(origin)) return false;
         var normalized = origin.Trim().TrimEnd('/');
 
+        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0)
+            return false;
+
         if (_explicitOrigins.Contains(normalized))
             return true;
 
         if (!_allowLocalNetworkOrigins)
             return false;
-
-        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
-            return false;
-
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
 
         if (uri.IsLoopback)
             return true;
@@ -381,32 +377,30 @@ public static class FarmBoviAuthSetup
                                   HttpMethods.IsPatch(method) ||
                                   HttpMethods.IsDelete(method);
 
-            if (isCookieAuth && isStateChanging &&
-                context.Request.Headers.TryGetValue("Origin", out var originValues))
+            if (isCookieAuth && isStateChanging && context.User.Identity?.IsAuthenticated == true)
             {
-                var origin = originValues.ToString().Trim().TrimEnd('/');
-                if (!string.IsNullOrWhiteSpace(origin))
-                {
-                    var expectedSameOrigin = $"{context.Request.Scheme}://{context.Request.Host}";
-                    var evaluator = context.RequestServices.GetService<CorsOriginEvaluator>();
-                    var isAllowed = string.Equals(origin, expectedSameOrigin, StringComparison.OrdinalIgnoreCase) ||
-                                    (evaluator?.IsOriginAllowed(origin) ?? false);
+                var origins = context.Request.Headers.Origin;
+                var expectedSameOrigin = $"{context.Request.Scheme}://{context.Request.Host}";
+                var evaluator = context.RequestServices.GetService<CorsOriginEvaluator>();
+                var origin = origins.Count == 1 ? origins[0] : null;
+                var isAllowed = origin is not null && !origin.Contains(',') &&
+                                (string.Equals(origin, expectedSameOrigin, StringComparison.OrdinalIgnoreCase) ||
+                                 (evaluator?.IsOriginAllowed(origin) ?? false));
 
-                    if (!isAllowed)
-                    {
-                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                        context.Response.ContentType = "application/problem+json; charset=utf-8";
-                        var problem = CreateAuthProblemDetails(
-                            context,
-                            StatusCodes.Status403Forbidden,
-                            title: "Origen no permitido.",
-                            detail: "La solicitud autenticada por cookie proviene de un origen no autorizado.",
-                            errorCode: "AUTH_CSRF_ORIGIN_MISMATCH");
-                        await context.Response.WriteAsync(
-                            JsonSerializer.Serialize(problem, ProblemJsonOptions),
-                            context.RequestAborted);
-                        return;
-                    }
+                if (!isAllowed)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    context.Response.ContentType = "application/problem+json; charset=utf-8";
+                    var problem = CreateAuthProblemDetails(
+                        context,
+                        StatusCodes.Status403Forbidden,
+                        title: "Origen no permitido.",
+                        detail: "La solicitud autenticada por cookie requiere un origen autorizado.",
+                        errorCode: "AUTH_CSRF_ORIGIN_MISMATCH");
+                    await context.Response.WriteAsync(
+                        JsonSerializer.Serialize(problem, ProblemJsonOptions),
+                        context.RequestAborted);
+                    return;
                 }
             }
 

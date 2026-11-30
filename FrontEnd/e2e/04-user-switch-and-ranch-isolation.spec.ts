@@ -1,11 +1,44 @@
 import { test, expect } from '@playwright/test';
 import {
   E2E_API_URL,
+  fetchServerAnimals,
   loginViaUi,
   provisionIsolatedAccount,
   readUserIndexedDb,
   waitForZeroPendingOutbox
 } from './support/e2e-helpers';
+
+test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la PWA', async ({ context, page, request }) => {
+  const user = await provisionIsolatedAccount(request, { prefix: 'cookie-reopen' });
+  await loginViaUi(page, user.correo, user.contrasena);
+  await page.close();
+
+  const reopened = await context.newPage();
+  const sessionResponse = reopened.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/session' && response.request().method() === 'GET'
+  );
+  await reopened.goto('/dashboard');
+  const session = await sessionResponse;
+  expect(session.status()).toBe(200);
+  expect(await session.request().headerValue('authorization')).toBeNull();
+  const sessionInfo = await session.json();
+  expect(sessionInfo).toMatchObject({ idUsuario: user.idUsuario });
+  expect(sessionInfo).not.toHaveProperty('token');
+  await expect(reopened.getByRole('heading', { name: /Resumen del Rancho/i })).toBeVisible();
+
+  const arete = `COOKIE-${Date.now()}`;
+  await reopened.goto('/cattle/new');
+  await reopened.locator('#cattle-arete').fill(arete);
+  await reopened.locator('#cattle-sexo').selectOption('Hembra');
+  await reopened.locator('#cattle-raza-select').selectOption('Angus');
+  await reopened.getByRole('button', { name: /Registrar Animal/i }).click();
+  await reopened.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+  const idAnimal = new URL(reopened.url()).pathname.split('/').at(-1);
+  await expect.poll(async () =>
+    (await fetchServerAnimals(request, user.token)).find((animal) => animal.arete === arete)
+  ).toMatchObject({ idAnimal, idRancho: user.idRancho });
+  await waitForZeroPendingOutbox(reopened, user.idUsuario);
+});
 
 test.describe('Escenario I — Cambio de Usuario y Aislamiento Estricto por Rancho', () => {
   test('I: cambiar de usuario aísla IndexedDB por cuenta, impide ver datos ajenos y bloquea acceso cruzado con HTTP 403', async ({

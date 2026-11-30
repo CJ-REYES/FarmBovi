@@ -299,7 +299,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     expect(AuthService.getActiveRanchId()).toBe(RANCH_B);
   });
 
-  it('navegador móvil: restaura sesión tras perder sessionStorage, recupera Bearer en /auth/session, crea ranchos y descarga binarios autenticados; UUID funciona sin crypto.randomUUID', async () => {
+  it('navegador móvil: restaura la sesión por cookie tras perder sessionStorage, crea ranchos y descarga binarios autenticados; UUID funciona sin crypto.randomUUID', async () => {
     Object.defineProperty(window.navigator, 'userAgentData', {
       configurable: true,
       value: { platform: 'Android', mobile: true }
@@ -328,26 +328,25 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     );
     window.sessionStorage.clear();
 
-    const recoveredJwt = buildUnsignedTestJwt(3600);
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes('/auth/session')) {
         expect(init?.credentials).toBe('include');
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
         return new Response(
           JSON.stringify({
             expiraEn: new Date(Date.now() + 3600_000).toISOString(),
             idUsuario: USER_ID,
             nombre: 'Usuario Móvil',
             correo: 'movil@farmbovi.mx',
-            ranchos: [{ idRancho: RANCH_A, nombre: 'Rancho Móvil', rol: 'Admin' }],
-            token: recoveredJwt
+            ranchos: [{ idRancho: RANCH_A, nombre: 'Rancho Móvil', rol: 'Admin' }]
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
       if (url.includes('/ranchos') && init?.method === 'POST') {
-        const headers = init.headers as Record<string, string>;
-        expect(headers.Authorization).toBe(`Bearer ${recoveredJwt}`);
+        expect(init.credentials).toBe('include');
+        expect(new Headers(init.headers).has('Authorization')).toBe(false);
         const body = JSON.parse(String(init.body)) as {
           idRancho: string;
           nombre: string;
@@ -364,8 +363,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
         );
       }
       if (url.includes('/media/archivos/')) {
-        const headers = init?.headers as Record<string, string>;
-        expect(headers.Authorization).toBe(`Bearer ${recoveredJwt}`);
+        expect(init?.credentials).toBe('include');
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
         return new Response(new Blob(['img-bytes'], { type: 'image/png' }), { status: 200 });
       }
       return new Response(JSON.stringify([]), {
@@ -375,9 +374,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     });
 
     const restored = await AuthService.bootstrapSession();
-    expect(restored?.authMode).toBe('bearer');
-    expect(restored?.token).toBe(recoveredJwt);
-    expect(AuthTokenStore.getAccessToken()).toBe(recoveredJwt);
+    expect(restored).toMatchObject({ authMode: 'cookie', token: '' });
+    expect(AuthTokenStore.getAccessToken()).toBeNull();
     expect(hasActiveAuthSession()).toBe(true);
 
     // Crear rancho en móvil ahora se sincroniza online en vez de responder "Inicia sesión"
@@ -388,7 +386,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     });
     expect(ranchResult.synced).toBe(true);
 
-    // Descarga binaria protegida (BlobImage / PDF) adjunta Authorization: Bearer
+    // La descarga binaria protegida conserva la sesión de la PWA.
     const blob = await apiFetchBlob('/api/media/archivos/12345/contenido');
     expect(blob.size).toBeGreaterThan(0);
     expect(fetchSpy).toHaveBeenCalled();

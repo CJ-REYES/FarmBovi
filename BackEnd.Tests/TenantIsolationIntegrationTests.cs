@@ -8,6 +8,7 @@ using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Migrations;
 using FarmBovi.Api.Models;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -23,6 +24,85 @@ public sealed class TenantIsolationIntegrationTests
     private const string BeforeGlobalEarTags = "20261129070643_HardenDatabaseIntegrityAndAudit";
     private const string GlobalEarTags = "20261129224724_EnforceGlobalAnimalEarTag";
     private const string ReservedEarTags = "20261129232000_ReservePurgedAnimalEarTags";
+
+    [MySqlIntegrationFact]
+    public async Task SesionCookieHttpOnly_NoExponeCredencialesYExigeOrigenEnEscrituras()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var cookieClient = world.Api.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost")
+            });
+            using var login = await cookieClient.PostAsJsonAsync("/api/auth/login",
+                new { correo = world.OwnerA.Correo, contrasena = Password, idDispositivo = "cookie-session" });
+            Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+            Assert.True(login.Headers.CacheControl?.NoStore);
+            var cookie = Assert.Single(login.Headers.GetValues("Set-Cookie"));
+            Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+            var credentials = (await login.Content.ReadFromJsonAsync<LoginResponse>())!;
+
+            using var session = await cookieClient.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+            Assert.True(session.Headers.CacheControl?.NoStore);
+            var sessionBody = await session.Content.ReadAsStringAsync();
+            Assert.DoesNotContain(credentials.Token, sessionBody, StringComparison.Ordinal);
+            Assert.DoesNotContain(credentials.RefreshToken!, sessionBody, StringComparison.Ordinal);
+            using var sessionJson = JsonDocument.Parse(sessionBody);
+            Assert.False(sessionJson.RootElement.TryGetProperty("token", out _));
+            Assert.Equal(world.OwnerA.IdUsuario, sessionJson.RootElement.GetProperty("idUsuario").GetGuid());
+
+            using var bearer = world.Api.CreateClient();
+            bearer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credentials.Token);
+            using var bearerRead = await bearer.GetAsync("/api/ranchos");
+            Assert.Equal(HttpStatusCode.OK, bearerRead.StatusCode);
+            var lotName = $"Lote de sesión {Guid.NewGuid():N}";
+
+            async Task<HttpResponseMessage> CreateLotAsync(HttpClient client, params string[] origins)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, "/api/lotes")
+                {
+                    Content = JsonContent.Create(new { idRancho = world.RanchA.IdRancho, nombre = lotName, estado = "Activo" })
+                };
+                if (origins.Length > 0)
+                    request.Headers.Add("Origin", origins);
+                return await client.SendAsync(request);
+            }
+
+            string[][] invalidOrigins = [[], ["null"], ["https://unapproved.example"], ["https://localhost", "https://unapproved.example"]];
+            foreach (var origins in invalidOrigins)
+            {
+                using var denied = await CreateLotAsync(cookieClient, origins);
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                using var problem = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+                Assert.Equal("AUTH_CSRF_ORIGIN_MISMATCH", problem.RootElement.GetProperty("errorCode").GetString());
+            }
+            Assert.False(await world.Db.Lotes.AnyAsync(lot => lot.Nombre == lotName));
+
+            using var created = await CreateLotAsync(cookieClient, "https://localhost");
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var persisted = await world.Db.Lotes.AsNoTracking().SingleAsync(lot => lot.Nombre == lotName);
+            Assert.Equal(world.OwnerA.IdUsuario, persisted.IdAutor);
+            Assert.Equal(world.RanchA.IdRancho, persisted.IdRancho);
+
+            using var revalidated = await bearer.PostAsJsonAsync("/api/auth/revalidate", new { idDispositivo = "cookie-session" });
+            Assert.Equal(HttpStatusCode.OK, revalidated.StatusCode);
+
+            using var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout");
+            logout.Headers.Add("Origin", "http://localhost:5173");
+            using var loggedOut = await cookieClient.SendAsync(logout);
+            Assert.Equal(HttpStatusCode.OK, loggedOut.StatusCode);
+            Assert.True(loggedOut.Headers.CacheControl?.NoStore);
+            var sessionId = credentials.IdSesion;
+            Assert.Equal("Revocada", await world.Db.SesionesDispositivo.AsNoTracking()
+                .Where(deviceSession => deviceSession.IdSesion == sessionId)
+                .Select(deviceSession => deviceSession.Estado)
+                .SingleAsync());
+            using var revoked = await bearer.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+        });
+    }
 
     [MySqlIntegrationFact]
     public async Task AreteReservado_ImpideReutilizarTrasLaPurgaPorRestSyncYSql()

@@ -36,11 +36,13 @@ export async function provisionIsolatedAccount(
   const idDispositivo = `e2e-provision-${unique}`;
 
   const regRes = await request.post(`${E2E_API_URL}/api/auth/register`, {
+    headers: { Origin: E2E_APP_URL },
     data: { nombre, correo, contrasena }
   });
   expect(regRes.status(), `POST /api/auth/register failed: ${await regRes.text()}`).toBe(201);
 
   const loginRes = await request.post(`${E2E_API_URL}/api/auth/login`, {
+    headers: { Origin: E2E_APP_URL },
     data: { correo, contrasena, idDispositivo }
   });
   expect(loginRes.status(), `POST /api/auth/login failed: ${await loginRes.text()}`).toBe(200);

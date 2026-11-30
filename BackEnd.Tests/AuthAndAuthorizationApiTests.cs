@@ -419,44 +419,16 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SesionCookieHttpOnly_RecuperaTokenEnGetSessionYBloqueaCsrfDeOrigenNoAutorizado()
+    public async Task CookieExpirada_ConservaElDesafioDeAutenticacionEnUnaEscritura()
     {
-        var anon = Client();
-        var loginRes = await anon.PostAsJsonAsync("/api/auth/login", new
-        {
-            correo = "admina@farmbovi.test",
-            contrasena = Password
-        });
-        Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
-        Assert.True(loginRes.Headers.TryGetValues("Set-Cookie", out var setCookies));
-        var cookiePair = setCookies.First(c => c.StartsWith("farmbovi_auth=", StringComparison.OrdinalIgnoreCase)).Split(';', 2)[0];
-
-        // 1. Restaurar sesión solo con cookie devuelve token vigente para recuperar Authorization: Bearer
-        var cookieClient = _factory.CreateClient();
-        var sessionReq = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
-        sessionReq.Headers.Add("Cookie", cookiePair);
-        var sessionRes = await cookieClient.SendAsync(sessionReq);
-        Assert.Equal(HttpStatusCode.OK, sessionRes.StatusCode);
-        using var sessionDoc = JsonDocument.Parse(await sessionRes.Content.ReadAsStringAsync());
-        var recoveredToken = sessionDoc.RootElement.GetProperty("token").GetString();
-        Assert.False(string.IsNullOrWhiteSpace(recoveredToken));
-
-        // 2. El token recuperado autentica correctamente peticiones Bearer posteriores
-        var bearerClient = _factory.CreateClient();
-        bearerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", recoveredToken);
-        Assert.Equal(HttpStatusCode.OK, (await bearerClient.GetAsync("/api/ranchos")).StatusCode);
-
-        // 3. Mutación usando SOLO cookie desde un Origin malicioso -> 403 AUTH_CSRF_ORIGIN_MISMATCH
-        var csrfReq = new HttpRequestMessage(HttpMethod.Post, "/api/lotes")
-        {
-            Content = JsonContent.Create(new { idRancho = _ranchA, nombre = "Lote CSRF", estado = "Activo" })
-        };
-        csrfReq.Headers.Add("Cookie", cookiePair);
-        csrfReq.Headers.Add("Origin", "https://evil.example");
-        var csrfRes = await cookieClient.SendAsync(csrfReq);
-        Assert.Equal(HttpStatusCode.Forbidden, csrfRes.StatusCode);
-        using var csrfDoc = JsonDocument.Parse(await csrfRes.Content.ReadAsStringAsync());
-        Assert.Equal("AUTH_CSRF_ORIGIN_MISMATCH", csrfDoc.RootElement.GetProperty("errorCode").GetString());
+        using var client = Client();
+        var token = FarmBoviApiFactory.CreateToken(_adminA, expires: DateTime.UtcNow.AddMinutes(-5));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/lotes");
+        request.Headers.Add("Cookie", $"farmbovi_auth={token}");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("AUTH_TOKEN_EXPIRED", problem.RootElement.GetProperty("errorCode").GetString());
     }
 
     [Theory]
