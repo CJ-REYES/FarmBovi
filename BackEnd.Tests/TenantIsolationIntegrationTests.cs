@@ -21,6 +21,34 @@ public sealed class TenantIsolationIntegrationTests
     private const string Password = "PruebaAislamiento123!";
 
     [MySqlIntegrationFact]
+    public async Task AreteReservado_ImpideReutilizarTrasLaPurgaPorRestSyncYSql()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            await world.Db.Database.ExecuteSqlRawAsync("INSERT INTO `AreteReservado` (`Arete`) VALUES ('TEN-A')");
+            await world.Db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM `Animal` WHERE `IdAnimal` = {world.AnimalA.IdAnimal}");
+
+            using var owner = await world.LoginAsync(world.OwnerB, "reserved-tag-b");
+            var attemptedId = Guid.NewGuid();
+            using var rest = await owner.PostAsJsonAsync("/api/animales", AnimalPayload(world.RanchB, attemptedId, " ten-a "));
+            await AssertEarTagUnavailableAsync(rest);
+
+            using var push = await owner.PostAsJsonAsync("/api/sync/operaciones",
+                NewOperation(world.RanchB, "reserved-tag-b", "Animal", attemptedId,
+                    AnimalPayload(world.RanchB, attemptedId, "TEN-A")));
+            await AssertEarTagUnavailableAsync(push);
+
+            var sql = await Assert.ThrowsAsync<MySqlException>(() => world.Db.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE `Animal` SET `Arete` = ' Ten-A ' WHERE `IdAnimal` = {world.AnimalB.IdAnimal}"));
+            Assert.Equal(1644, sql.Number);
+            Assert.Equal("EAR_TAG_RESERVED", sql.Message);
+            Assert.False(await world.Db.Animales.AnyAsync(animal => animal.IdAnimal == attemptedId));
+            Assert.Equal(1, await world.Db.Animales.CountAsync());
+        });
+    }
+
+    [MySqlIntegrationFact]
     public async Task AreteGlobal_AltasConcurrentesEntreRestYSyncPersistenUnSoloBovino()
     {
         await WithTenantsAsync(async world =>

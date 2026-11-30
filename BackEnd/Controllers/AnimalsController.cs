@@ -95,7 +95,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
 
         var validationError = await validator.ValidateAnimalAsync(item, ct);
         if (validationError is not null) return this.ValidationError(validationError);
-        if (await AnimalEarTag.IsAssignedToAnotherAsync(db, item.Arete, id, ct))
+        if (await AnimalEarTag.IsUnavailableAsync(db, item.Arete, id, ct))
             return this.EarTagUnavailable();
 
         await using var tx = db.Database.IsRelational()
@@ -142,7 +142,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
                 return this.IdentifierUnavailable();
             }
 
-            return AnimalEarTag.IsUniqueIndexViolation(ex)
+            return AnimalEarTag.IsAvailabilityViolation(ex)
                 ? this.EarTagUnavailable()
                 : this.ConflictProblem("No se pudo guardar el animal por una restricción de integridad.");
         }
@@ -197,7 +197,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         };
         var validationError = await validator.ValidateAnimalAsync(candidate, ct);
         if (validationError is not null) return this.ValidationError(validationError);
-        if (await AnimalEarTag.IsAssignedToAnotherAsync(db, candidate.Arete, id, ct))
+        if (await AnimalEarTag.IsUnavailableAsync(db, candidate.Arete, id, ct))
             return this.EarTagUnavailable();
 
         await using var tx = db.Database.IsRelational()
@@ -269,7 +269,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         catch (DbUpdateException ex)
         {
             if (tx is not null) await tx.RollbackAsync(ct);
-            return AnimalEarTag.IsUniqueIndexViolation(ex)
+            return AnimalEarTag.IsAvailabilityViolation(ex)
                 ? this.EarTagUnavailable()
                 : this.ConflictProblem("No se pudo guardar el animal por una restricción de integridad.");
         }

@@ -36,5 +36,11 @@ HAVING COUNT(*) > 1;
 
 La revisión incluye las bajas lógicas. Cada corrección histórica requiere identificar el bovino y confirmar el arete con respaldo de trazabilidad. El resultado de una colisión para el cliente revela solo la indisponibilidad del valor consultado. La PWA bloquea duplicados conocidos en su réplica. Las colisiones con ranchos ajenos o cambios de otros dispositivos se resuelven en el servidor al sincronizar. [Contrato API v1](15-contrato-oficial-api-v1.md)
 
+### Reserva tras una purga autorizada
+
+La migración `ReservePurgedAnimalEarTags` crea `AreteReservado`. La tabla guarda únicamente el valor reservado. El backend consulta esa tabla y las restricciones de inserción y edición impiden reutilizar el valor aun mediante SQL directo. La reserva y la eliminación de los expedientes deben confirmarse en una misma transacción. La reversión de la migración se detiene mientras haya reservas.
+
+La réplica offline recibe marcadores de eliminación con UUID, versión y rancho para retirar los registros purgados al sincronizar. Los marcadores omiten el contenido del expediente.
+
 ## Decisiones todavía no formalizadas
 La fuente no define por completo la política de conflictos, contrato Push/Pull, autenticación, carga multimedia, proveedor/contrato IA ni retención de datos locales. Deben resolverse antes de declarar el sistema listo para producción.

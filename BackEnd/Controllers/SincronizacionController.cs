@@ -760,7 +760,7 @@ public sealed partial class SincronizacionController(
                 return await BuildIdempotentResultAsync(concurrentOp, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
             }
 
-            if (entidadNueva is Animal && AnimalEarTag.IsUniqueIndexViolation(ex))
+            if (entidadNueva is Animal && AnimalEarTag.IsAvailabilityViolation(ex))
                 return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
 
             logger?.LogWarning(
@@ -962,7 +962,7 @@ public sealed partial class SincronizacionController(
                 return postUpdateIsolation;
             }
 
-            if (existente is Animal animal && await AnimalEarTag.IsAssignedToAnotherAsync(db, animal.Arete, idRegistro, ct))
+            if (existente is Animal animal && await AnimalEarTag.IsUnavailableAsync(db, animal.Arete, idRegistro, ct))
             {
                 if (tx is not null) await tx.RollbackAsync(ct);
                 db.ChangeTracker.Clear();
@@ -1075,7 +1075,7 @@ public sealed partial class SincronizacionController(
                 return await BuildIdempotentResultAsync(concurrentOp, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
             }
 
-            if (existente is Animal && AnimalEarTag.IsUniqueIndexViolation(ex))
+            if (existente is Animal && AnimalEarTag.IsAvailabilityViolation(ex))
                 return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
 
             logger?.LogWarning(
@@ -1785,7 +1785,7 @@ public sealed partial class SincronizacionController(
         switch (entidadNueva)
         {
             case Animal a:
-                if (await AnimalEarTag.IsAssignedToAnotherAsync(db, a.Arete, idRegistro, ct))
+                if (await AnimalEarTag.IsUnavailableAsync(db, a.Arete, idRegistro, ct))
                     return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
                 break;
             case Lote l:

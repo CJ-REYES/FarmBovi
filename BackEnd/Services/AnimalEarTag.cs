@@ -15,21 +15,25 @@ internal static class AnimalEarTag
 
     public static string Normalize(string? tag) => tag?.Trim() ?? string.Empty;
 
-    public static Task<bool> IsAssignedToAnotherAsync(
+    public static async Task<bool> IsUnavailableAsync(
         FarmDbContext db, string normalizedTag, Guid animalId, CancellationToken ct)
     {
         var others = db.Animales.AsNoTracking().Where(a => a.IdAnimal != animalId);
         if (db.Database.IsRelational())
         {
-            return others.AnyAsync(a => EF.Property<string>(a, NormalizedColumn) == normalizedTag, ct);
+            var reserved = await db.Database.SqlQuery<int>(
+                $"SELECT 1 AS `Value` FROM `AreteReservado` WHERE `Arete` = {normalizedTag}").AnyAsync(ct);
+            return reserved || await others.AnyAsync(a => EF.Property<string>(a, NormalizedColumn) == normalizedTag, ct);
         }
 
-        return others.AnyAsync(
+        return await others.AnyAsync(
             a => string.Equals(a.Arete.Trim(), normalizedTag, StringComparison.OrdinalIgnoreCase), ct);
     }
 
-    public static bool IsUniqueIndexViolation(DbUpdateException error) =>
-        error.InnerException is MySqlException { Number: 1062 } cause &&
-        (cause.Message.EndsWith($"'{UniqueIndex}'", StringComparison.OrdinalIgnoreCase) ||
-         cause.Message.EndsWith($".{UniqueIndex}'", StringComparison.OrdinalIgnoreCase));
+    public static bool IsAvailabilityViolation(DbUpdateException error) =>
+        error.InnerException is MySqlException cause &&
+        (cause.Number == 1644 && cause.Message == "EAR_TAG_RESERVED" ||
+         cause.Number == 1062 &&
+         (cause.Message.EndsWith($"'{UniqueIndex}'", StringComparison.OrdinalIgnoreCase) ||
+          cause.Message.EndsWith($".{UniqueIndex}'", StringComparison.OrdinalIgnoreCase)));
 }
