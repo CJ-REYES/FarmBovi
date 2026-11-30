@@ -26,6 +26,29 @@ public sealed class TenantIsolationIntegrationTests
     private const string ReservedEarTags = "20261129232000_ReservePurgedAnimalEarTags";
 
     [MySqlIntegrationFact]
+    public async Task JwtLegado_ExigeQueLaCuentaSigaActivaEnTodasLasRutasProtegidas()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            using var legacy = world.Api.CreateClient();
+            legacy.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                "Bearer", FarmBoviApiFactory.CreateToken(world.OwnerA.IdUsuario));
+            using var active = await legacy.GetAsync("/api/auth/security-events");
+            Assert.Equal(HttpStatusCode.OK, active.StatusCode);
+
+            world.OwnerA.Estado = "Inactivo";
+            await world.Db.SaveChangesAsync();
+            foreach (var route in new[] { "/api/auth/security-events", "/api/auth/sessions", "/api/ranchos" })
+            {
+                using var inactive = await legacy.GetAsync(route);
+                Assert.Equal(HttpStatusCode.Unauthorized, inactive.StatusCode);
+                using var problem = JsonDocument.Parse(await inactive.Content.ReadAsStringAsync());
+                Assert.Equal("AUTH_ACCOUNT_INACTIVE", problem.RootElement.GetProperty("errorCode").GetString());
+            }
+        });
+    }
+
+    [MySqlIntegrationFact]
     public async Task SesionCookieHttpOnly_NoExponeCredencialesYExigeOrigenEnEscrituras()
     {
         await WithTenantsAsync(async world =>

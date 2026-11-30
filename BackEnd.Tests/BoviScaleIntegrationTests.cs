@@ -475,14 +475,16 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, anonRes.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
-        // 2. Usuario inactivo -> 404
+        // 2. Usuario inactivo -> 401 antes de consultar el animal o llamar a Python
         var inactiveRes = await Client(_userInactive).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaA1
         });
-        Assert.Equal(HttpStatusCode.NotFound, inactiveRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, inactiveRes.StatusCode);
+        using var inactiveProblem = JsonDocument.Parse(await inactiveRes.Content.ReadAsStringAsync());
+        Assert.Equal("AUTH_ACCOUNT_INACTIVE", inactiveProblem.RootElement.GetProperty("errorCode").GetString());
 
         // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 404
         var crossRanchRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new

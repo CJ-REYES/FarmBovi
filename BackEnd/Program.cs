@@ -90,7 +90,8 @@ builder.Services.AddSwaggerGen(options =>
 builder.Services.AddProblemDetails();
 builder.Services.AddHttpContextAccessor();
 
-builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration);
+var secureDeployment = !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing");
+builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration, secureDeployment);
 builder.Services.AddFarmBoviRateLimits();
 var trustedProxyAddresses = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
 builder.Services.PostConfigure<ForwardedHeadersOptions>(options =>
@@ -130,9 +131,8 @@ builder.Services.AddDbContext<FarmDbContext>(ConfigureDatabase);
 builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-var allowLocalNetworkOrigins = builder.Configuration.GetValue(
-    "Cors:AllowLocalNetworkOrigins",
-    builder.Environment.IsDevelopment());
+var allowLocalNetworkOrigins = builder.Environment.IsDevelopment() &&
+    builder.Configuration.GetValue("Cors:AllowLocalNetworkOrigins", true);
 
 var corsOriginEvaluator = new CorsOriginEvaluator(
     allowedOrigins,
@@ -144,8 +144,10 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
     if (corsOriginEvaluator.HasAnyRule)
     {
         policy.SetIsOriginAllowed(corsOriginEvaluator.IsOriginAllowed)
-            .AllowAnyHeader()
-            .AllowAnyMethod()
+            .WithHeaders(
+                "Accept", "Authorization", "Content-Type", "If-Match", "X-Device-Id",
+                "X-Idempotency-Key", "X-Batch-Idempotency-Keys")
+            .WithMethods(HttpMethods.Get, HttpMethods.Head, HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete)
             .AllowCredentials()
             .WithExposedHeaders("WWW-Authenticate", "Retry-After", "X-Api-Contract-Version");
     }

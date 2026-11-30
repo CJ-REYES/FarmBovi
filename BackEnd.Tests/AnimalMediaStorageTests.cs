@@ -370,10 +370,10 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Conflict, (await clientB.PostAsync("/api/media/archivos", idempProbe)).StatusCode);
         }
 
-        // 4. Usuario inactivo -> 404 para recursos concretos
-        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        // 4. Usuario inactivo -> 401 antes de consultar o modificar recursos
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
 
         // 5. Usuario miembro de ambos ranchos enviando incoherencia (animal de Rancho A con idRancho = Rancho B) -> 400 BadRequest
         using (var mismatchForm = BuildUploadForm(ValidPngBytes, "mismatch.png", "image/png", idAnimal: _animalA1, idRancho: _ranchB))

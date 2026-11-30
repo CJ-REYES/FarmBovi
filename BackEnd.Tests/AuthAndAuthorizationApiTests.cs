@@ -408,9 +408,9 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     [Fact]
     public async Task UsuarioInactivo_NoPuedeConsultarNiEditarSuPerfilEnUsuariosMe()
     {
-        var inactiveClient = Client(_inactive);
-        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.GetAsync("/api/usuarios/me")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.PutAsJsonAsync("/api/usuarios/me", new
+        using var inactiveClient = Client(_inactive);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await inactiveClient.GetAsync("/api/usuarios/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await inactiveClient.PutAsJsonAsync("/api/usuarios/me", new
         {
             nombre = "Intento",
             correo = "inactivo@farmbovi.test"
@@ -442,12 +442,35 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/login");
         preflight.Headers.Add("Origin", origin);
         preflight.Headers.Add("Access-Control-Request-Method", "POST");
-        preflight.Headers.Add("Access-Control-Request-Headers", "authorization,content-type");
+        preflight.Headers.Add("Access-Control-Request-Headers",
+            "authorization,content-type,if-match,x-device-id,x-idempotency-key,x-batch-idempotency-keys");
 
         var response = await client.SendAsync(preflight);
         var hasAllowOrigin = response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values) &&
                              values.Contains(origin);
         Assert.Equal(shouldAllow, hasAllowOrigin);
+        if (shouldAllow)
+        {
+            var allowedHeaders = string.Join(",", response.Headers.GetValues("Access-Control-Allow-Headers"));
+            Assert.Contains("If-Match", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Device-Id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Idempotency-Key", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Batch-Idempotency-Keys", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task Cors_LaPermisividadLanDeDesarrolloNoSeActivaEnOtrosEntornos()
+    {
+        using var api = _factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("Cors:AllowLocalNetworkOrigins", "true"));
+        using var client = api.CreateClient();
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/login");
+        preflight.Headers.Add("Origin", "http://192.168.1.25:5173");
+        preflight.Headers.Add("Access-Control-Request-Method", "POST");
+        preflight.Headers.Add("Access-Control-Request-Headers", "content-type");
+        using var response = await client.SendAsync(preflight);
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
     }
 
     [Fact]
