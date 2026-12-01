@@ -251,7 +251,6 @@ test('la PWA hidrata 450 expedientes, exporta y sincroniza trabajo offline', asy
     .toEqual(queued.map((row) => row.idOperacion).sort());
   await measure('syncMs', async () => {
     await setNetworkOnlineState(context, [reopened], true);
-    await triggerManualSyncUi(reopened);
     await waitForZeroPendingOutbox(reopened, account.idUsuario, 60_000);
     const confirmed = (await local(reopened)).outbox;
     expect(confirmed.filter((row) => row.estado === 'confirmed')).toHaveLength(4);
@@ -273,7 +272,6 @@ test('la PWA hidrata 450 expedientes, exporta y sincroniza trabajo offline', asy
     const second = await verificationClient.newPage();
     await loginViaUi(second, credential.correo, credential.contrasena);
     await second.getByLabel('Seleccionar rancho activo').selectOption(secondId);
-    await triggerManualSyncUi(second);
     const operations = queued.filter((row) => row.entidad !== 'media')
       .map((row) => ({ entity: String(row.entidad), id: String(row.idEntidad) }));
     await expect.poll(async () => {
