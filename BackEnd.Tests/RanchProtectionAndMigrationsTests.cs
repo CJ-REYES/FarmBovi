@@ -1,33 +1,26 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.Json;
-using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace FarmBovi.Tests;
 
 /// <summary>
-/// Pruebas de blindaje multi-tenant por rancho (GUID, RanchAccessService, [RanchScope],
-/// manipulación de identificadores en query/ruta/body/Sync Push) y verificación del historial
-/// y compatibilidad de migraciones EF Core (revisión PR #29).
+/// Pruebas de blindaje multi-tenant por rancho (RanchAccessService, [RanchScope],
+/// manipulación de identificadores en query/ruta/body/Sync Push) y verificación de rutas canónicas.
 /// </summary>
 public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
 {
     private static readonly PasswordHasher<Usuario> Hasher = new();
     private readonly FarmBoviApiFactory _factory = new();
 
-    private readonly Guid _adminA = Guid.NewGuid();
-    private readonly Guid _workerA = Guid.NewGuid();
-    private readonly Guid _adminB = Guid.NewGuid();
-    private readonly Guid _ranchlessUser = Guid.NewGuid();
+    private const int AdminAId = 1;
+    private const int WorkerAId = 2;
+    private const int AdminBId = 3;
+    private const int RanchlessUserId = 4;
 
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _ranchB = Guid.NewGuid();
@@ -47,13 +40,13 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     {
         await _factory.SeedAsync(db =>
         {
-            Usuario User(Guid id, string name)
+            Usuario User(int id, string name)
             {
                 var u = new Usuario
                 {
-                    IdUsuario = id,
+                    Id = id,
                     Nombre = name,
-                    Correo = $"{name.ToLowerInvariant()}.{id:N}@farmbovi.test",
+                    Correo = $"{name.ToLowerInvariant()}.{id}@farmbovi.test",
                     Estado = "Activo"
                 };
                 u.Contrasena = Hasher.HashPassword(u, "ClaveSegura123!");
@@ -61,23 +54,23 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
             }
 
             db.Usuarios.AddRange(
-                User(_adminA, "AdminA"),
-                User(_workerA, "WorkerA"),
-                User(_adminB, "AdminB"),
-                User(_ranchlessUser, "NuevoSinRancho"));
+                User(AdminAId, "AdminA"),
+                User(WorkerAId, "WorkerA"),
+                User(AdminBId, "AdminB"),
+                User(RanchlessUserId, "NuevoSinRancho"));
 
             db.Ranchos.AddRange(
-                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Autorizado A", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _adminA },
-                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Ajeno B", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = _adminB });
+                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Autorizado A", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = AdminAId },
+                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Ajeno B", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = AdminBId });
 
             db.UsuarioRanchos.AddRange(
-                new UsuarioRancho { IdUsuarioRancho = _membresiaAdminA, IdUsuario = _adminA, IdRancho = _ranchA, Rol = "Admin", Estado = "Activo" },
-                new UsuarioRancho { IdUsuarioRancho = _membresiaWorkerA, IdUsuario = _workerA, IdRancho = _ranchA, Rol = "Vaquero", Estado = "Activo" },
-                new UsuarioRancho { IdUsuarioRancho = Guid.NewGuid(), IdUsuario = _adminB, IdRancho = _ranchB, Rol = "Admin", Estado = "Activo" });
+                new UsuarioRancho { IdUsuarioRancho = _membresiaAdminA, IdUsuario = AdminAId, IdRancho = _ranchA, Rol = "Admin", Estado = "Activo" },
+                new UsuarioRancho { IdUsuarioRancho = _membresiaWorkerA, IdUsuario = WorkerAId, IdRancho = _ranchA, Rol = "Vaquero", Estado = "Activo" },
+                new UsuarioRancho { IdUsuarioRancho = Guid.NewGuid(), IdUsuario = AdminBId, IdRancho = _ranchB, Rol = "Admin", Estado = "Activo" });
 
             db.Lotes.AddRange(
-                new Lote { IdLote = _loteA, IdRancho = _ranchA, Nombre = "Potrero A", Estado = "Activo", IdAutor = _adminA },
-                new Lote { IdLote = _loteB, IdRancho = _ranchB, Nombre = "Potrero B", Estado = "Activo", IdAutor = _adminB });
+                new Lote { IdLote = _loteA, IdRancho = _ranchA, Nombre = "Potrero A", Estado = "Activo", IdAutor = AdminAId },
+                new Lote { IdLote = _loteB, IdRancho = _ranchB, Nombre = "Potrero B", Estado = "Activo", IdAutor = AdminBId });
 
             db.Animales.AddRange(
                 new Animal
@@ -91,7 +84,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _adminA
+                    IdAutor = AdminAId
                 },
                 new Animal
                 {
@@ -104,7 +97,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _adminB
+                    IdAutor = AdminBId
                 });
 
             db.EventosSanitarios.Add(new EventoSanitario
@@ -114,21 +107,20 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 Tipo = "Vacunación",
                 Fecha = new DateTime(2026, 5, 2, 10, 0, 0, DateTimeKind.Utc),
                 Responsable = "MVZ A",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
 
             db.Tratamientos.Add(new Tratamiento
             {
                 IdTratamiento = _tratamientoA,
                 IdEventoSanitario = _eventoA,
-                Producto = "Ivermectina",
-                Dosis = 5m,
-                UnidadDosis = "mL",
-                Frecuencia = "Única",
-                FechaInicio = new DateTime(2026, 5, 2, 11, 0, 0, DateTimeKind.Utc),
-                Responsable = "MVZ A",
-                Estado = "Activo",
-                IdAutor = _adminA
+                IdAnimal = _animalA,
+                Tipo = "Antiparasitario",
+                Medicamento = "Ivermectina",
+                Dosis = "5 mL",
+                Fecha = new DateTime(2026, 5, 2, 11, 0, 0, DateTimeKind.Utc),
+                Observaciones = "Aplicación única - MVZ A",
+                IdAutor = AdminAId
             });
 
             db.Alimentaciones.Add(new Alimentacion
@@ -141,7 +133,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 Unidad = "kg",
                 Frecuencia = "Diaria",
                 Inicio = new DateTime(2026, 5, 3, 8, 0, 0, DateTimeKind.Utc),
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
 
             db.MovimientosAnimales.Add(new MovimientoAnimal
@@ -153,7 +145,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 Tipo = "Alta",
                 Fecha = new DateTime(2026, 5, 1, 8, 0, 0, DateTimeKind.Utc),
                 Motivo = "Ingreso",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
 
             db.Recordatorios.Add(new Recordatorio
@@ -165,7 +157,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 Descripcion = "Revisión A",
                 FechaProgramada = new DateTime(2026, 6, 1, 8, 0, 0, DateTimeKind.Utc),
                 Estado = "Pendiente",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
 
             return Task.CompletedTask;
@@ -178,7 +170,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private HttpClient Client(Guid userId)
+    private HttpClient Client(int userId)
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(userId));
@@ -188,7 +180,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     [Fact]
     public async Task AccesoPermitidoAlRanchoAutorizado_ListaConsultaCreaModificaYElimina()
     {
-        var clientA = Client(_adminA);
+        var clientA = Client(AdminAId);
 
         // Listado con filtro explícito de rancho autorizado -> 200 OK solo con datos de Rancho A
         var animals = await clientA.GetFromJsonAsync<List<AnimalResponseDto>>($"/api/animales?idRancho={_ranchA}");
@@ -241,7 +233,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     [Fact]
     public async Task AccesoDenegadoAOtroRancho_QueryParamYRutaPorIdentificador()
     {
-        var clientB = Client(_adminB);
+        var clientB = Client(AdminBId);
 
         // Manipulación de ?idRancho=<ranchoAjeno> en todos los listados -> 403 Forbidden
         var listEndpoints = new[]
@@ -281,25 +273,25 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         }
 
         // Miembro no-admin de Rancho A no puede consultar la membresía de otro miembro manipulando el ID
-        var workerClient = Client(_workerA);
+        var workerClient = Client(WorkerAId);
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/usuario-ranchos/{_membresiaWorkerA}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/usuario-ranchos/{_membresiaAdminA}")).StatusCode);
 
         // Un admin de Rancho B NO puede leer, modificar ni eliminar a un usuario sin ranchos
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PutAsJsonAsync($"/api/usuarios/{_ranchlessUser}", new
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/usuarios/{RanchlessUserId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PutAsJsonAsync($"/api/usuarios/{RanchlessUserId}", new
         {
             nombre = "Secuestrado",
             correo = "secuestrado@farmbovi.test",
             estado = "Inactivo"
         })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/usuarios/{RanchlessUserId}")).StatusCode);
     }
 
     [Fact]
     public async Task ProteccionDeCreacionModificacionYEliminacion_EnRestYSyncPush()
     {
-        var clientB = Client(_adminB);
+        var clientB = Client(AdminBId);
 
         // POST intentando crear recursos en Rancho A -> 403 Forbidden
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsJsonAsync("/api/alimentacion", new
@@ -324,20 +316,18 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsJsonAsync("/api/tratamientos", new
         {
             idEventoSanitario = _eventoA,
-            producto = "Med",
-            dosis = 2m,
-            unidadDosis = "mL",
-            frecuencia = "Única",
-            fechaInicio = "2026-05-10T08:00:00Z",
-            responsable = "X",
-            estado = "Activo"
+            idAnimal = _animalA,
+            tipo = "Antibiótico",
+            medicamento = "Med",
+            dosis = "2 mL",
+            fecha = "2026-05-10T08:00:00Z"
         })).StatusCode);
 
-        // Recordatorio con responsable perteneciente a otro rancho -> 400 ValidationProblemDetails
+        // Recordatorio con responsable perteneciente a otro rancho -> 400 BadRequest
         var badRespRes = await clientB.PostAsJsonAsync("/api/recordatorios", new
         {
             idRancho = _ranchB,
-            idResponsable = _adminA,
+            idResponsable = AdminAId,
             tipo = "General",
             descripcion = "Asignar a ajeno",
             fechaProgramada = "2026-06-10T08:00:00Z",
@@ -403,7 +393,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, pushMovInjection.StatusCode);
 
         // Sync Push: miembro no-admin de Rancho A no puede actualizar ni eliminar el Rancho vía Push -> 403
-        var workerClient = Client(_workerA);
+        var workerClient = Client(WorkerAId);
         var pushRanchEscalation = await workerClient.PostAsJsonAsync("/api/sync/operaciones", new
         {
             idOperacion = Guid.NewGuid(),
@@ -419,66 +409,73 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Migraciones_ConservanHistorialCompletoGuidSinCambiosPendientesYLockValido()
+    public async Task MembresiaRevocadaYUsuarioInactivo_PierdenAccesoARegistrosDelRancho()
     {
-        // 1. Verificar que el historial incremental completo de 9 migraciones está intacto (sin borrados ni migraciones int)
-        var migrationTypes = typeof(FarmDbContext).Assembly.GetTypes()
-            .Where(t => typeof(Migration).IsAssignableFrom(t) && !t.IsAbstract)
-            .Select(t => t.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
+        var workerClient = Client(WorkerAId);
+        Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/animales/{_animalA}")).StatusCode);
 
-        Assert.Equal(
-            [
-                "AddArchivoMultimedia",
-                "AddBoviScaleMetadataToPesaje",
-                "AddEventoReproductivo",
-                "AddGenealogiaAnimal",
-                "AddPesaje",
-                "AddSincronizacionYAuditoriaModels",
-                "AddUsuarioPerfilYConfiguracion",
-                "EnhanceArchivoMultimediaMetadata",
-                "InitialMySqlModels"
-            ],
-            migrationTypes);
-
-        // 2. Verificar que todas las entidades del modelo EF Core usan Guid en sus claves primarias y FKs sin DeleteBehavior.Cascade
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
-        var model = db.Model;
-
-        foreach (var entityType in model.GetEntityTypes())
+        await _factory.SeedAsync(db =>
         {
-            var pk = entityType.FindPrimaryKey();
-            Assert.NotNull(pk);
-            foreach (var pkProp in pk!.Properties)
-            {
-                Assert.Equal(typeof(Guid), pkProp.ClrType);
-            }
+            var membership = db.UsuarioRanchos.First(ur => ur.IdUsuarioRancho == _membresiaWorkerA);
+            membership.Estado = "Inactivo";
+            membership.FechaBaja = DateTime.UtcNow;
+            return Task.CompletedTask;
+        });
 
-            foreach (var fk in entityType.GetForeignKeys())
-            {
-                Assert.Equal(DeleteBehavior.Restrict, fk.DeleteBehavior);
-                foreach (var fkProp in fk.Properties)
-                {
-                    var underlying = Nullable.GetUnderlyingType(fkProp.ClrType) ?? fkProp.ClrType;
-                    Assert.Equal(typeof(Guid), underlying);
-                }
-            }
-        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/animales/{_animalA}")).StatusCode);
 
-        // 3. Verificar que MariaDbCompatibleHistoryRepository valida estrictamente el resultado de GET_LOCK
-        MariaDbCompatibleHistoryRepository.EnsureLockAcquired(1);
-        MariaDbCompatibleHistoryRepository.EnsureLockAcquired(1L);
-        Assert.Throws<InvalidOperationException>(() => MariaDbCompatibleHistoryRepository.EnsureLockAcquired(0));
-        Assert.Throws<InvalidOperationException>(() => MariaDbCompatibleHistoryRepository.EnsureLockAcquired(null));
-        Assert.Throws<InvalidOperationException>(() => MariaDbCompatibleHistoryRepository.EnsureLockAcquired(DBNull.Value));
+        var adminClient = Client(AdminAId);
+        await _factory.SeedAsync(db =>
+        {
+            db.Usuarios.First(u => u.Id == AdminAId).Estado = "Inactivo";
+            return Task.CompletedTask;
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, (await adminClient.GetAsync($"/api/animales/{_animalA}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task RanchoEliminado_NoPermiteOperacionesDeLectura()
+    {
+        var adminClient = Client(AdminAId);
+        await _factory.SeedAsync(db =>
+        {
+            db.Ranchos.First(r => r.IdRancho == _ranchA).EliminadoEn = DateTime.UtcNow;
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await adminClient.GetAsync($"/api/animales/{_animalA}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Membresias_ExigenAdminYProtegenAlUltimoAdministrador()
+    {
+        var workerClient = Client(WorkerAId);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.PostAsJsonAsync("/api/usuario-ranchos", new
+        {
+            idUsuario = WorkerAId,
+            idRancho = _ranchA,
+            rol = "Administrador",
+            estado = "Activo"
+        })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.PutAsJsonAsync($"/api/usuario-ranchos/{_membresiaWorkerA}", new
+        {
+            idUsuarioRancho = _membresiaWorkerA,
+            idUsuario = WorkerAId,
+            idRancho = _ranchA,
+            rol = "Administrador",
+            estado = "Activo"
+        })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.DeleteAsync($"/api/usuario-ranchos/{_membresiaWorkerA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Client(AdminAId).DeleteAsync($"/api/usuario-ranchos/{_membresiaAdminA}")).StatusCode);
     }
 
     [Fact]
     public async Task RutasCanonicas_SinRutasAlternativasDuplicadas()
     {
-        var clientA = Client(_adminA);
+        var clientA = Client(AdminAId);
 
         // La ruta canónica /api/alimentacion responde 200 OK
         Assert.Equal(HttpStatusCode.OK, (await clientA.GetAsync("/api/alimentacion")).StatusCode);

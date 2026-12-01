@@ -10,7 +10,6 @@ namespace FarmBovi.Api.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/pesajes")]
-[Route("api/weights")]
 public sealed class PesajesController(FarmDbContext db, RanchAccessService access) : ControllerBase
 {
     private async Task<(Guid? RanchId, IActionResult? Error)> ResolveAnimalRanchAsync(

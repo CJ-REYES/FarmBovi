@@ -10,7 +10,6 @@ namespace FarmBovi.Api.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/alimentacion")]
-[Route("api/feeding")]
 public sealed class AlimentacionController(FarmDbContext db, RanchAccessService access) : ControllerBase
 {
     private async Task<(Guid? RanchId, IActionResult? Error)> ResolveAndValidateTargetRanchAsync(

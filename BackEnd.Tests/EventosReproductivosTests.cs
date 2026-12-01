@@ -22,7 +22,7 @@ public sealed class EventosReproductivosUnitTests
             .UseInMemoryDatabase($"repro-unit-{Guid.NewGuid():N}")
             .Options);
 
-    private static EventosReproductivosController CreateController(FarmDbContext db, Guid userId)
+    private static EventosReproductivosController CreateController(FarmDbContext db, int userId)
     {
         var controller = new EventosReproductivosController(db, new FarmDomainValidationService(db))
         {
@@ -41,17 +41,17 @@ public sealed class EventosReproductivosUnitTests
         return controller;
     }
 
-    private static async Task<(Guid UserId, Guid RanchA, Guid RanchB, Animal VacaA, Animal ToroA, Animal NovilloA, Animal VacaB, Animal ToroB)>
+    private static async Task<(int UserId, Guid RanchA, Guid RanchB, Animal VacaA, Animal ToroA, Animal NovilloA, Animal VacaB, Animal ToroB)>
         SeedScenarioAsync(FarmDbContext db, bool grantBothRanchesToUser = false)
     {
-        var userId = Guid.NewGuid();
-        var otherUserId = Guid.NewGuid();
+        const int userId = 1;
+        const int otherUserId = 2;
         var ranchA = Guid.NewGuid();
         var ranchB = Guid.NewGuid();
 
         db.Usuarios.AddRange(
-            new Usuario { IdUsuario = userId, Nombre = "Vet A", Correo = "veta@farmbovi.test", Contrasena = "h", Estado = "Activo" },
-            new Usuario { IdUsuario = otherUserId, Nombre = "Vet B", Correo = "vetb@farmbovi.test", Contrasena = "h", Estado = "Activo" });
+            new Usuario { Id = userId, Nombre = "Vet A", Correo = "veta@farmbovi.test", Contrasena = "h", Estado = "Activo" },
+            new Usuario { Id = otherUserId, Nombre = "Vet B", Correo = "vetb@farmbovi.test", Contrasena = "h", Estado = "Activo" });
 
         db.Ranchos.AddRange(
             new Rancho { IdRancho = ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Sonora", Estado = "Activo", IdAutor = userId },
@@ -427,8 +427,8 @@ public sealed class EventosReproductivosUnitTests
 public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
 {
     private readonly FarmBoviApiFactory _factory = new();
-    private readonly Guid _userA = Guid.NewGuid();
-    private readonly Guid _userB = Guid.NewGuid();
+    private const int UserAId = 1;
+    private const int UserBId = 2;
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _ranchB = Guid.NewGuid();
     private readonly Guid _vacaA = Guid.NewGuid();
@@ -441,16 +441,16 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         await _factory.SeedAsync(db =>
         {
             db.Usuarios.AddRange(
-                new Usuario { IdUsuario = _userA, Nombre = "Admin Rancho A", Correo = "repro-a@farmbovi.test", Contrasena = "h", Estado = "Activo" },
-                new Usuario { IdUsuario = _userB, Nombre = "Admin Rancho B", Correo = "repro-b@farmbovi.test", Contrasena = "h", Estado = "Activo" });
+                new Usuario { Id = UserAId, Nombre = "Admin Rancho A", Correo = "repro-a@farmbovi.test", Contrasena = "h", Estado = "Activo" },
+                new Usuario { Id = UserBId, Nombre = "Admin Rancho B", Correo = "repro-b@farmbovi.test", Contrasena = "h", Estado = "Activo" });
 
             db.Ranchos.AddRange(
-                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Repro A", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _userA },
-                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Repro B", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = _userB });
+                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Repro A", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = UserAId },
+                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Repro B", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = UserBId });
 
             db.UsuarioRanchos.AddRange(
-                new UsuarioRancho { IdUsuario = _userA, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userB, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" });
+                new UsuarioRancho { IdUsuario = UserAId, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserBId, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" });
 
             db.Animales.AddRange(
                 new Animal
@@ -463,7 +463,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                     FechaNacimiento = new DateTime(2021, 3, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -475,7 +475,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                     FechaNacimiento = new DateTime(2020, 4, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -487,7 +487,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                     FechaNacimiento = new DateTime(2021, 5, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userB
+                    IdAutor = UserBId
                 },
                 new Animal
                 {
@@ -499,7 +499,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                     FechaNacimiento = new DateTime(2020, 6, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userB
+                    IdAutor = UserBId
                 });
 
             return Task.CompletedTask;
@@ -512,7 +512,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private HttpClient Client(Guid? userId = null)
+    private HttpClient Client(int? userId = null)
     {
         var client = _factory.CreateClient();
         if (userId is { } id)
@@ -529,8 +529,8 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         var unauthGet = await anon.GetAsync("/api/eventos-reproductivos");
         await AssertProblemAsync(unauthGet, HttpStatusCode.Unauthorized);
 
-        using var clientA = Client(_userA);
-        using var clientB = Client(_userB);
+        using var clientA = Client(UserAId);
+        using var clientB = Client(UserBId);
 
         // 2. Validación de DTO en pipeline HTTP -> 400 ValidationProblemDetails
         var badDto = await clientA.PostAsJsonAsync("/api/eventos-reproductivos", new
@@ -714,8 +714,8 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task SincronizacionPushYPull_EventoReproductivo_MantieneIdempotenciaOrdenTumbasYAislamientoPorRancho()
     {
-        using var clientA = Client(_userA);
-        using var clientB = Client(_userB);
+        using var clientA = Client(UserAId);
+        using var clientB = Client(UserBId);
 
         var recordId = Guid.NewGuid();
         var opCreate = Guid.NewGuid();

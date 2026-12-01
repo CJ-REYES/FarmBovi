@@ -240,7 +240,7 @@ describe('AlertsPage — Recordatorios, vencidas/próximas, filtros y tratamient
     await SyncScheduler.refreshState(false);
 
     renderPage();
-    await screen.findByText(/Alertas del Sistema/i);
+    await screen.findAllByText(/Alertas del Sistema/i);
 
     const searchInput = screen.getByPlaceholderText(/Buscar recordatorio, arete, offline/i);
     await user.type(searchInput, 'offline');

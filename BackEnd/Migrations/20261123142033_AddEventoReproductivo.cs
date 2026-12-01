@@ -22,7 +22,7 @@ namespace FarmBovi.Api.Migrations
                     Fecha = table.Column<DateTime>(type: "datetime(6)", nullable: false),
                     Resultado = table.Column<string>(type: "varchar(120)", maxLength: 120, nullable: true),
                     Observaciones = table.Column<string>(type: "varchar(1000)", maxLength: 1000, nullable: true),
-                    IdAutor = table.Column<Guid>(type: "char(36)", nullable: false),
+                    IdAutor = table.Column<int>(type: "int", nullable: false),
                     CreadoEn = table.Column<DateTime>(type: "datetime(6)", nullable: false),
                     VersionRegistro = table.Column<long>(type: "bigint", nullable: false),
                     EliminadoEn = table.Column<DateTime>(type: "datetime(6)", nullable: true)
@@ -43,10 +43,10 @@ namespace FarmBovi.Api.Migrations
                         principalColumn: "IdAnimal",
                         onDelete: ReferentialAction.Restrict);
                     table.ForeignKey(
-                        name: "FK_EventoReproductivo_Usuario_IdAutor",
+                        name: "FK_EventoReproductivo_usuario_IdAutor",
                         column: x => x.IdAutor,
-                        principalTable: "Usuario",
-                        principalColumn: "IdUsuario",
+                        principalTable: "usuario",
+                        principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");

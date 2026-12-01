@@ -40,10 +40,10 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     ];
 
     private readonly FarmBoviApiFactory _factory = new();
-    private readonly Guid _userA = Guid.NewGuid();
-    private readonly Guid _userB = Guid.NewGuid();
-    private readonly Guid _userMultiRanch = Guid.NewGuid();
-    private readonly Guid _userInactive = Guid.NewGuid();
+    private const int UserAId = 1;
+    private const int UserBId = 2;
+    private const int UserMultiRanchId = 3;
+    private const int UserInactiveId = 4;
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _ranchB = Guid.NewGuid();
     private readonly Guid _animalA1 = Guid.NewGuid();
@@ -54,22 +54,22 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     {
         await _factory.SeedAsync(db =>
         {
-            var uA = NewUser(_userA, "Ganadero A", "ganadero.a@farmbovi.test", "Activo");
-            var uB = NewUser(_userB, "Ganadero B", "ganadero.b@farmbovi.test", "Activo");
-            var uMulti = NewUser(_userMultiRanch, "Multi Rancho", "multi@farmbovi.test", "Activo");
-            var uInact = NewUser(_userInactive, "Inactivo", "inactivo@farmbovi.test", "Inactivo");
+            var uA = NewUser(UserAId, "Ganadero A", "ganadero.a@farmbovi.test", "Activo");
+            var uB = NewUser(UserBId, "Ganadero B", "ganadero.b@farmbovi.test", "Activo");
+            var uMulti = NewUser(UserMultiRanchId, "Multi Rancho", "multi@farmbovi.test", "Activo");
+            var uInact = NewUser(UserInactiveId, "Inactivo", "inactivo@farmbovi.test", "Inactivo");
             db.Usuarios.AddRange(uA, uB, uMulti, uInact);
 
             db.Ranchos.AddRange(
-                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _userA },
-                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Sur", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = _userB });
+                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = UserAId },
+                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Sur", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = UserBId });
 
             db.UsuarioRanchos.AddRange(
-                new UsuarioRancho { IdUsuario = _userA, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userB, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userMultiRanch, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userMultiRanch, IdRancho = _ranchB, Rol = "Operador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userInactive, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" });
+                new UsuarioRancho { IdUsuario = UserAId, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserBId, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserMultiRanchId, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserMultiRanchId, IdRancho = _ranchB, Rol = "Operador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserInactiveId, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" });
 
             db.Animales.AddRange(
                 new Animal
@@ -82,7 +82,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 1, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -94,7 +94,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 2, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Compra",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -106,7 +106,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 3, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userB
+                    IdAutor = UserBId
                 });
 
             return Task.CompletedTask;
@@ -119,7 +119,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private HttpClient Client(Guid? userId = null)
+    private HttpClient Client(int? userId = null)
     {
         var client = _factory.CreateClient();
         if (userId is { } id)
@@ -130,9 +130,9 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         return client;
     }
 
-    private static Usuario NewUser(Guid id, string nombre, string correo, string estado)
+    private static Usuario NewUser(int id, string nombre, string correo, string estado)
     {
-        var u = new Usuario { IdUsuario = id, Nombre = nombre, Correo = correo, Estado = estado };
+        var u = new Usuario { Id = id, Nombre = nombre, Correo = correo, Estado = estado };
         u.Contrasena = Hasher.HashPassword(u, "ClaveSegura123!");
         return u;
     }
@@ -171,7 +171,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     [Fact]
     public async Task CargaConsultaDescargaYEliminacion_FlujoCompletoMetadatosYAlmacenamientoPrivado()
     {
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
         var fechaCaptura = new DateTime(2026, 11, 20, 14, 30, 0, DateTimeKind.Utc);
         var mediaId = Guid.NewGuid();
         var expectedSha = Sha256Hex(ValidPngBytes);
@@ -222,7 +222,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
             Assert.Equal("LocalFileSystem", row.ProveedorAlmacenamiento);
             Assert.Equal(".png", row.Extension);
             Assert.Equal(expectedSha, row.ChecksumSha256);
-            Assert.Equal(_userA, row.IdAutor);
+            Assert.Equal(UserAId, row.IdAutor);
 
             var storage = scope.ServiceProvider.GetRequiredService<IMediaStorageProvider>();
             Assert.True(await storage.ExistsAsync(row.RutaArchivo));
@@ -286,7 +286,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     [Fact]
     public async Task CargaFormatosPermitidos_JpegYWebp_DetectaMimeYExtensionReales()
     {
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
 
         using (var jpgForm = BuildUploadForm(ValidJpegBytes, "foto_bovino.jpeg", "image/jpeg", idAnimal: _animalA1, tipo: "FotoPerfil"))
         {
@@ -313,11 +313,11 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     [Fact]
     public async Task AccesoNoAutorizadoYAislamientoPorRancho_Bloquea401Y403EnTodosLosEndpoints()
     {
-        var clientA = Client(_userA);
-        var clientB = Client(_userB);
+        var clientA = Client(UserAId);
+        var clientB = Client(UserBId);
         var clientAnon = Client();
-        var clientInactive = Client(_userInactive);
-        var clientMulti = Client(_userMultiRanch);
+        var clientInactive = Client(UserInactiveId);
+        var clientMulti = Client(UserMultiRanchId);
 
         // Crear fotografía legítima en Rancho A
         var mediaAId = Guid.NewGuid();
@@ -390,7 +390,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     [Fact]
     public async Task SeguridadValidacion_RechazaEjecutablesMimeFalsoExtensionIncorrectaPathTraversalYExcesoTamano()
     {
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
 
         // 1. Ejecutable Windows PE (MZ...) disfrazado de JPEG -> 400
         var peBytes = new byte[] { (byte)'M', (byte)'Z', 0x90, 0x00, 0x03, 0x00, 0x00, 0x00 };
@@ -478,7 +478,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     [Fact]
     public async Task EvitaSobrescriturasAccidentales_MismoNombreYReintentosIdempotentes()
     {
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
 
         // 1. Subir dos fotos distintas para el mismo animal con el mismo nombre original "vaca.png"
         ArchivoMultimediaDto first;
@@ -599,7 +599,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
 
         var clientA = customFactory.CreateClient();
         clientA.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userA));
+            new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(UserAId));
 
         var mediaId = Guid.NewGuid();
         using var form = BuildUploadForm(ValidPngBytes, "nube.png", "image/png", idAnimal: _animalA1, idArchivo: mediaId);

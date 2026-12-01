@@ -34,9 +34,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     private readonly CapturingLoggerProvider _loggerProvider = new();
     private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> _factory = null!;
 
-    private readonly Guid _userA = Guid.NewGuid();
-    private readonly Guid _userB = Guid.NewGuid();
-    private readonly Guid _userInactive = Guid.NewGuid();
+    private const int UserAId = 1;
+    private const int UserBId = 2;
+    private const int UserInactiveId = 3;
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _ranchB = Guid.NewGuid();
     private readonly Guid _animalA1 = Guid.NewGuid();
@@ -86,19 +86,19 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
-            var uA = NewUser(_userA, "Carlos Ganadero", "carlos.bs@farmbovi.test", "Activo");
-            var uB = NewUser(_userB, "Pedro Externo", "pedro.bs@farmbovi.test", "Activo");
-            var uInact = NewUser(_userInactive, "Usuario Inactivo", "inactivo.bs@farmbovi.test", "Inactivo");
+            var uA = NewUser(UserAId, "Carlos Ganadero", "carlos.bs@farmbovi.test", "Activo");
+            var uB = NewUser(UserBId, "Pedro Externo", "pedro.bs@farmbovi.test", "Activo");
+            var uInact = NewUser(UserInactiveId, "Usuario Inactivo", "inactivo.bs@farmbovi.test", "Inactivo");
             db.Usuarios.AddRange(uA, uB, uInact);
 
             db.Ranchos.AddRange(
-                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _userA },
-                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Sur", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = _userB });
+                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = UserAId },
+                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Sur", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = UserBId });
 
             db.UsuarioRanchos.AddRange(
-                new UsuarioRancho { IdUsuario = _userA, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userB, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" },
-                new UsuarioRancho { IdUsuario = _userInactive, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" });
+                new UsuarioRancho { IdUsuario = UserAId, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserBId, IdRancho = _ranchB, Rol = "Administrador", Estado = "Activo" },
+                new UsuarioRancho { IdUsuario = UserInactiveId, IdRancho = _ranchA, Rol = "Operador", Estado = "Activo" });
 
             db.Animales.AddRange(
                 new Animal
@@ -112,7 +112,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2025, 1, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -124,7 +124,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2025, 2, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userA
+                    IdAutor = UserAId
                 },
                 new Animal
                 {
@@ -136,17 +136,17 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2025, 3, 10, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _userB
+                    IdAutor = UserBId
                 });
 
             await db.SaveChangesAsync();
         }
 
-        _mediaA1 = await UploadAnimalPhotoAsync(_userA, _ranchA, _animalA1);
-        _mediaB1 = await UploadAnimalPhotoAsync(_userB, _ranchB, _animalB1);
+        _mediaA1 = await UploadAnimalPhotoAsync(UserAId, _ranchA, _animalA1);
+        _mediaB1 = await UploadAnimalPhotoAsync(UserBId, _ranchB, _animalB1);
     }
 
-    private async Task<Guid> UploadAnimalPhotoAsync(Guid userId, Guid ranchId, Guid animalId)
+    private async Task<Guid> UploadAnimalPhotoAsync(int userId, Guid ranchId, Guid animalId)
     {
         var client = Client(userId);
         var mediaId = Guid.NewGuid();
@@ -164,7 +164,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         return mediaId;
     }
 
-    private HttpClient Client(Guid? userId = null)
+    private HttpClient Client(int? userId = null)
     {
         var client = _factory.CreateClient();
         if (userId is { } id)
@@ -175,9 +175,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         return client;
     }
 
-    private static Usuario NewUser(Guid id, string nombre, string correo, string estado)
+    private static Usuario NewUser(int id, string nombre, string correo, string estado)
     {
-        var u = new Usuario { IdUsuario = id, Nombre = nombre, Correo = correo, Estado = estado };
+        var u = new Usuario { Id = id, Nombre = nombre, Correo = correo, Estado = estado };
         u.Contrasena = Hasher.HashPassword(u, "ClaveSegura123!");
         return u;
     }
@@ -216,7 +216,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             });
         };
 
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
         var res = await clientA.PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
@@ -306,7 +306,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         var requestId = Guid.NewGuid();
         _pythonHandler.Handler = (_, _) => throw new HttpRequestException("Connection refused");
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -331,7 +331,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             return JsonResponse(HttpStatusCode.OK, new { });
         };
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -352,7 +352,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             Content = new StringContent("{json_malformado_sin_cierre", Encoding.UTF8, "application/json")
         });
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -387,7 +387,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             model_version = "boviscale-v1.0.0"
         }));
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -412,7 +412,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             error = new { code = "ANIMAL_NOT_DETECTED", message = "No se detectó un bovino.", retryable = false }
         }));
 
-        var res422 = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res422 = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = req422,
             idAnimal = _animalA1,
@@ -430,7 +430,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             return Task.FromResult(resp);
         };
 
-        var res429 = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res429 = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = req429,
             idAnimal = _animalA1,
@@ -447,7 +447,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         _pythonHandler.Reset();
         var requestId = Guid.NewGuid();
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = Guid.NewGuid(),
@@ -476,7 +476,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
         // 2. Usuario inactivo -> 403
-        var inactiveRes = await Client(_userInactive).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var inactiveRes = await Client(UserInactiveId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -485,7 +485,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, inactiveRes.StatusCode);
 
         // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 403
-        var crossRanchRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var crossRanchRes = await Client(UserBId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -494,7 +494,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, crossRanchRes.StatusCode);
 
         // 4. Usuario de Rancho B intentando usar foto de Rancho B para animal de Rancho A -> 403
-        var crossPhotoRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var crossPhotoRes = await Client(UserBId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -535,8 +535,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         };
 
         // 1. Dos solicitudes concurrentes con el mismo IdSolicitud
-        var client1 = Client(_userA);
-        var client2 = Client(_userA);
+        var client1 = Client(UserAId);
+        var client2 = Client(UserAId);
         var responses = await Task.WhenAll(
             client1.PostAsJsonAsync("/api/boviscale/estimaciones", payload),
             client2.PostAsJsonAsync("/api/boviscale/estimaciones", payload));
@@ -551,7 +551,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.True(dto1.DuplicadoIgnorado ^ dto2.DuplicadoIgnorado);
 
         // 2. Tercer reintento secuencial -> 200 OK con DuplicadoIgnorado=true y sin llamar a Python
-        var retryRes = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", payload);
+        var retryRes = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", payload);
         Assert.Equal(HttpStatusCode.OK, retryRes.StatusCode);
         var dto3 = (await retryRes.Content.ReadFromJsonAsync<EstimacionPesoBoviScaleResponseDto>())!;
         Assert.Equal(dto1.IdPesaje, dto3.IdPesaje);
@@ -559,7 +559,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(1, _pythonHandler.CallCount);
 
         // 3. Reutilizar el mismo IdSolicitud con otro animal -> 409 Conflict
-        var conflictRes = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var conflictRes = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA2,
@@ -569,8 +569,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(1, _pythonHandler.CallCount);
 
         // 4. Usuario de otro rancho sondeando ese IdSolicitud -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Client(UserBId).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Client(UserBId).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
         // Confirmar exactamente 1 registro en Pesaje
         await using var scope = _factory.Services.CreateAsyncScope();
@@ -583,7 +583,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     public async Task FotografiaInvalidaODemasiadoGrandeOEliminada_RechazaAntesDeInvocarAPython()
     {
         _pythonHandler.Reset();
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
 
         // 1. Escenario 2: Fotografía inválida (archivo ejecutable disfrazado de PNG) -> 400 BadRequest
         var fakeExe = new byte[] { (byte)'M', (byte)'Z', 0x90, 0x00, 0x03, 0x00, 0x00, 0x00 };
@@ -613,7 +613,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         }
 
         // 3. Fotografía eliminada referenciada en BoviScale -> 400 BadRequest sin invocar a Python
-        var deletedPhotoId = await UploadAnimalPhotoAsync(_userA, _ranchA, _animalA1);
+        var deletedPhotoId = await UploadAnimalPhotoAsync(UserAId, _ranchA, _animalA1);
         Assert.Equal(HttpStatusCode.NoContent, (await clientA.DeleteAsync($"/api/media/archivos/{deletedPhotoId}")).StatusCode);
 
         var reqId = Guid.NewGuid();
@@ -642,7 +642,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             Content = new StringContent(incompleteJson, Encoding.UTF8, "application/json")
         });
 
-        var res = await Client(_userA).PostAsJsonAsync("/api/boviscale/estimaciones", new
+        var res = await Client(UserAId).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
@@ -685,7 +685,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         };
 
         var payload = new { idSolicitud = requestId, idAnimal = _animalA1, idArchivo = _mediaA1 };
-        var clientA = Client(_userA);
+        var clientA = Client(UserAId);
 
         // Intento 1: fallo 503 -> no persiste pesaje
         var res1 = await clientA.PostAsJsonAsync("/api/boviscale/estimaciones", payload);
@@ -743,9 +743,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         await using (var scope = dbFailFactory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
-            db.Usuarios.Add(NewUser(_userA, "Ganadero Fail", "fail@farmbovi.test", "Activo"));
-            db.Ranchos.Add(new Rancho { IdRancho = _ranchA, Nombre = "Rancho Fail", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _userA });
-            db.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = _userA, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" });
+            db.Usuarios.Add(NewUser(UserAId, "Ganadero Fail", "fail@farmbovi.test", "Activo"));
+            db.Ranchos.Add(new Rancho { IdRancho = _ranchA, Nombre = "Rancho Fail", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = UserAId });
+            db.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = UserAId, IdRancho = _ranchA, Rol = "Administrador", Estado = "Activo" });
             db.Animales.Add(new Animal
             {
                 IdAnimal = _animalA1,
@@ -756,14 +756,14 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
                 FechaIngreso = DateTime.UtcNow.Date,
                 Procedencia = "Propio",
                 Estado = "Activo",
-                IdAutor = _userA
+                IdAutor = UserAId
             });
             await db.SaveChangesAsync();
         }
 
         var client = dbFailFactory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userA));
+            new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(UserAId));
 
         // Subir fotografía válida
         var photoId = Guid.NewGuid();

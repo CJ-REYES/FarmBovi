@@ -22,8 +22,11 @@ namespace FarmBovi.Api.Controllers;
 public sealed partial class SincronizacionController(
     FarmDbContext db,
     RanchAccessService access,
-    ILogger<SincronizacionController>? logger = null) : ControllerBase
+    ILogger<SincronizacionController>? logger = null,
+    GenealogiaService? genealogiaService = null) : ControllerBase
 {
+    private readonly GenealogiaService _genealogiaService = genealogiaService ?? new GenealogiaService(db, access);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -64,6 +67,12 @@ public sealed partial class SincronizacionController(
                 nameof(Rancho.Nombre),
                 nameof(Rancho.UbicacionGeneral),
                 nameof(Rancho.Estado)
+            },
+            [nameof(GenealogiaAnimal)] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                nameof(GenealogiaAnimal.IdPadre),
+                nameof(GenealogiaAnimal.IdMadre),
+                nameof(GenealogiaAnimal.Observaciones)
             },
             [nameof(EventoSanitario)] = new(StringComparer.OrdinalIgnoreCase)
             {
@@ -349,14 +358,14 @@ public sealed partial class SincronizacionController(
         }
         var ahora = DateTime.UtcNow;
         PrepareEntityForCreate(entidadNueva, request, idUsuarioJwt, ahora);
-        var isolationError = await ValidateEntityBelongsToRanchAsync(entidadNueva, request.IdRancho, isCreate: true, ct);
+        var isolationError = await ValidateEntityBelongsToRanchAsync(entidadNueva, request.IdRancho, isCreate: true, ct, idUsuarioJwt);
         if (isolationError is not null) return isolationError;
         var idRegistro = GetEntityPrimaryKeyGuid(entidadNormalizada, entidadNueva);
         var versionResultante = GetEntityVersion(entidadNueva);
         var despuesJson = JsonSerializer.Serialize(entidadNueva, entidadNueva.GetType(), JsonOptions);
         var idCambio = Guid.NewGuid();
 
-        // Diagnóstico explícito previo a guardar para evitar 409 opacos en duplicados de PK/Arete/Lote
+        // Diagnóstico explícito previo a guardar para evitar 409 opacos en duplicados de PK/Arete/Lote/Genealogía
         var preCreateConflict = await DetectPreCreateConflictAsync(entidadNormalizada, entidadNueva, idRegistro, request, ct);
         if (preCreateConflict is not null) return preCreateConflict;
 
@@ -468,7 +477,7 @@ public sealed partial class SincronizacionController(
             if (tx is not null) await tx.RollbackAsync(ct);
             return NotFound($"No se encontró el registro '{idRegistro}' en la entidad '{entidadNormalizada}'.");
         }
-        var isolationError = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct);
+        var isolationError = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct, idUsuarioJwt);
         if (isolationError is not null)
         {
             if (tx is not null) await tx.RollbackAsync(ct);
@@ -562,7 +571,7 @@ public sealed partial class SincronizacionController(
                 return BadRequest("El payload/datos debe ser un objeto JSON válido para Actualizar.");
             }
             ApplyPartialUpdate(existente, payload);
-            var postUpdateIsolation = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct);
+            var postUpdateIsolation = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct, idUsuarioJwt);
             if (postUpdateIsolation is not null)
             {
                 if (tx is not null) await tx.RollbackAsync(ct);
@@ -919,6 +928,7 @@ public sealed partial class SincronizacionController(
         name.Equals("idAnimal", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idLote", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idRancho", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("idGenealogia", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idEventoSanitario", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idTratamiento", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("idRecordatorio", StringComparison.OrdinalIgnoreCase) ||
@@ -948,7 +958,8 @@ public sealed partial class SincronizacionController(
         object entity,
         Guid expectedRanchoId,
         bool isCreate,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? userId = null)
     {
         switch (entity)
         {
@@ -971,6 +982,59 @@ public sealed partial class SincronizacionController(
                         return BadRequest("El lote asignado al animal no existe o no pertenece al rancho autorizado.");
                 }
                 return null;
+            case GenealogiaAnimal gen:
+            {
+                if (gen.IdAnimal == Guid.Empty)
+                    return BadRequest("El identificador del animal (idAnimal) es obligatorio.");
+
+                var animalRancho = await db.Animales.AsNoTracking()
+                    .Where(a => a.IdAnimal == gen.IdAnimal && a.EliminadoEn == null)
+                    .Select(a => (Guid?)a.IdRancho)
+                    .FirstOrDefaultAsync(ct);
+
+                if (animalRancho is null)
+                    return BadRequest("El animal descendiente especificado no existe o está eliminado.");
+
+                if (animalRancho.Value != expectedRanchoId)
+                    return ForbidRanchMismatch();
+
+                if (gen.IdPadre is { } padreId && padreId != Guid.Empty)
+                {
+                    var padreRancho = await db.Animales.AsNoTracking()
+                        .Where(a => a.IdAnimal == padreId && a.EliminadoEn == null)
+                        .Select(a => (Guid?)a.IdRancho)
+                        .FirstOrDefaultAsync(ct);
+                    if (padreRancho is not null && padreRancho.Value != expectedRanchoId)
+                        return ForbidRanchMismatch();
+                }
+
+                if (gen.IdMadre is { } madreId && madreId != Guid.Empty)
+                {
+                    var madreRancho = await db.Animales.AsNoTracking()
+                        .Where(a => a.IdAnimal == madreId && a.EliminadoEn == null)
+                        .Select(a => (Guid?)a.IdRancho)
+                        .FirstOrDefaultAsync(ct);
+                    if (madreRancho is not null && madreRancho.Value != expectedRanchoId)
+                        return ForbidRanchMismatch();
+                }
+
+                if (gen.Observaciones is { Length: > GenealogiaService.MaxObservacionesLength })
+                    return BadRequest($"Las observaciones no pueden exceder {GenealogiaService.MaxObservacionesLength} caracteres.");
+
+                var effectiveUserId = userId ?? gen.IdAutor;
+                var validation = await _genealogiaService.RegistrarAsync(
+                    new RegistrarGenealogiaRequest(gen.IdAnimal, gen.IdPadre, gen.IdMadre, gen.Observaciones),
+                    effectiveUserId,
+                    ct);
+
+                if (validation.Status == GenealogiaOperationStatus.Forbidden)
+                    return ForbidRanchMismatch();
+
+                if (validation.Status == GenealogiaOperationStatus.BadRequest)
+                    return BadRequest(validation.Error ?? "Relación genealógica inválida.");
+
+                return null;
+            }
             case Recordatorio rec:
                 if (rec.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
@@ -1149,6 +1213,24 @@ public sealed partial class SincronizacionController(
                 }
                 break;
             }
+            case GenealogiaAnimal gen:
+            {
+                var dupGenealogy = await db.GenealogiasAnimales.AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.IdAnimal == gen.IdAnimal && x.EliminadoEn == null, ct);
+                if (dupGenealogy is not null)
+                {
+                    return Conflict(new
+                    {
+                        tipoConflicto = "DUPLICATE_OR_INVALID_REFERENCE",
+                        campo = "idAnimal",
+                        mensaje = $"El animal '{gen.IdAnimal}' ya cuenta con un registro de genealogía activo.",
+                        idOperacion = request.IdOperacion,
+                        entidad = entidadNormalizada,
+                        idRegistro
+                    });
+                }
+                break;
+            }
         }
 
         return null;
@@ -1166,6 +1248,7 @@ public sealed partial class SincronizacionController(
             nameof(Animal) => await db.Animales.FindAsync([idRegistro], ct),
             nameof(Lote) => await db.Lotes.FindAsync([idRegistro], ct),
             nameof(Rancho) => await db.Ranchos.FindAsync([idRegistro], ct),
+            nameof(GenealogiaAnimal) => await db.GenealogiasAnimales.FindAsync([idRegistro], ct),
             nameof(EventoSanitario) => await db.EventosSanitarios.FindAsync([idRegistro], ct),
             nameof(Tratamiento) => await db.Tratamientos.FindAsync([idRegistro], ct),
             nameof(Recordatorio) => await db.Recordatorios.FindAsync([idRegistro], ct),
@@ -1182,6 +1265,7 @@ public sealed partial class SincronizacionController(
             nameof(Animal) => await db.Animales.AsNoTracking().FirstOrDefaultAsync(x => x.IdAnimal == idRegistro, ct),
             nameof(Lote) => await db.Lotes.AsNoTracking().FirstOrDefaultAsync(x => x.IdLote == idRegistro, ct),
             nameof(Rancho) => await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(x => x.IdRancho == idRegistro, ct),
+            nameof(GenealogiaAnimal) => await db.GenealogiasAnimales.AsNoTracking().FirstOrDefaultAsync(x => x.IdGenealogia == idRegistro, ct),
             nameof(EventoSanitario) => await db.EventosSanitarios.AsNoTracking().FirstOrDefaultAsync(x => x.IdEventoSanitario == idRegistro, ct),
             nameof(Tratamiento) => await db.Tratamientos.AsNoTracking().FirstOrDefaultAsync(x => x.IdTratamiento == idRegistro, ct),
             nameof(Recordatorio) => await db.Recordatorios.AsNoTracking().FirstOrDefaultAsync(x => x.IdRecordatorio == idRegistro, ct),
@@ -1200,6 +1284,7 @@ public sealed partial class SincronizacionController(
             nameof(Animal) => JsonSerializer.Deserialize<Animal>(raw, JsonOptions)!,
             nameof(Lote) => JsonSerializer.Deserialize<Lote>(raw, JsonOptions)!,
             nameof(Rancho) => JsonSerializer.Deserialize<Rancho>(raw, JsonOptions)!,
+            nameof(GenealogiaAnimal) => JsonSerializer.Deserialize<GenealogiaAnimal>(raw, JsonOptions)!,
             nameof(EventoSanitario) => JsonSerializer.Deserialize<EventoSanitario>(raw, JsonOptions)!,
             nameof(Tratamiento) => JsonSerializer.Deserialize<Tratamiento>(raw, JsonOptions)!,
             nameof(Recordatorio) => JsonSerializer.Deserialize<Recordatorio>(raw, JsonOptions)!,
@@ -1247,6 +1332,13 @@ public sealed partial class SincronizacionController(
                 if (string.IsNullOrWhiteSpace(r.Estado)) r.Estado = "Activo";
                 r.VersionRegistro = 1;
                 r.EliminadoEn = null;
+                break;
+            case GenealogiaAnimal gen:
+                gen.IdGenealogia = targetId;
+                gen.IdAutor = idUsuarioJwt;
+                gen.CreadoEn = ahora;
+                gen.VersionRegistro = 1;
+                gen.EliminadoEn = null;
                 break;
             case EventoSanitario e:
                 e.IdEventoSanitario = targetId;
@@ -1310,6 +1402,7 @@ public sealed partial class SincronizacionController(
             Animal a => a.IdAnimal,
             Lote l => l.IdLote,
             Rancho r => r.IdRancho,
+            GenealogiaAnimal gen => gen.IdGenealogia,
             EventoSanitario e => e.IdEventoSanitario,
             Tratamiento t => t.IdTratamiento,
             Recordatorio rec => rec.IdRecordatorio,
@@ -1326,6 +1419,7 @@ public sealed partial class SincronizacionController(
             Animal a => a.VersionRegistro,
             Lote l => l.VersionRegistro,
             Rancho r => r.VersionRegistro,
+            GenealogiaAnimal gen => gen.VersionRegistro,
             EventoSanitario e => e.VersionRegistro,
             Tratamiento t => t.VersionRegistro,
             Recordatorio rec => rec.VersionRegistro,
@@ -1343,6 +1437,7 @@ public sealed partial class SincronizacionController(
             case Animal a: a.VersionRegistro = version; break;
             case Lote l: l.VersionRegistro = version; break;
             case Rancho r: r.VersionRegistro = version; break;
+            case GenealogiaAnimal gen: gen.VersionRegistro = version; break;
             case EventoSanitario e: e.VersionRegistro = version; break;
             case Tratamiento t: t.VersionRegistro = version; break;
             case Recordatorio rec: rec.VersionRegistro = version; break;
@@ -1359,6 +1454,7 @@ public sealed partial class SincronizacionController(
             Animal a => a.EliminadoEn,
             Lote l => l.EliminadoEn,
             Rancho r => r.EliminadoEn,
+            GenealogiaAnimal gen => gen.EliminadoEn,
             EventoSanitario e => e.EliminadoEn,
             Tratamiento t => t.EliminadoEn,
             Recordatorio rec => rec.EliminadoEn,
@@ -1376,6 +1472,7 @@ public sealed partial class SincronizacionController(
             case Animal a: a.EliminadoEn = deletedAt; break;
             case Lote l: l.EliminadoEn = deletedAt; break;
             case Rancho r: r.EliminadoEn = deletedAt; break;
+            case GenealogiaAnimal gen: gen.EliminadoEn = deletedAt; break;
             case EventoSanitario e: e.EliminadoEn = deletedAt; break;
             case Tratamiento t: t.EliminadoEn = deletedAt; break;
             case Recordatorio rec: rec.EliminadoEn = deletedAt; break;
@@ -1394,6 +1491,7 @@ public sealed partial class SincronizacionController(
             "animal" or "animales" or "cattle" => nameof(Animal),
             "lote" or "lotes" or "lots" => nameof(Lote),
             "rancho" or "ranchos" => nameof(Rancho),
+            "genealogiaanimal" or "genealogia" or "genealogy" => nameof(GenealogiaAnimal),
             "eventosanitario" or "eventos-sanitarios" or "healthrecords" => nameof(EventoSanitario),
             "tratamiento" or "tratamientos" => nameof(Tratamiento),
             "recordatorio" or "recordatorios" or "alerts" => nameof(Recordatorio),

@@ -4,6 +4,7 @@ using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
+using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -18,7 +19,7 @@ public sealed class PesajeSyncPullTests
             .UseInMemoryDatabase(name)
             .Options);
 
-    private static ControllerContext CreateUserContext(Guid userId) => new()
+    private static ControllerContext CreateUserContext(int userId) => new()
     {
         HttpContext = new DefaultHttpContext
         {
@@ -30,12 +31,12 @@ public sealed class PesajeSyncPullTests
         }
     };
 
-    private static SyncController PullController(FarmDbContext db, Guid userId) => new(db)
+    private static SyncController PullController(FarmDbContext db, int userId) => new(db)
     {
         ControllerContext = CreateUserContext(userId)
     };
 
-    private static SincronizacionController PushController(FarmDbContext db, Guid userId) => new(db)
+    private static SincronizacionController PushController(FarmDbContext db, int userId) => new(db, new RanchAccessService(db))
     {
         ControllerContext = CreateUserContext(userId)
     };
@@ -46,19 +47,19 @@ public sealed class PesajeSyncPullTests
         return Assert.IsType<CambiosPullResponse>(ok.Value);
     }
 
-    private static async Task<(Guid UserA, Guid UserB, Guid RanchA, Guid RanchB, Guid AnimalA, Guid AnimalB)> SeedTwoRanchesAsync(
+    private static async Task<(int UserA, int UserB, Guid RanchA, Guid RanchB, Guid AnimalA, Guid AnimalB)> SeedTwoRanchesAsync(
         FarmDbContext db)
     {
-        var userA = Guid.NewGuid();
-        var userB = Guid.NewGuid();
+        const int userA = 1;
+        const int userB = 2;
         var ranchA = Guid.NewGuid();
         var ranchB = Guid.NewGuid();
         var animalA = Guid.NewGuid();
         var animalB = Guid.NewGuid();
 
         db.Usuarios.AddRange(
-            new Usuario { IdUsuario = userA, Nombre = "Usuario A", Correo = $"a-{userA:N}@test.local", Contrasena = "hash", Estado = "Activo" },
-            new Usuario { IdUsuario = userB, Nombre = "Usuario B", Correo = $"b-{userB:N}@test.local", Contrasena = "hash", Estado = "Activo" });
+            new Usuario { Id = userA, Nombre = "Usuario A", Correo = $"a-{userA}@test.local", Contrasena = "hash", Estado = "Activo" },
+            new Usuario { Id = userB, Nombre = "Usuario B", Correo = $"b-{userB}@test.local", Contrasena = "hash", Estado = "Activo" });
 
         db.Ranchos.AddRange(
             new Rancho { IdRancho = ranchA, Nombre = "Rancho Norte", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = userA },
@@ -128,12 +129,12 @@ public sealed class PesajeSyncPullTests
         var (userA, _, ranchA, _, animalA, _) = await SeedTwoRanchesAsync(db);
 
         // Usuario secundario en el mismo rancho (Dispositivo B)
-        var userADeviceB = Guid.NewGuid();
+        const int userADeviceB = 3;
         db.Usuarios.Add(new Usuario
         {
-            IdUsuario = userADeviceB,
+            Id = userADeviceB,
             Nombre = "Operador B",
-            Correo = $"opb-{userADeviceB:N}@test.local",
+            Correo = $"opb-{userADeviceB}@test.local",
             Contrasena = "hash",
             Estado = "Activo"
         });

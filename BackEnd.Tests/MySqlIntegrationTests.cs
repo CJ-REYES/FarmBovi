@@ -144,6 +144,19 @@ public sealed class MySqlIntegrationTests
                 Assert.False(db.Database.HasPendingModelChanges());
             }
 
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var fkCheck = connection.CreateCommand();
+                fkCheck.CommandText = @"
+                    SELECT COUNT(*) FROM information_schema.key_column_usage
+                    WHERE table_schema = DATABASE()
+                      AND table_name = 'Reproduccion'
+                      AND ((column_name = 'IdAnimal' AND referenced_table_name = 'Animal' AND referenced_column_name = 'IdAnimal')
+                        OR (column_name = 'IdAutor' AND referenced_table_name = 'usuario' AND referenced_column_name = 'Id'))";
+                Assert.Equal(2L, Convert.ToInt64(await fkCheck.ExecuteScalarAsync()));
+            }
+
             const int userId = 1;
             var ranchoId = Guid.NewGuid();
             var loteId = Guid.NewGuid();
@@ -370,6 +383,89 @@ public sealed class MySqlIntegrationTests
                 Assert.Equal(rancho.IdRancho, animal.IdRancho);
                 Assert.Equal(lote.IdLote, animal.IdLote);
                 Assert.Equal(user.Id, animal.IdAutor);
+            }
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connStr, isIsolated, dbName);
+        }
+    }
+
+    [MySqlIntegrationFact]
+    public async Task MigracionUsuario_GuidAIntYReversa_ConservaClavesRelacionesYFechaCreacion()
+    {
+        var (connStr, isIsolated, dbName) = await MySqlTestHelper.PrepareCleanDatabaseAsync("fb_user_guid_map");
+        var originalUserId = Guid.NewGuid();
+        var ranchId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var createdAt = new DateTime(2021, 4, 3, 12, 30, 15, DateTimeKind.Utc);
+
+        try
+        {
+            await using (var db = MySqlTestHelper.CreateContext(connStr))
+            {
+                var migrator = db.GetService<IMigrator>();
+                await migrator.MigrateAsync("20261117224031_ActualizarGuidCompleto");
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `Usuario` (`IdUsuario`, `Nombre`, `Correo`, `Contrasena`, `Estado`, `CreadoEn`) VALUES ({0}, {1}, {2}, {3}, {4}, {5});",
+                    originalUserId.ToString(), "Usuario Legacy", "guid-legacy@farmbovi.local", "hash", "Activo", createdAt);
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `Rancho` (`IdRancho`, `Nombre`, `UbicacionGeneral`, `Estado`, `IdAutor`, `CreadoEn`, `VersionRegistro`, `EliminadoEn`) VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6}, NULL);",
+                    ranchId.ToString(), "Rancho GUID Legacy", "Centro", "Activo", originalUserId.ToString(), createdAt, 1L);
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `UsuarioRancho` (`IdUsuarioRancho`, `IdUsuario`, `IdRancho`, `Rol`, `Estado`, `FechaAlta`, `FechaBaja`) VALUES ({0}, {1}, {2}, {3}, {4}, {5}, NULL);",
+                    membershipId.ToString(), originalUserId.ToString(), ranchId.ToString(), "Admin", "Activo", createdAt);
+                await migrator.MigrateAsync("20261118084839_AjusteUsuarioIdInt");
+            }
+
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var verifyUp = connection.CreateCommand();
+                verifyUp.CommandText = @"
+                    SELECT u.`Id`, r.`IdAutor`, ur.`IdUsuario`, m.`LegacyCreadoEn`
+                    FROM `usuario` u
+                    JOIN `Rancho` r ON r.`IdRancho` = @ranch
+                    JOIN `UsuarioRancho` ur ON ur.`IdUsuarioRancho` = @membership
+                    JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = u.`Id`
+                    WHERE u.`Correo` = @email";
+                verifyUp.Parameters.Add(new MySqlParameter("@ranch", ranchId.ToString()));
+                verifyUp.Parameters.Add(new MySqlParameter("@membership", membershipId.ToString()));
+                verifyUp.Parameters.Add(new MySqlParameter("@email", "guid-legacy@farmbovi.local"));
+                await using (var reader = await verifyUp.ExecuteReaderAsync())
+                {
+                    Assert.True(await reader.ReadAsync());
+                    var newUserId = reader.GetInt32(0);
+                    Assert.Equal(newUserId, reader.GetInt32(1));
+                    Assert.Equal(newUserId, reader.GetInt32(2));
+                    Assert.Equal(createdAt, reader.GetDateTime(3));
+                }
+            }
+
+            await using (var db = MySqlTestHelper.CreateContext(connStr))
+            {
+                await db.GetService<IMigrator>().MigrateAsync("20261117224031_ActualizarGuidCompleto");
+            }
+
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var verifyDown = connection.CreateCommand();
+                verifyDown.CommandText = @"
+                    SELECT u.`IdUsuario`, u.`CreadoEn`, r.`IdAutor`, ur.`IdUsuario`
+                    FROM `Usuario` u
+                    JOIN `Rancho` r ON r.`IdRancho` = @ranch
+                    JOIN `UsuarioRancho` ur ON ur.`IdUsuarioRancho` = @membership
+                    WHERE u.`Correo` = @email";
+                verifyDown.Parameters.Add(new MySqlParameter("@ranch", ranchId.ToString()));
+                verifyDown.Parameters.Add(new MySqlParameter("@membership", membershipId.ToString()));
+                verifyDown.Parameters.Add(new MySqlParameter("@email", "guid-legacy@farmbovi.local"));
+                await using var reader = await verifyDown.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(0)));
+                Assert.Equal(createdAt, reader.GetDateTime(1));
+                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(2)));
+                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(3)));
             }
         }
         finally

@@ -10,7 +10,6 @@ namespace FarmBovi.Api.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/reproduccion")]
-[Route("api/reproduction")]
 public sealed class ReproduccionController(FarmDbContext db, RanchAccessService access) : ControllerBase
 {
     private async Task<(Guid? RanchId, IActionResult? Error)> ResolveAnimalRanchAsync(
