@@ -329,7 +329,20 @@ public sealed class SyncPushAndAuditTests
             }, default);
             Assert.IsType<CreatedAtActionResult>(created);
 
-            // Actualización v1 -> v2 con intento malicioso de cambiar IdRancho e IdAutor
+            var invalidStatus = await sync.RecibirOperacion(new OperacionSyncRequest
+            {
+                IdOperacion = Guid.NewGuid(),
+                IdRancho = ranchoA,
+                IdDispositivo = "dev-1",
+                Entidad = "Animal",
+                IdRegistro = animalId,
+                Operacion = "Actualizar",
+                VersionBase = 1,
+                Payload = JsonSerializer.SerializeToElement(new { estado = "Cuarentena" })
+            }, default);
+            Assert.IsType<BadRequestObjectResult>(invalidStatus);
+
+            // Actualización v1 -> v2 con campos de auditoría que solo controla el servidor.
             var updated = await sync.RecibirOperacion(new OperacionSyncRequest
             {
                 IdOperacion = Guid.NewGuid(),
@@ -345,7 +358,7 @@ public sealed class SyncPushAndAuditTests
                     idAutor = userB,
                     versionRegistro = 999,
                     raza = "Nelore",
-                    estado = "Cuarentena"
+                    estado = "Baja"
                 })
             }, default);
             Assert.IsType<OkObjectResult>(updated);

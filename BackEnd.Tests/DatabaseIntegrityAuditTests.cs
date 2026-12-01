@@ -40,7 +40,7 @@ public sealed class DatabaseIntegrityAuditTests
             "El modelo EF Core tiene cambios pendientes sin migración.");
 
         var migrations = db.Database.GetMigrations().ToList();
-        Assert.Equal(18, migrations.Count);
+        Assert.Equal(19, migrations.Count);
         Assert.Equal("20261116071310_InitialMySqlModels", migrations[0]);
         Assert.Equal("20261116232038_AddSincronizacionYAuditoriaModels", migrations[1]);
         Assert.Equal("20261127085725_ExpandAnimalProcedenciaCatalog", migrations[10]);
@@ -51,6 +51,7 @@ public sealed class DatabaseIntegrityAuditTests
         Assert.Equal("20261130063731_SeparatePasturesFromLots", migrations[15]);
         Assert.Equal("20261130070001_AddGenealogyLinkDocumentation", migrations[16]);
         Assert.Equal("20261201035502_AddRanchPersonnelAndPhotoDocumentation", migrations[17]);
+        Assert.Equal("20261201052008_ProtectAppliedAnimalMovements", migrations[18]);
 
         // Orden cronológico estricto sin duplicados
         Assert.Equal(migrations.Count, migrations.Distinct(StringComparer.Ordinal).Count());
