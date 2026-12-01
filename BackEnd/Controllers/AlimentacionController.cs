@@ -10,7 +10,10 @@ namespace FarmBovi.Api.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/alimentacion")]
-public sealed class AlimentacionController(FarmDbContext db, RanchAccessService access) : ControllerBase
+public sealed class AlimentacionController(
+    FarmDbContext db,
+    FarmDomainValidationService validator,
+    RanchAccessService access) : ControllerBase
 {
     private async Task<(Guid? RanchId, IActionResult? Error)> ResolveAndValidateTargetRanchAsync(
         int userId,
@@ -115,6 +118,15 @@ public sealed class AlimentacionController(FarmDbContext db, RanchAccessService 
 
         var (_, error) = await ResolveAndValidateTargetRanchAsync(userId.Value, item.IdAnimal, item.IdLote, ct);
         if (error is not null) return error;
+
+        var validationError = await validator.ValidateAlimentacionAsync(
+            item.IdAnimal,
+            item.IdLote,
+            item.Cantidad,
+            item.Inicio,
+            item.Fin,
+            ct);
+        if (validationError is not null) return BadRequest(validationError);
 
         if (item.IdAlimentacion == Guid.Empty)
             item.IdAlimentacion = Guid.NewGuid();

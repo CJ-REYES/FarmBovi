@@ -620,38 +620,9 @@ namespace FarmBovi.Api.Migrations
                 "Tratamiento"
             ];
 
-            foreach (var tabla in tablasIdAutor)
-            {
-                migrationBuilder.Sql($@"
-                    UPDATE `{tabla}` t
-                    INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdAutor`
-                    SET t.`IdAutor` = m.`OldGuid`;
-                ");
-            }
-
-            foreach (var tabla in new[] { "RegistroSyncServidor", "UsuarioRancho" })
-            {
-                migrationBuilder.Sql($@"
-                    UPDATE `{tabla}` t
-                    INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdUsuario`
-                    SET t.`IdUsuario` = m.`OldGuid`;
-                ");
-            }
-
-            migrationBuilder.Sql(@"
-                UPDATE `CambioServidor` t
-                INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdUsuario`
-                SET t.`IdUsuario` = m.`OldGuid`
-                WHERE t.`IdUsuario` IS NOT NULL;
-            ");
-
-            migrationBuilder.Sql(@"
-                UPDATE `Recordatorio` t
-                INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdResponsable`
-                SET t.`IdResponsable` = m.`OldGuid`
-                WHERE t.`IdResponsable` IS NOT NULL;
-            ");
-
+            // Convertir primero las columnas de destino a char(36). De lo contrario MySQL
+            // intenta escribir el GUID original en una columna int durante la reversión y
+            // produce "Data truncated for column 'IdAutor'".
             foreach (var tabla in tablasIdAutor.Where(t => t is not "Pesaje" and not "Reproduccion"))
             {
                 migrationBuilder.AlterColumn<Guid>(
@@ -714,6 +685,38 @@ namespace FarmBovi.Api.Migrations
                 oldClrType: typeof(int),
                 oldType: "int",
                 oldNullable: true);
+
+            foreach (var tabla in tablasIdAutor)
+            {
+                migrationBuilder.Sql($@"
+                    UPDATE `{tabla}` t
+                    INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdAutor`
+                    SET t.`IdAutor` = m.`OldGuid`;
+                ");
+            }
+
+            foreach (var tabla in new[] { "RegistroSyncServidor", "UsuarioRancho" })
+            {
+                migrationBuilder.Sql($@"
+                    UPDATE `{tabla}` t
+                    INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdUsuario`
+                    SET t.`IdUsuario` = m.`OldGuid`;
+                ");
+            }
+
+            migrationBuilder.Sql(@"
+                UPDATE `CambioServidor` t
+                INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdUsuario`
+                SET t.`IdUsuario` = m.`OldGuid`
+                WHERE t.`IdUsuario` IS NOT NULL;
+            ");
+
+            migrationBuilder.Sql(@"
+                UPDATE `Recordatorio` t
+                INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = t.`IdResponsable`
+                SET t.`IdResponsable` = m.`OldGuid`
+                WHERE t.`IdResponsable` IS NOT NULL;
+            ");
 
             migrationBuilder.Sql(@"
                 CREATE TABLE `Usuario_restore` (

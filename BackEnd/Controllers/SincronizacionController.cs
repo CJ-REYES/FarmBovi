@@ -1137,13 +1137,30 @@ public sealed partial class SincronizacionController(
             case MovimientoAnimal mov:
             {
                 var animalRancho = await db.Animales.AsNoTracking()
-                    .Where(a => a.IdAnimal == mov.IdAnimal)
-                    .Select(a => a.IdRancho)
+                    .Where(a => a.IdAnimal == mov.IdAnimal && a.EliminadoEn == null)
+                    .Select(a => (Guid?)a.IdRancho)
                     .FirstOrDefaultAsync(ct);
-                if (animalRancho == Guid.Empty)
+                if (animalRancho is null)
                     return BadRequest("El animal asociado al movimiento no existe.");
-                if (animalRancho != expectedRanchoId)
+                if (animalRancho.Value != expectedRanchoId)
                     return ForbidRanchMismatch();
+
+                foreach (var lotId in new[] { mov.IdLoteOrigen, mov.IdLoteDestino })
+                {
+                    if (lotId is not { } id) continue;
+
+                    var lotRanchId = await db.Lotes.AsNoTracking()
+                        .Where(l => l.IdLote == id && l.EliminadoEn == null)
+                        .Select(l => (Guid?)l.IdRancho)
+                        .FirstOrDefaultAsync(ct);
+                    if (lotRanchId is null)
+                        return BadRequest("El lote asociado al movimiento no existe o está eliminado.");
+                    if (lotRanchId.Value != expectedRanchoId)
+                        return ForbidRanchMismatch();
+                }
+
+                var (_, movementError) = await _domainValidationService.ValidateAndPrepareMovimientoAsync(mov, ct);
+                if (movementError is not null) return BadRequest(movementError);
                 return null;
             }
             case Pesaje pesaje:

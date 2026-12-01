@@ -30,13 +30,6 @@ namespace FarmBovi.Api.Migrations
                 WHERE m.`NewIntId` IS NULL;
             ");
 
-            migrationBuilder.AddColumn<DateTime>(
-                name: "CreadoEn",
-                table: "usuario",
-                type: "datetime(6)",
-                nullable: false,
-                defaultValue: new DateTime(1, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified));
-
             // La conversión GUID -> INT conserva la fecha original en su tabla de mapeo.
             migrationBuilder.Sql(@"
                 UPDATE `usuario` u
@@ -163,10 +156,6 @@ namespace FarmBovi.Api.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropColumn(
-                name: "CreadoEn",
-                table: "usuario");
-
             migrationBuilder.DropForeignKey(
                 name: "FK_Pesaje_ArchivoMultimedia_IdArchivoMultimedia",
                 table: "Pesaje");

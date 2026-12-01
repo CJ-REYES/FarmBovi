@@ -77,7 +77,12 @@ public sealed class RecordatoriosController(
         var existing = await db.Recordatorios.AsNoTracking()
             .FirstOrDefaultAsync(r => r.IdRecordatorio == item.IdRecordatorio, ct);
         if (existing is not null)
+        {
+            if (!await access.CanAccessAsync(userId.Value, existing.IdRancho, ct))
+                return Forbid();
+
             return Ok(existing);
+        }
 
         int authorId = userId.Value;
         item.IdAutor = authorId;
