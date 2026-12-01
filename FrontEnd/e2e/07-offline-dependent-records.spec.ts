@@ -74,6 +74,10 @@ for (const collision of [false, true]) {
     await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
     await page.goto('/cattle/new');
     await expect(page.locator('#cattle-arete')).toBeVisible();
+    if (!collision) {
+      await triggerManualSyncUi(page);
+      await expect(page.locator(`#cattle-potrero option[value="${pastureId}"]`)).toHaveCount(1);
+    }
     await waitForZeroPendingOutbox(page, account.idUsuario);
     await setNetworkOnlineState(context, [page], false);
 

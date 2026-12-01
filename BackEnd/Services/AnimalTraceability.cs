@@ -238,6 +238,8 @@ internal static class AnimalTraceability
                  (m.Tipo == "CambioInterno" || m.Tipo == "Cambio interno") &&
                      m.IdLoteDestino != null && m.IdLoteOrigen != m.IdLoteDestino ||
                  m.Tipo == "CambioPotrero" && m.IdPotreroOrigen != m.IdPotreroDestino ||
+                 m.Tipo == "Traslado" && db.CambiosServidor.Any(c => c.Entidad == nameof(MovimientoAnimal) &&
+                     c.IdRegistro == m.IdMovimiento && c.Operacion == "RetirarAmbito" && c.Version == 1 && c.Antes != null) ||
                  (m.Tipo == "Venta" || m.Tipo == "Baja") && m.IdLoteDestino == null)));
 
     internal static async Task<string?> ValidateTransitionDateAsync(
