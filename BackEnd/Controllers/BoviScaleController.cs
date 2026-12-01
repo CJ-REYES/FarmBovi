@@ -27,10 +27,10 @@ public sealed class BoviScaleController(
     [ProducesResponseType(typeof(BoviScaleClientCapabilitiesDto), StatusCodes.Status200OK)]
     public ActionResult<BoviScaleClientCapabilitiesDto> GetClientCapabilities()
     {
-        var usesBoviScaleIa = optionsAccessor.Value.UsesBoviScaleIaContract;
+        var options = optionsAccessor.Value;
         return Ok(new BoviScaleClientCapabilitiesDto(
-            RequestTimeoutMs: usesBoviScaleIa ? 75_000 : 40_000,
-            MaxPhotoBytes: usesBoviScaleIa ? BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes : null));
+            RequestTimeoutMs: options.ClientRequestTimeoutMs,
+            MaxPhotoBytes: options.UsesBoviScaleIaContract ? BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes : null));
     }
 
     /// <summary>

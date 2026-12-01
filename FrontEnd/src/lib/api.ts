@@ -1460,7 +1460,6 @@ const LEGACY_BOVISCALE_CAPABILITIES: BoviScaleClientCapabilities = {
   requestTimeoutMs: 40_000,
   maxPhotoBytes: null
 };
-let boviScaleCapabilitiesCache: { value: BoviScaleClientCapabilities; expiresAt: number } | null = null;
 
 function parseBoviScaleCapabilities(raw: unknown): BoviScaleClientCapabilities | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -1478,10 +1477,7 @@ function parseBoviScaleCapabilities(raw: unknown): BoviScaleClientCapabilities |
 }
 
 export const boviScaleApi = {
-  async getClientCapabilities(forceRefresh = false): Promise<BoviScaleClientCapabilities> {
-    if (!forceRefresh && boviScaleCapabilitiesCache && boviScaleCapabilitiesCache.expiresAt > Date.now()) {
-      return boviScaleCapabilitiesCache.value;
-    }
+  async getClientCapabilities(): Promise<BoviScaleClientCapabilities> {
     try {
       const res = await apiRequest<unknown>(`${BACKEND_ROUTES.BOVISCALE}/capabilities`, {
         method: 'GET',
@@ -1491,15 +1487,10 @@ export const boviScaleApi = {
       if (!capabilities) {
         throw new ApiError('El servidor devolvió límites de BoviScale inválidos.', 502);
       }
-      boviScaleCapabilitiesCache = { value: capabilities, expiresAt: Date.now() + 60_000 };
       return capabilities;
     } catch (error) {
       // Un Backend anterior al endpoint mantiene el contrato legado de 40 s y sin límite propio.
       if (error instanceof ApiError && error.status === 404) {
-        boviScaleCapabilitiesCache = {
-          value: LEGACY_BOVISCALE_CAPABILITIES,
-          expiresAt: Date.now() + 60_000
-        };
         return LEGACY_BOVISCALE_CAPABILITIES;
       }
       throw error;

@@ -95,6 +95,13 @@ function mapEstimationApiError(err: unknown): {
 } {
   if (err instanceof ApiError) {
     const status = err.status;
+    if (err.errorCode === 'BOVISCALE_PROVIDER_NOT_CONFIGURED') {
+      return {
+        message: 'El administrador debe revisar la configuración del proveedor BoviScale antes de reintentar.',
+        httpStatus: status,
+        retryable: false
+      };
+    }
     if (err.errorCode === 'BOVISCALE_UPSTREAM_AUTH_FAILED') {
       return {
         message: 'La credencial del servicio BoviScale fue rechazada. El administrador debe corregir la configuración antes de volver a solicitar el análisis.',
@@ -411,6 +418,7 @@ export const BoviScaleAnalysisService = {
       } else if (input.blob) {
         const saved = await PhotoCaptureService.savePhoto({
           blob: input.blob,
+          deferUpload: true,
           cattleId,
           tipo: input.tipo ?? 'BoviScaleVision',
           nombreArchivo: input.nombreArchivo,
@@ -494,41 +502,25 @@ export const BoviScaleAnalysisService = {
 
       const clientCapabilities = await boviScaleApi.getClientCapabilities();
       if (!isCurrent()) throw new LocalDatabaseLockedError();
-      const mediaForLimitCheck = await MediaRepository.getById(resolvedMediaId);
+      let currentMedia = await MediaRepository.getById(resolvedMediaId);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
+      if (!currentMedia || currentMedia.deletedAt) {
+        throw new ApiError('La fotografía fue retirada antes de solicitar la estimación.', 404);
+      }
       const photoSizeBytes = Math.max(
         input.blob?.size ?? 0,
-        mediaForLimitCheck?.tamanoBytes ?? 0,
-        mediaForLimitCheck?.blobData?.size ?? 0
+        currentMedia.tamanoBytes,
+        currentMedia.blobData?.size ?? 0
       );
       if (clientCapabilities.maxPhotoBytes !== null && photoSizeBytes > clientCapabilities.maxPhotoBytes) {
-        const limitMiB = (clientCapabilities.maxPhotoBytes / (1024 * 1024)).toFixed(0);
-        const error = `El proveedor configurado acepta fotografías de hasta ${limitMiB} MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.`;
-        if (job) {
-          await this.recordAnalysisFailure(job, { error, httpStatus: 413, retryable: false });
-        }
-        onStepChange?.('error_procesamiento');
-        return {
-          ok: false,
-          step: 'error_procesamiento',
-          idSolicitud,
-          mediaId: resolvedMediaId,
-          photo: resolvedPhoto,
-          error,
-          httpStatus: 413,
-          retryable: false
-        };
+        const limitMiB = clientCapabilities.maxPhotoBytes / (1024 * 1024);
+        throw new ApiError(`El proveedor configurado acepta fotografías de hasta ${limitMiB} MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.`, 413);
       }
 
       await MediaRepository.markJobAnalyzing(idSolicitud);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       // 3. Asegurar que la fotografía esté subida al backend .NET
-      let currentMedia = await MediaRepository.getById(resolvedMediaId);
-      if (!isCurrent()) throw new LocalDatabaseLockedError();
-      if (!currentMedia || currentMedia.deletedAt) {
-        throw new ApiError('La fotografía fue retirada antes de solicitar la estimación.', 404);
-      }
       if (currentMedia.estadoArchivo !== 'subido') {
         const uploadOutcome = await MediaSyncEngine.syncSingleMedia(currentMedia.id);
         if (!isCurrent()) throw new LocalDatabaseLockedError();

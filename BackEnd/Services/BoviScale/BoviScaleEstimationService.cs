@@ -518,7 +518,8 @@ public sealed class BoviScaleEstimationService(
             PythonEstimationErrorKind.NotConfigured => new BoviScaleServiceOutcome(
                 StatusCodes.Status503ServiceUnavailable,
                 ErrorTitle: "Servicio BoviScale no configurado.",
-                ErrorDetail: failure.ErrorMessage),
+                ErrorDetail: failure.ErrorMessage,
+                ErrorCode: "BOVISCALE_PROVIDER_NOT_CONFIGURED"),
 
             PythonEstimationErrorKind.ConnectionError or PythonEstimationErrorKind.UpstreamUnavailable => new BoviScaleServiceOutcome(
                 StatusCodes.Status503ServiceUnavailable,
@@ -545,7 +546,7 @@ public sealed class BoviScaleEstimationService(
             PythonEstimationErrorKind.PhotoTooLarge => new BoviScaleServiceOutcome(
                 StatusCodes.Status413PayloadTooLarge,
                 ErrorTitle: "La fotografía excede el límite del proveedor.",
-                ErrorDetail: failure.ErrorMessage ?? "BoviScale-IA acepta fotografías de hasta 8 MiB."),
+                ErrorDetail: failure.ErrorMessage ?? "La fotografía supera el límite del proveedor configurado."),
 
             PythonEstimationErrorKind.ModelRejected => new BoviScaleServiceOutcome(
                 StatusCodes.Status422UnprocessableEntity,

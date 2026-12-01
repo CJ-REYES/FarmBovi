@@ -157,7 +157,7 @@ public sealed class BoviScalePythonClient(
                     "No se pudo interpretar la respuesta del servicio de estimación.");
             }
 
-            var responseModelVersion = response.Headers.TryGetValues(
+            var responseModelVersion = opts.UsesBoviScaleIaContract && response.Headers.TryGetValues(
                 "X-BoviScale-Model-Version",
                 out var versions)
                 ? versions.FirstOrDefault()
@@ -253,7 +253,7 @@ public sealed class BoviScalePythonClient(
         {
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.PhotoTooLarge,
-                "BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen más pequeña.");
+                "La fotografía supera el límite del proveedor configurado. Selecciona una imagen más pequeña.");
         }
 
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)

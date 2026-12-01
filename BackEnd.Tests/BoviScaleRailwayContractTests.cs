@@ -94,6 +94,28 @@ public sealed class BoviScaleRailwayContractTests
         Assert.Equal(1, handler.CallCount);
     }
 
+    [Theory]
+    [InlineData("legacy", null, 25, 40_000)]
+    [InlineData("legacy", -1, 25, 40_000)]
+    [InlineData("legacy", 2, 2, 40_000)]
+    [InlineData("legacy", 60, 60, 75_000)]
+    [InlineData("legacy", 120, 120, 135_000)]
+    [InlineData("legacy", 999, 120, 135_000)]
+    [InlineData("boviscale-ia", null, 60, 75_000)]
+    [InlineData("boviscale-ia", 0, 60, 75_000)]
+    [InlineData("boviscale-ia", 2, 2, 75_000)]
+    [InlineData("boviscale-ia", 999, 60, 75_000)]
+    public void PlazosDeProveedorYCliente_RespetanContratoYConfiguracion(
+        string contract, int? configuredSeconds, int providerSeconds, int clientMs)
+    {
+        var options = new BoviScalePythonOptions { ApiContract = contract };
+        if (configuredSeconds.HasValue)
+            options.TimeoutSeconds = configuredSeconds.Value;
+
+        Assert.Equal(TimeSpan.FromSeconds(providerSeconds), options.EffectiveTimeout);
+        Assert.Equal(clientMs, options.ClientRequestTimeoutMs);
+    }
+
     [Fact]
     public async Task PerfilBoviScaleIa_RechazaConfiguracionInseguraAntesDeEnviarFoto()
     {

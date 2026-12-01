@@ -23,6 +23,8 @@ export interface PhotoValidationResult {
 }
 
 export interface SaveAnimalPhotoInput extends PhotoDocumentation {
+  /** El flujo de estimación comprueba el límite del proveedor antes de subir la foto. */
+  deferUpload?: boolean;
   blob: Blob;
   cattleId: string;
   tipo: AnimalPhotoType;
@@ -390,6 +392,13 @@ export const PhotoCaptureService = {
         synced: true,
         duplicated: true,
         syncMessage: `Esta fotografía ya estaba registrada y sincronizada para ${animal.arete}. Se evitó una carga duplicada.`
+      };
+    }
+
+    if (input.deferUpload) {
+      return {
+        photo: this.toStoredPhoto(media), synced: false, duplicated,
+        syncMessage: 'Fotografía guardada localmente para el análisis.'
       };
     }
 

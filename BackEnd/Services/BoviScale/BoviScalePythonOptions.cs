@@ -28,8 +28,8 @@ public sealed class BoviScalePythonOptions
     /// <summary>Secreto servicio-a-servicio (solo en User Secrets o variable de entorno).</summary>
     public string ApiKey { get; set; } = string.Empty;
 
-    /// <summary>Tiempo máximo de espera por solicitud hacia Python en segundos.</summary>
-    public int TimeoutSeconds { get; set; } = 60;
+    /// <summary>Tiempo máximo hacia el proveedor. Un valor no positivo usa el predeterminado del contrato.</summary>
+    public int TimeoutSeconds { get; set; }
 
     /// <summary>Límite inferior plausible del peso estimado en kilogramos (&gt; 0).</summary>
     public decimal MinValidWeightKg { get; set; } = 15m;
@@ -43,11 +43,15 @@ public sealed class BoviScalePythonOptions
     /// <summary>Formato de representación de la imagen dentro del JSON acordado (<c>base64</c>).</summary>
     public string ImageTransportFormat { get; set; } = "base64";
 
-    public TimeSpan EffectiveTimeout =>
-        TimeSpan.FromSeconds(Math.Clamp(
-            TimeoutSeconds <= 0 ? 60 : TimeoutSeconds,
-            1,
-            UsesBoviScaleIaContract ? 60 : 120));
+    private int DefaultTimeoutSeconds => UsesBoviScaleIaContract ? 60 : 25;
+
+    public TimeSpan EffectiveTimeout => TimeSpan.FromSeconds(Math.Min(
+        TimeoutSeconds > 0 ? TimeoutSeconds : DefaultTimeoutSeconds,
+        UsesBoviScaleIaContract ? 60 : 120));
+
+    // Reserva 15 s adicionales para que GanaBivi valide, persista y devuelva el resultado.
+    public int ClientRequestTimeoutMs =>
+        (Math.Max(DefaultTimeoutSeconds, (int)EffectiveTimeout.TotalSeconds) + 15) * 1000;
 
     public decimal EffectiveMinWeightKg => MinValidWeightKg > 0 ? MinValidWeightKg : 1m;
 
