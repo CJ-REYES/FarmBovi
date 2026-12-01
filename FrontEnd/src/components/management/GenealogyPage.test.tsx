@@ -224,6 +224,8 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
     const { unmount } = renderPage();
 
     await screen.findByText(/Selecciona un animal para consultar su árbol genealógico/i);
+    expect(screen.getByText('Registro documental')).toBeInTheDocument();
+    expect(screen.getByText(/anota la fuente documental en las observaciones/i)).toBeInTheDocument();
 
     // 1. Registrar parentesco (POST /api/genealogia)
     await user.click(screen.getAllByRole('button', { name: /Registrar Parentesco/i })[0]);

@@ -488,7 +488,7 @@ export default function GenealogyPage() {
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border-light pb-4">
         <div>
           <span className="text-[12px] font-bold text-brand-slate/50 uppercase tracking-widest">
-            Líneas Genéticas
+            Registro documental
           </span>
           <h1 className="text-3xl text-brand-forest font-bold font-condensed tracking-tight mt-1">
             Genealogía y Parentesco
@@ -735,7 +735,7 @@ export default function GenealogyPage() {
               message={
                 directorySearch
                   ? 'No se encontraron relaciones que coincidan con tu búsqueda.'
-                  : 'Aún no existen vínculos de padre o madre guardados. Registra un parentesco real para construir las líneas genéticas.'
+                  : 'Registra los vínculos de padre o madre y anota la fuente documental en las observaciones.'
               }
               icon={Dna}
               actionLabel={animals.length > 0 ? 'Registrar Parentesco' : undefined}

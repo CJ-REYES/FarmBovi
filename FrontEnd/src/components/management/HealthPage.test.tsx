@@ -118,6 +118,9 @@ describe('HealthPage — Eventos Sanitarios, Tratamientos Pendientes, CRUD y rec
     await user.click(within(trDialog).getByRole('combobox', { name: /^Animal/i }));
     await user.click(within(trDialog).getByRole('option', { name: /MX-950/i }));
 
+    await user.type(within(trDialog).getByLabelText(/Motivo \/ Diagnóstico/i), 'Deficiencia documentada');
+    await user.type(within(trDialog).getByLabelText(/Profesional del diagnóstico/i), 'MVZ Clara Vega');
+    await user.type(within(trDialog).getByLabelText(/URL de evidencia del diagnóstico/i), 'https://clinica.example.invalid/folio-001');
     await user.type(within(trDialog).getByLabelText(/Producto \/ Medicamento/i), 'Vitamina ADE');
     await user.type(within(trDialog).getByLabelText(/^Dosis/i), '5');
     await user.type(within(trDialog).getByLabelText(/^Frecuencia/i), 'Dosis única');
@@ -128,8 +131,22 @@ describe('HealthPage — Eventos Sanitarios, Tratamientos Pendientes, CRUD y rec
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    expect(await db.healthRecords.count()).toBe(1);
-    expect(await db.treatments.count()).toBe(1);
+    const healthEvents = await db.healthRecords.toArray();
+    expect(healthEvents).toEqual([expect.objectContaining({
+      diagnostico: 'Deficiencia documentada',
+      profesionalDiagnostico: 'MVZ Clara Vega',
+      evidenciaDiagnosticoUri: 'https://clinica.example.invalid/folio-001'
+    })]);
+    expect(await db.treatments.toArray()).toEqual([expect.objectContaining({
+      eventoSanitarioId: healthEvents[0].id
+    })]);
+    expect(await db.outbox.get({ entidad: 'healthRecords' })).toMatchObject({
+      idEntidad: healthEvents[0].id,
+      payload: {
+        profesionalDiagnostico: 'MVZ Clara Vega',
+        evidenciaDiagnosticoUri: 'https://clinica.example.invalid/folio-001'
+      }
+    });
 
     await user.click(screen.getByRole('tab', { name: /Tratamientos \(1 pend\.\)/i }));
     expect(await screen.findByText('Vitamina ADE')).toBeInTheDocument();

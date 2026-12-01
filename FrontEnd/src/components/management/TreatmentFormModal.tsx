@@ -18,6 +18,7 @@ import {
   TREATMENT_LIMITS,
   validateHealthEventInput,
   validateTreatmentInput,
+  type HealthEventValidationErrors,
   type TreatmentValidationErrors
 } from '../../services/health.validation';
 import {
@@ -98,16 +99,17 @@ export default function TreatmentFormModal({
     idAnimal: string;
     tipo: string;
     diagnostico: string;
+    profesionalDiagnostico: string;
+    evidenciaDiagnosticoUri: string;
   }>({
     idAnimal: '',
     tipo: 'Tratamiento',
-    diagnostico: ''
+    diagnostico: '',
+    profesionalDiagnostico: '',
+    evidenciaDiagnosticoUri: ''
   });
 
-  const [inlineEventErrors, setInlineEventErrors] = useState<{
-    idAnimal?: string;
-    tipo?: string;
-  }>({});
+  const [inlineEventErrors, setInlineEventErrors] = useState<HealthEventValidationErrors>({});
 
   const [formData, setFormData] = useState<TreatmentInput>(() => {
     if (initialTreatment) {
@@ -162,7 +164,7 @@ export default function TreatmentFormModal({
 
     const isInlineMode = !isEditMode && eventMode === 'inline';
     let inlineEventPayload: HealthEventInput | undefined;
-    const nextInlineErrors: { idAnimal?: string; tipo?: string } = {};
+    let nextInlineErrors: HealthEventValidationErrors = {};
 
     if (isInlineMode) {
       inlineEventPayload = {
@@ -171,15 +173,13 @@ export default function TreatmentFormModal({
         fecha: formData.fechaInicio,
         sintomas: null,
         diagnostico: inlineEventData.diagnostico.trim() || null,
-        profesionalDiagnostico: null,
-        evidenciaDiagnosticoUri: null,
+        profesionalDiagnostico: inlineEventData.profesionalDiagnostico.trim() || null,
+        evidenciaDiagnosticoUri: inlineEventData.evidenciaDiagnosticoUri.trim() || null,
         responsable: formData.responsable || 'Responsable de aplicación',
         observaciones: null
       };
 
-      const evErrors = validateHealthEventInput(inlineEventPayload, { animals });
-      if (evErrors.idAnimal) nextInlineErrors.idAnimal = evErrors.idAnimal;
-      if (evErrors.tipo) nextInlineErrors.tipo = evErrors.tipo;
+      nextInlineErrors = validateHealthEventInput(inlineEventPayload, { animals });
     }
 
     // Si crearemos el evento inline, usamos un placeholder GUID solo para validar los demás campos del tratamiento
@@ -204,7 +204,8 @@ export default function TreatmentFormModal({
     ) {
       setInlineEventErrors(nextInlineErrors);
       setFieldErrors(validationErrors);
-      setFormError('Revisa los campos marcados antes de guardar el tratamiento.');
+      setFormError(nextInlineErrors.fecha ?? nextInlineErrors.responsable ??
+        'Revisa los campos marcados antes de guardar el tratamiento.');
       return;
     }
 
@@ -224,10 +225,7 @@ export default function TreatmentFormModal({
         setFieldErrors(err.fieldErrors);
         setFormError(err.message);
       } else if (err instanceof HealthValidationError) {
-        setInlineEventErrors({
-          idAnimal: err.fieldErrors.idAnimal,
-          tipo: err.fieldErrors.tipo
-        });
+        setInlineEventErrors(err.fieldErrors);
         setFormError(err.message);
       } else if (err instanceof Error) {
         setFormError(err.message);
@@ -441,13 +439,60 @@ export default function TreatmentFormModal({
                   <input
                     id="treatment-inline-diagnostico"
                     type="text"
+                    maxLength={HEALTH_EVENT_LIMITS.textMax}
                     value={inlineEventData.diagnostico}
-                    onChange={(e) =>
-                      setInlineEventData((prev) => ({ ...prev, diagnostico: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setInlineEventData((prev) => ({ ...prev, diagnostico: e.target.value }));
+                      setInlineEventErrors((prev) => ({ ...prev, diagnostico: undefined }));
+                    }}
+                    aria-invalid={Boolean(inlineEventErrors.diagnostico)}
                     placeholder="Ej. Aplicación preventiva o infección detectada en corral"
                     className="w-full min-h-[42px] px-3 bg-surface-white border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
                   />
+                  {inlineEventErrors.diagnostico && (
+                    <p role="alert" className="text-xs text-status-error">{inlineEventErrors.diagnostico}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="treatment-inline-profesional" className="block text-[13px] font-semibold text-brand-slate">
+                    Profesional del diagnóstico (opcional)
+                  </label>
+                  <input
+                    id="treatment-inline-profesional"
+                    maxLength={HEALTH_EVENT_LIMITS.profesionalMax}
+                    value={inlineEventData.profesionalDiagnostico}
+                    onChange={(e) => {
+                      setInlineEventData((prev) => ({ ...prev, profesionalDiagnostico: e.target.value }));
+                      setInlineEventErrors((prev) => ({ ...prev, profesionalDiagnostico: undefined }));
+                    }}
+                    aria-invalid={Boolean(inlineEventErrors.profesionalDiagnostico)}
+                    className="w-full min-h-11 rounded-md border border-border-light bg-surface-white px-3 text-sm text-brand-slate focus:border-brand-primary"
+                  />
+                  {inlineEventErrors.profesionalDiagnostico && (
+                    <p role="alert" className="text-xs text-status-error">{inlineEventErrors.profesionalDiagnostico}</p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="treatment-inline-evidencia" className="block text-[13px] font-semibold text-brand-slate">
+                    URL de evidencia del diagnóstico (opcional)
+                  </label>
+                  <input
+                    type="url"
+                    id="treatment-inline-evidencia"
+                    maxLength={HEALTH_EVENT_LIMITS.evidenciaUriMax}
+                    value={inlineEventData.evidenciaDiagnosticoUri}
+                    onChange={(e) => {
+                      setInlineEventData((prev) => ({ ...prev, evidenciaDiagnosticoUri: e.target.value }));
+                      setInlineEventErrors((prev) => ({ ...prev, evidenciaDiagnosticoUri: undefined }));
+                    }}
+                    aria-invalid={Boolean(inlineEventErrors.evidenciaDiagnosticoUri)}
+                    className="w-full min-h-11 rounded-md border border-border-light bg-surface-white px-3 text-sm text-brand-slate focus:border-brand-primary"
+                  />
+                  {inlineEventErrors.evidenciaDiagnosticoUri && (
+                    <p role="alert" className="text-xs text-status-error">{inlineEventErrors.evidenciaDiagnosticoUri}</p>
+                  )}
                 </div>
               </div>
             )}
