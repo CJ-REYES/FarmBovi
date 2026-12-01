@@ -153,9 +153,9 @@ export default function LandingPage() {
   const ActiveIcon = activeModule.icon;
 
   return (
-    <div className="app-page-viewport overflow-y-auto scroll-smooth bg-surface-app text-brand-slate">
+    <div className="app-page-viewport app-public-viewport overflow-y-auto scroll-smooth bg-surface-app text-brand-slate">
       {/* Navbar público con efecto vidrio */}
-      <header className="sticky top-0 z-30 bg-surface-white/90 backdrop-blur-md border-b border-border-light">
+      <header className="app-safe-header sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1">
           <Link to="/" className="hover:opacity-90 transition-opacity">
             <GanaBiviLogo variant="horizontal" tone="color" size={32} subtitle="Control Ganadero" />

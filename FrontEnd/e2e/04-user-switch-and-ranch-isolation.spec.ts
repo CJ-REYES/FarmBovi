@@ -69,7 +69,7 @@ test('rehidrata la sesión HttpOnly y sincroniza una escritura tras reabrir la P
 });
 
 test.describe('WebAuthn virtual en un dominio localhost', () => {
-  test.use({ baseURL: 'http://localhost:4179' });
+  test.use({ baseURL: `http://localhost:${process.env.E2E_APP_PORT || '4179'}` });
 
   for (const hasPrf of [true, false]) {
     test(`autenticador virtual WebAuthn con PRF=${hasPrf} protege el desbloqueo local`, async ({ context, page, request }) => {

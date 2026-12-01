@@ -188,7 +188,7 @@ export default function GenealogyFormModal({
         className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40 sticky top-0 z-10">
+        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-widest text-brand-slate/60">
               {isEditMode ? 'Edición de Parentesco' : 'Nuevo Vínculo Genealógico'}

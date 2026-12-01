@@ -168,7 +168,7 @@ export default function PwaStatus() {
   };
 
   return (
-    <div className="app-pwa-notices fixed z-20 ml-auto flex max-w-md flex-col gap-2 px-3 sm:px-4 pointer-events-none">
+    <div className="app-pwa-notices z-20 ml-auto flex max-w-md flex-col gap-2 px-3 sm:px-4 pointer-events-none">
       {showSyncNotice && syncState === 'synced' && (
         <div role="status" aria-live="polite"
           className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-status-success/25 bg-surface-white p-3.5 text-[13px] font-semibold text-brand-forest shadow-lg">
@@ -341,12 +341,6 @@ export default function PwaStatus() {
         </div>
       )}
 
-      {/* Confirmación Standalone */}
-      {isInstalled && (
-        <div className="hidden">
-          <CheckCircle size={14} /> App Instalada
-        </div>
-      )}
     </div>
   );
 }

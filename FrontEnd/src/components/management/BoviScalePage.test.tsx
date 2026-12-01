@@ -126,6 +126,22 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     expect(media.getUserMedia).not.toHaveBeenCalled();
   });
 
+  it('orienta al usuario hacia HTTPS confiable sin pedir la cámara desde un contexto inseguro', async () => {
+    vi.stubGlobal('isSecureContext', false);
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    try {
+      renderPage();
+      await userEvent.click(screen.getByRole('button', { name: /Iniciar Cámara/i }));
+
+      expect(await screen.findByText(/HTTPS con un certificado de confianza/i)).toBeInTheDocument();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Seleccionar Fotografía' })).toBeEnabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('captura fotografía desde la cámara, libera los tracks, permite descartar y revoca el ObjectURL', async () => {
     const user = userEvent.setup();
     const stopSpy = vi.fn();

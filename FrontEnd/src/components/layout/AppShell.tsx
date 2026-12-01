@@ -96,7 +96,7 @@ export default function AppShell() {
         role={isMobileMenuOpen ? 'dialog' : undefined}
         aria-modal={isMobileMenuOpen || undefined}
         aria-label={isMobileMenuOpen ? 'Menú de navegación' : undefined}
-        className={`app-navigation-drawer fixed bottom-0 z-40 lg:static lg:visible ${
+        className={`app-navigation-drawer fixed z-40 lg:static lg:visible ${
           isMobileMenuOpen ? 'visible' : 'invisible'
         }`}
       >
@@ -106,7 +106,7 @@ export default function AppShell() {
       <div inert={isMobileMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-app">
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:z-30 focus:bg-surface-white focus:px-4 focus:py-2"
+          className="app-skip-link sr-only focus:not-sr-only focus:absolute focus:z-30 focus:bg-surface-white focus:px-4 focus:py-2"
         >
           Saltar al contenido
         </a>
@@ -116,13 +116,13 @@ export default function AppShell() {
           onMenuClick={() => setIsMobileMenuOpen(true)}
           onOpenSyncPanel={handleOpenSyncPanel}
         />
-        <main id="main-content" tabIndex={-1} className="min-h-0 flex-1 overflow-auto overscroll-y-contain p-3 sm:p-4 md:p-6 lg:p-8">
+        <main id="main-content" tabIndex={-1} data-viewport-scroll className="min-h-0 flex-1 overflow-auto overscroll-y-contain p-3 sm:p-4 md:p-6 lg:p-8">
           <div className="mx-auto max-w-7xl">
+            <PwaStatus />
             <NativeStatusBanners onOpenSyncPanel={handleOpenSyncPanel} />
             <Outlet />
           </div>
         </main>
-        <PwaStatus />
       </div>
     </div>
   );

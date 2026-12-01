@@ -26,7 +26,7 @@ export default function ModalOverlay({ labelledBy, onDismiss, className = 'bg-bl
     <dialog
       ref={dialog}
       aria-labelledby={labelledBy}
-      className={`app-modal-overlay fixed inset-0 z-50 m-0 w-full max-w-none max-h-none items-center justify-center backdrop:bg-transparent open:flex ${className}`}
+      className={`app-modal-overlay fixed z-50 m-0 w-full max-w-none max-h-none items-center justify-center backdrop:bg-transparent open:flex ${className}`}
       onCancel={(event) => {
         event.preventDefault();
         onDismiss();

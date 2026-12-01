@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { expect, type BrowserContext, type Page, type APIRequestContext } from '@playwright/test';
 
-export const E2E_APP_URL = 'http://127.0.0.1:4179';
-export const E2E_API_URL = 'http://127.0.0.1:5189';
+export const E2E_APP_URL = `http://127.0.0.1:${process.env.E2E_APP_PORT || '4179'}`;
+export const E2E_API_URL = `http://127.0.0.1:${process.env.E2E_API_PORT || '5189'}`;
 
 function syntheticClientAddress(): string {
   const suffix = crypto.randomBytes(2);

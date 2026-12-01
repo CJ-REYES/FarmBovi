@@ -88,7 +88,7 @@ export default function Topbar({
   };
 
   return (
-    <header className="min-h-16 shrink-0 bg-surface-white border-b border-border-light px-2 sm:px-4 md:px-6 flex items-center justify-between z-20 gap-1 sm:gap-2">
+    <header className="app-safe-header app-topbar shrink-0 bg-surface-white border-b border-border-light px-2 sm:px-4 md:px-6 flex flex-wrap content-center items-center justify-between z-20 gap-1 sm:gap-2">
       <div className="flex min-w-0 items-center gap-1 sm:gap-3">
         {/* Hamburger y símbolo compacto de marca para móvil */}
         <button
@@ -178,7 +178,7 @@ export default function Topbar({
         />
       </form>
 
-      <div className="flex shrink-0 items-center gap-1 md:gap-2">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1 md:gap-2">
         {/* Indicador real de conectividad y sincronización (fuente única: useSyncStatus) */}
         <div className="flex items-center gap-2 text-[12px] font-medium">
           <button

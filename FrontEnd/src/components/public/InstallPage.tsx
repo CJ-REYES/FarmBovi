@@ -93,9 +93,9 @@ export default function InstallPage() {
   ];
 
   return (
-    <div className="app-page-viewport overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
+    <div className="app-page-viewport app-public-viewport overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
       {/* Navbar superior */}
-      <header className="sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light shrink-0">
+      <header className="app-safe-header sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light shrink-0">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1">
           <Link to="/" className="hover:opacity-90 transition-opacity min-w-0">
             <GanaBiviLogo

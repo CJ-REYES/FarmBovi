@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, expect, test, type Page } from '@playwright/test';
+import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 import {
   loginViaUi,
   provisionIsolatedAccount,
@@ -23,6 +23,37 @@ async function applySafeAreas(page: Page, insets: Record<string, number>): Promi
   }, insets);
 }
 
+// La emulación de dispositivos no crea por sí misma un teclado ni desplaza el viewport visual.
+async function simulateVisualViewport(page: Page, geometry: Record<string, number> | null): Promise<void> {
+  await page.evaluate((values) => {
+    const viewport = window.visualViewport!;
+    for (const property of ['height', 'offsetTop', 'scale']) {
+      if (values?.[property] !== undefined) {
+        Object.defineProperty(viewport, property, { configurable: true, value: values[property] });
+      } else {
+        Reflect.deleteProperty(viewport, property);
+      }
+    }
+    viewport.dispatchEvent(new Event('resize'));
+  }, geometry);
+}
+
+async function expectInside(
+  element: Locator,
+  area: { top: number; right: number; bottom: number; left: number }
+): Promise<void> {
+  await expect(element).toBeVisible();
+  await expect(async () => {
+    const box = await element.boundingBox();
+    expect(box).not.toBeNull();
+    if (!box) return;
+    expect(box.x).toBeGreaterThanOrEqual(area.left);
+    expect(box.y).toBeGreaterThanOrEqual(area.top);
+    expect(box.x + box.width).toBeLessThanOrEqual(area.right);
+    expect(box.y + box.height).toBeLessThanOrEqual(area.bottom);
+  }).toPass({ timeout: 5_000 });
+}
+
 test('mantiene los controles y formularios dentro del viewport útil y abre Sanidad offline', async ({
   browser,
   request
@@ -42,14 +73,14 @@ test('mantiene los controles y formularios dentro del viewport útil y abre Sani
     const loginEmail = page.getByLabel(/Correo electrónico/i);
     await expect(loginEmail).toHaveCSS('font-size', '16px');
     await loginEmail.focus();
-    await page.evaluate(() => {
-      const viewport = window.visualViewport!;
-      Object.defineProperty(viewport, 'height', { configurable: true, value: 300 });
-      viewport.dispatchEvent(new Event('resize'));
-    });
+    await simulateVisualViewport(page, { height: 300, offsetTop: 18 });
     await expect(page.locator('.app-page-viewport')).toHaveCSS('height', '300px');
+    await expect(page.locator('.app-page-viewport')).toHaveCSS('top', '18px');
     await loginEmail.blur();
+    await expect(page.locator('.app-page-viewport')).toHaveCSS('height', '300px');
+    await simulateVisualViewport(page, null);
     await expect(page.locator('.app-page-viewport')).toHaveCSS('height', '568px');
+    await expect(page.locator('.app-page-viewport')).toHaveCSS('top', '0px');
     await loginViaUi(page, account.correo, account.contrasena);
     await page.goto('/profile');
     await page.getByLabel('PIN local (6-12 dígitos)').fill('582913');
@@ -156,6 +187,132 @@ test('mantiene los controles y formularios dentro del viewport útil y abre Sani
     await page.getByRole('button', { name: 'Desbloquear datos locales' }).click();
     await expect(page).toHaveURL(/\/sanidad\?origen=pwa$/);
     await expect(page.getByRole('heading', { name: 'Salud y Tratamientos' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test('mantiene los controles de cabeceras públicas dentro de los insets al desplazar y rotar', {
+  tag: '@responsive'
+}, async ({ browser }) => {
+  const context = await browser.newContext({ isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    for (const { width, height, top, right, bottom, left } of [
+      { width: 390, height: 844, top: 47, right: 0, bottom: 34, left: 0 },
+      { width: 736, height: 414, top: 12, right: 44, bottom: 20, left: 44 }
+    ]) {
+      await page.setViewportSize({ width, height });
+      const area = { top, left, right: width - right, bottom: height - bottom };
+      for (const path of ['/', '/install']) {
+        await page.goto(path);
+        await applySafeAreas(page, { top, right, bottom, left });
+        const header = page.getByRole('banner');
+        const pageViewport = page.locator('.app-page-viewport');
+        const expectHeaderInSafeArea = async () => {
+          await expect(header).toHaveCSS('padding-top', `${top}px`);
+          expect((await header.boundingBox())?.y).toBe(0);
+          expect(await pageViewport.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(width - right - left);
+          for (const control of await header.locator('a:visible, button:visible').all()) {
+            await expectInside(control, area);
+          }
+        };
+        await expectHeaderInSafeArea();
+        await pageViewport.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        expect(await pageViewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+        await expectHeaderInSafeArea();
+      }
+
+      for (const path of ['/register', '/login', '/session-status']) {
+        await page.goto(path);
+        await applySafeAreas(page, { top, right, bottom, left });
+        const heading = page.getByRole('heading', { level: 1 });
+        await heading.scrollIntoViewIfNeeded();
+        await expectInside(heading, area);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test('la navegación instalada simulada mantiene campos y acciones accesibles con viewport visual reducido', {
+  tag: '@responsive'
+}, async ({ browser, request }) => {
+  const account = await provisionIsolatedAccount(request, { prefix: 'responsive-standalone' });
+  const context = await browser.newContext({
+    isMobile: true, hasTouch: true, reducedMotion: 'reduce', viewport: { width: 390, height: 844 }
+  });
+  try {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+    });
+    const page = await context.newPage();
+    await page.goto('/');
+    await expect(page).toHaveURL(/\/login$/);
+    await loginViaUi(page, account.correo, account.contrasena);
+
+    await page.goto('/sanidad');
+    await applySafeAreas(page, { top: 42, right: 12, bottom: 20, left: 12 });
+    const header = page.getByRole('banner');
+    const menu = header.getByRole('button', { name: 'Abrir menú de navegación' });
+    await expect(header).toHaveCSS('padding-top', '42px');
+    expect((await header.boundingBox())?.y).toBe(0);
+    await expectInside(menu, { top: 42, right: 378, bottom: 824, left: 12 });
+
+    await menu.click();
+    const drawer = page.getByRole('dialog', { name: 'Menú de navegación' });
+    await expectInside(drawer.getByRole('button', { name: 'Cerrar menú de navegación' }), {
+      top: 42, right: 378, bottom: 824, left: 12
+    });
+    await drawer.getByRole('button', { name: 'Cerrar menú de navegación' }).click();
+
+    const syncControl = header.getByTestId('topbar-sync-status');
+    await syncControl.click();
+    const syncDialog = page.getByRole('dialog', { name: 'Centro de sincronización' });
+    const closeSync = syncDialog.getByRole('button', { name: 'Cerrar panel de sincronización' });
+    await expectInside(closeSync, { top: 42, right: 374, bottom: 824, left: 16 });
+    await closeSync.click();
+
+    await page.getByRole('button', { name: 'Registrar Evento Sanitario', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: 'Registrar Evento Sanitario' });
+    const field = dialog.locator('#health-event-observaciones');
+    await field.focus();
+    await simulateVisualViewport(page, { height: 300, offsetTop: 26 });
+    await expect(dialog).toHaveCSS('top', '26px');
+    await expect(dialog).toHaveCSS('height', '300px');
+    const dialogSafeArea = { top: 68, right: 374, bottom: 306, left: 16 };
+    await expectInside(field, dialogSafeArea);
+    await field.fill('Prueba de accesibilidad con teclado simulado');
+    for (const action of [dialog.locator('button[type="submit"]'), dialog.getByRole('button', { name: 'Cancelar' })]) {
+      await action.scrollIntoViewIfNeeded();
+      await expectInside(action, dialogSafeArea);
+    }
+    await dialog.getByRole('button', { name: 'Cancelar' }).click();
+    await expect(dialog).toBeHidden();
+    await simulateVisualViewport(page, null);
+
+    await page.goto('/cattle/new');
+    await applySafeAreas(page, { top: 42, right: 12, bottom: 20, left: 12 });
+    const observations = page.locator('#cattle-observaciones');
+    await observations.focus();
+    await simulateVisualViewport(page, { height: 300, offsetTop: 26 });
+    const shell = page.locator('.app-shell-viewport');
+    await expect(shell).toHaveCSS('height', '300px');
+    await expect(shell).toHaveCSS('top', '26px');
+    const scrollport = page.locator('#main-content');
+    const scrollerBounds = (await scrollport.boundingBox())!;
+    const cattleSafeArea = { top: scrollerBounds.y, right: 378, bottom: 306, left: 12 };
+    await expectInside(observations, cattleSafeArea);
+    const save = page.getByRole('button', { name: 'Registrar Animal' });
+    await save.scrollIntoViewIfNeeded();
+    await expectInside(save, cattleSafeArea);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // Un viewport visual reducido por zoom se mantiene bajo control del usuario.
+    await simulateVisualViewport(page, { height: 300, offsetTop: 26, scale: 1.2 });
+    await expect(shell).toHaveCSS('height', '844px');
+    await expect(shell).toHaveCSS('top', '0px');
   } finally {
     await context.close();
   }

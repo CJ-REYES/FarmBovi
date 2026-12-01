@@ -34,6 +34,10 @@
 }
 
 @layer base {
+  html {
+    overflow: hidden;
+  }
+
   body {
     @apply bg-surface-app font-sans text-brand-slate antialiased overflow-hidden;
   }
@@ -63,15 +67,32 @@
 .app-shell-viewport,
 .app-page-viewport {
   height: var(--keyboard-viewport-height, var(--app-viewport-height));
+  position: relative;
+  top: var(--keyboard-viewport-top, 0px);
 }
 
 .app-shell-viewport {
   background: var(--color-brand-forest);
-  padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+  padding: 0 var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+}
+
+/* Las cabeceras reservan el inset superior una vez, dentro de su fondo. */
+.app-safe-header {
+  padding-top: var(--safe-area-top);
+}
+
+.app-topbar {
+  min-height: calc(4rem + var(--safe-area-top));
+}
+
+.app-skip-link:focus {
+  top: var(--safe-area-top);
 }
 
 .app-navigation-drawer {
-  inset: var(--safe-area-top) auto var(--safe-area-bottom) var(--safe-area-left);
+  top: calc(var(--keyboard-viewport-top, 0px) + var(--safe-area-top));
+  left: var(--safe-area-left);
+  height: calc(var(--keyboard-viewport-height, var(--app-viewport-height)) - var(--safe-area-top) - var(--safe-area-bottom));
   max-width: calc(100% - var(--safe-area-left) - var(--safe-area-right));
 }
 
@@ -79,12 +100,25 @@
   max-width: 100%;
 }
 
+@media (min-width: 64rem) {
+  .app-navigation-drawer {
+    height: 100%;
+    padding-top: var(--safe-area-top);
+    background: var(--color-surface-white);
+  }
+}
+
 .app-page-viewport {
   border: solid var(--color-brand-forest);
   border-width: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
 }
 
+.app-public-viewport {
+  border-top-width: 0;
+}
+
 .app-modal-overlay {
+  inset: var(--keyboard-viewport-top, 0px) 0 auto;
   height: var(--keyboard-viewport-height, var(--app-viewport-height));
   padding:
     max(1rem, var(--safe-area-top)) max(1rem, var(--safe-area-right))
@@ -98,8 +132,24 @@
 }
 
 .app-pwa-notices {
+  position: fixed;
   inset-inline: var(--safe-area-left) var(--safe-area-right);
   bottom: calc(var(--safe-area-bottom) + 1rem);
+}
+
+/* En pantallas táctiles y estrechas, los avisos comparten el scroll y no
+   quedan encima de los campos o de las acciones del formulario. */
+@media (width < 64rem), (any-pointer: coarse) {
+  .app-pwa-notices {
+    position: static;
+    max-width: none;
+    margin-bottom: 0.75rem;
+    padding-inline: 0;
+  }
+
+  .app-pwa-notices:empty {
+    display: none;
+  }
 }
 
 input:focus,
