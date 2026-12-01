@@ -1,4 +1,5 @@
 import type { Cattle } from '../types/cattle';
+import { GENEALOGY_DOCUMENT_FIELDS } from '../types/genealogy';
 import type {
   AncestroGenealogicoDto,
   AnimalGenealogyProfile,
@@ -6,6 +7,7 @@ import type {
   DescendantLink,
   DescendienteGenealogicoDto,
   DescendientesAnimalResponse,
+  GenealogyDocumentation,
   GenealogyInput,
   GenealogyRecord,
   PadresAnimalResponse
@@ -13,12 +15,14 @@ import type {
 import { isValidGuid } from './cattle.validation';
 
 export const GENEALOGY_MAX_OBSERVACIONES_LENGTH = 500;
+export const GENEALOGY_MAX_FUENTE_LENGTH = 250;
 
 export type GenealogyValidationField =
   | 'idAnimal'
   | 'idPadre'
   | 'idMadre'
   | 'observaciones'
+  | keyof GenealogyDocumentation
   | 'general';
 
 export type GenealogyValidationErrors = Partial<Record<GenealogyValidationField, string>>;
@@ -44,17 +48,36 @@ function normalizeObservaciones(raw: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function normalizeGenealogyInput(input: GenealogyInput): {
-  idAnimal: string;
-  idPadre: string | null;
-  idMadre: string | null;
-  observaciones: string | null;
-} {
+export function genealogyDocumentation(input: GenealogyDocumentation): GenealogyDocumentation {
+  const result: GenealogyDocumentation = {};
+  for (const key of GENEALOGY_DOCUMENT_FIELDS) {
+    if (input[key] !== undefined) result[key] = normalizeObservaciones(input[key]);
+  }
+  return result;
+}
+
+export function mergeGenealogyDocumentation(
+  incoming: GenealogyDocumentation,
+  previous: GenealogyDocumentation | undefined,
+  sameFather: boolean,
+  sameMother: boolean
+): GenealogyDocumentation {
+  const result = genealogyDocumentation(incoming);
+  for (const field of GENEALOGY_DOCUMENT_FIELDS) {
+    const existing = previous?.[field];
+    if (result[field] !== undefined || existing === undefined) continue;
+    result[field] = (field.endsWith('Padre') ? sameFather : sameMother) ? existing : null;
+  }
+  return result;
+}
+
+export function normalizeGenealogyInput(input: GenealogyInput): GenealogyInput & { observaciones: string | null } {
   return {
     idAnimal: input.idAnimal.trim(),
     idPadre: normalizeOptId(input.idPadre),
     idMadre: normalizeOptId(input.idMadre),
-    observaciones: normalizeObservaciones(input.observaciones)
+    observaciones: normalizeObservaciones(input.observaciones),
+    ...genealogyDocumentation(input)
   };
 }
 
@@ -183,6 +206,16 @@ export function validateGenealogyInput(
 
   if (observaciones && observaciones.length > GENEALOGY_MAX_OBSERVACIONES_LENGTH) {
     errors.observaciones = `Las observaciones no pueden exceder ${GENEALOGY_MAX_OBSERVACIONES_LENGTH} caracteres.`;
+  }
+
+  for (const key of GENEALOGY_DOCUMENT_FIELDS) {
+    const value = normalized[key];
+    if (!value) continue;
+    const isFather = key.endsWith('Padre');
+    const role = isFather ? 'padre' : 'madre';
+    const limit = key.startsWith('fuente') ? GENEALOGY_MAX_FUENTE_LENGTH : GENEALOGY_MAX_OBSERVACIONES_LENGTH;
+    if (!(isFather ? idPadre : idMadre)) errors[key] = `Selecciona el vínculo correspondiente (${role}).`;
+    else if (value.length > limit) errors[key] = `El documento del vínculo (${role}) no puede exceder ${limit} caracteres en este campo.`;
   }
 
   if (idPadre) {
@@ -382,8 +415,10 @@ export function buildGenealogyProfileFromServer(params: {
         idPadre: parentsResponse.padre?.idAnimal ?? null,
         idMadre: parentsResponse.madre?.idAnimal ?? null,
         observaciones: parentsResponse.observaciones ?? null,
+        ...genealogyDocumentation(parentsResponse),
+        idAutor: parentsResponse.idAutor ?? localRecord?.idAutor,
         versionRegistro: parentsResponse.versionRegistro ?? localRecord?.versionRegistro ?? 1,
-        createdAt: localRecord?.createdAt ?? now,
+        createdAt: parentsResponse.creadoEn ?? localRecord?.createdAt ?? now,
         updatedAt: localRecord?.updatedAt ?? now,
         deletedAt: null,
         syncStatus: localRecord?.syncStatus === 'pending' ? 'pending' : 'synced'
@@ -492,7 +527,11 @@ export function buildAnimalGenealogyProfile(
             generacion: gen,
             vinculo: 'Padre',
             idHijo: currentId,
-            animal: cattleToSummaryDto(p)
+            animal: cattleToSummaryDto(p),
+            fuente: rec.fuentePadre,
+            observaciones: rec.observacionesPadre,
+            idAutor: rec.idAutor,
+            creadoEn: rec.idAutor ? rec.createdAt : undefined
           });
           if (!visitedAnc.has(p.id)) {
             visitedAnc.add(p.id);
@@ -507,7 +546,11 @@ export function buildAnimalGenealogyProfile(
             generacion: gen,
             vinculo: 'Madre',
             idHijo: currentId,
-            animal: cattleToSummaryDto(m)
+            animal: cattleToSummaryDto(m),
+            fuente: rec.fuenteMadre,
+            observaciones: rec.observacionesMadre,
+            idAutor: rec.idAutor,
+            creadoEn: rec.idAutor ? rec.createdAt : undefined
           });
           if (!visitedAnc.has(m.id)) {
             visitedAnc.add(m.id);

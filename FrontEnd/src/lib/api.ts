@@ -7,6 +7,7 @@ import type {
 import type { BackendLotePayload } from '../types/lot';
 import type {
   BackendMovimientoAnimalDto,
+  HechoHistoricoTrasladoDto,
   BackendMovimientoAnimalPayload,
   TrasladoAnimalRanchoPayload,
   TrasladoLoteRanchoPayload,
@@ -1061,6 +1062,61 @@ export const usuarioRanchosApi = {
   }
 };
 
+export interface RanchInvitation {
+  idInvitacion: string;
+  correo: string;
+  rol: string;
+  expiraEn: string;
+}
+
+export interface RanchInvitationPreview {
+  idRancho: string;
+  nombreRancho: string;
+  rol: string;
+  expiraEn: string;
+}
+
+const RANCH_PERSONNEL = '/api/personal-rancho';
+
+export const ranchPersonnelApi = {
+  async eligible(ranchId: string, signal?: AbortSignal) {
+    const res = await apiRequest<Pick<UsuarioResponseDto, 'idUsuario' | 'nombre' | 'correo'>[]>(
+      `${RANCH_PERSONNEL}/${ranchId}/elegibles`, { signal });
+    return res.data;
+  },
+
+  async invitations(ranchId: string, signal?: AbortSignal) {
+    const res = await apiRequest<RanchInvitation[]>(`${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { signal });
+    return res.data;
+  },
+
+  async invite(ranchId: string, correo: string, rol: string) {
+    const res = await apiRequest<{ invitacion: RanchInvitation; codigo: string }>(
+      `${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { method: 'POST', body: { correo, rol } });
+    return res.data;
+  },
+
+  async cancel(ranchId: string, inviteId: string) {
+    await apiRequest(`${RANCH_PERSONNEL}/${ranchId}/invitaciones/${inviteId}`, {
+      method: 'DELETE', allowEmptyResponse: true
+    });
+  },
+
+  async preview(codigo: string) {
+    const res = await apiRequest<RanchInvitationPreview>(`${RANCH_PERSONNEL}/invitaciones/consultar`, {
+      method: 'POST', body: { codigo }
+    });
+    return res.data;
+  },
+
+  async accept(codigo: string) {
+    const res = await apiRequest<{ idRancho: string; yaAceptada: boolean }>(`${RANCH_PERSONNEL}/invitaciones/aceptar`, {
+      method: 'POST', body: { codigo }
+    });
+    return res.data;
+  }
+};
+
 export const ranchesApi = {
   async list(incluirEliminados = false): Promise<BackendRanchoDto[]> {
     const query = incluirEliminados ? '?incluirEliminados=true' : '';
@@ -1098,6 +1154,14 @@ export const ranchesApi = {
 };
 
 export const movementsApi = {
+  async getTransferHistory(signal?: AbortSignal): Promise<HechoHistoricoTrasladoDto[]> {
+    const res = await apiRequest<HechoHistoricoTrasladoDto[]>(
+      `${BACKEND_ROUTES.MOVIMIENTOS}/historial-traslados`,
+      { method: 'GET', signal }
+    );
+    return Array.isArray(res.data) ? res.data : [];
+  },
+
   async list(incluirEliminados = false): Promise<BackendMovimientoAnimalDto[]> {
     const query = incluirEliminados ? '?incluirEliminados=true' : '';
     const res = await apiRequest<BackendMovimientoAnimalDto[]>(
@@ -1292,8 +1356,14 @@ export const treatmentsApi = {
 };
 
 export const remindersApi = {
-  async list(incluirEliminados = false): Promise<BackendRecordatorioDto[]> {
-    const query = incluirEliminados ? '?incluirEliminados=true' : '';
+  async list(incluirEliminados = false, filter?: { idAnimal: string; idRancho: string }): Promise<BackendRecordatorioDto[]> {
+    const parameters = new URLSearchParams();
+    if (incluirEliminados) parameters.set('incluirEliminados', 'true');
+    if (filter) {
+      parameters.set('idAnimal', filter.idAnimal);
+      parameters.set('idRancho', filter.idRancho);
+    }
+    const query = parameters.size ? `?${parameters}` : '';
     const res = await apiRequest<BackendRecordatorioDto[]>(
       `${BACKEND_ROUTES.RECORDATORIOS}${query}`,
       { method: 'GET' }

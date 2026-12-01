@@ -65,6 +65,9 @@ interface PendingCapture {
   source: 'camera' | 'file';
   captureMode?: 'native-sensor' | 'video-frame';
   dimensions?: { width: number; height: number };
+  fechaCaptura?: string;
+  vistaCaptura?: string;
+  condicionesCaptura?: string;
 }
 
 function formatDateTimeDisplay(iso: string): string {
@@ -499,6 +502,7 @@ export default function BoviScalePage() {
       setPendingCapture({
         blob,
         source: 'camera',
+        fechaCaptura: new Date().toISOString(),
         captureMode,
         dimensions: width && height ? { width, height } : undefined
       });
@@ -585,7 +589,11 @@ export default function BoviScalePage() {
         blob: pendingCapture.blob,
         cattleId: selectedCattleId,
         tipo: photoType,
-        nombreArchivo: pendingCapture.nombreArchivo
+        nombreArchivo: pendingCapture.nombreArchivo,
+        fechaCaptura: pendingCapture.fechaCaptura,
+        origenFechaCaptura: pendingCapture.source === 'camera' ? 'captura' : 'registro',
+        vistaCaptura: pendingCapture.vistaCaptura,
+        condicionesCaptura: pendingCapture.condicionesCaptura
       });
 
       setPendingCapture(null);
@@ -660,6 +668,10 @@ export default function BoviScalePage() {
                 ? 'BoviScaleVision'
                 : photoType,
           nombreArchivo: options?.existingPhoto?.nombreArchivo ?? pendingCapture?.nombreArchivo,
+          fechaCaptura: targetBlob ? pendingCapture?.fechaCaptura : undefined,
+          origenFechaCaptura: targetBlob ? pendingCapture?.source === 'camera' ? 'captura' : 'registro' : undefined,
+          vistaCaptura: targetBlob ? pendingCapture?.vistaCaptura : undefined,
+          condicionesCaptura: targetBlob ? pendingCapture?.condicionesCaptura : undefined,
           idSolicitud: requestId
         },
         (step) => {
@@ -1119,6 +1131,20 @@ export default function BoviScalePage() {
 
               {pendingCapture && (
                 <>
+                  <div className="grid basis-full gap-2 sm:grid-cols-2">
+                    <label className="grid gap-1 text-sm font-semibold text-brand-slate">
+                      Vista de la fotografía (opcional)
+                      <input maxLength={100} value={pendingCapture.vistaCaptura ?? ''} disabled={isSaving || isEstimating}
+                        onChange={(event) => setPendingCapture({ ...pendingCapture, vistaCaptura: event.target.value })}
+                        className="min-h-11 min-w-0 rounded-md border border-border-light px-3 font-normal" />
+                    </label>
+                    <label className="grid gap-1 text-sm font-semibold text-brand-slate">
+                      Condiciones de captura (opcional)
+                      <input maxLength={500} value={pendingCapture.condicionesCaptura ?? ''} disabled={isSaving || isEstimating}
+                        onChange={(event) => setPendingCapture({ ...pendingCapture, condicionesCaptura: event.target.value })}
+                        className="min-h-11 min-w-0 rounded-md border border-border-light px-3 font-normal" />
+                    </label>
+                  </div>
                   <button
                     type="button"
                     onClick={handleDiscardCapture}
@@ -1537,8 +1563,10 @@ export default function BoviScalePage() {
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}
-                  {formatDateTimeDisplay(inspectPhoto.fechaCaptura)}
+                  {inspectPhoto.origenFechaCaptura === 'captura' ? 'Capturada' : 'Registrada'} {formatDateTimeDisplay(inspectPhoto.fechaCaptura)}
                 </p>
+                {inspectPhoto.vistaCaptura && <p className="break-words text-sm">Vista · {inspectPhoto.vistaCaptura}</p>}
+                {inspectPhoto.condicionesCaptura && <p className="break-words text-sm">Condiciones · {inspectPhoto.condicionesCaptura}</p>}
               </div>
               <button
                 type="button"

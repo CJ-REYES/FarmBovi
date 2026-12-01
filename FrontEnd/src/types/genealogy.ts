@@ -1,6 +1,22 @@
 import type { SyncStatus } from '../lib/database/schema';
 import type { Cattle } from './cattle';
 
+export interface GenealogyDocumentation {
+  fuentePadre?: string | null;
+  observacionesPadre?: string | null;
+  fuenteMadre?: string | null;
+  observacionesMadre?: string | null;
+}
+
+export const GENEALOGY_DOCUMENT_FIELDS = [
+  'fuentePadre', 'observacionesPadre', 'fuenteMadre', 'observacionesMadre'
+] as const satisfies ReadonlyArray<keyof GenealogyDocumentation>;
+
+export interface DocumentoVinculoGenealogicoDto {
+  fuente: string | null;
+  observaciones: string | null;
+}
+
 /**
  * DTOs reales del Backend (`BackEnd/DTOs/GenealogiaDtos.cs` y `BackEnd/Controllers/GenealogiaController.cs`).
  */
@@ -9,12 +25,11 @@ export interface RegistrarGenealogiaRequest {
   idPadre: string | null;
   idMadre: string | null;
   observaciones?: string | null;
+  documentoPadre?: DocumentoVinculoGenealogicoDto;
+  documentoMadre?: DocumentoVinculoGenealogicoDto;
 }
 
-export interface ActualizarGenealogiaRequest {
-  idPadre: string | null;
-  idMadre: string | null;
-  observaciones?: string | null;
+export interface ActualizarGenealogiaRequest extends Omit<RegistrarGenealogiaRequest, 'idAnimal'> {
   versionRegistro: number;
 }
 
@@ -28,7 +43,7 @@ export interface AnimalResumenGenealogiaDto {
   estado: string;
 }
 
-export interface GenealogiaRegistroDto {
+export interface GenealogiaRegistroDto extends GenealogyDocumentation {
   idGenealogia: string;
   idAnimal: string;
   idPadre: string | null;
@@ -45,9 +60,13 @@ export interface AncestroGenealogicoDto {
   vinculo: string;
   idHijo: string;
   animal: AnimalResumenGenealogiaDto;
+  fuente?: string | null;
+  observaciones?: string | null;
+  idAutor?: string | null;
+  creadoEn?: string | null;
 }
 
-export interface PadresAnimalResponse {
+export interface PadresAnimalResponse extends GenealogyDocumentation {
   animal: AnimalResumenGenealogiaDto;
   padre: AnimalResumenGenealogiaDto | null;
   madre: AnimalResumenGenealogiaDto | null;
@@ -55,6 +74,8 @@ export interface PadresAnimalResponse {
   ancestros: AncestroGenealogicoDto[];
   idGenealogia?: string | null;
   versionRegistro?: number | null;
+  idAutor?: string | null;
+  creadoEn?: string | null;
 }
 
 export interface AnimalResumenGenealogicoDetalleDto extends AnimalResumenGenealogiaDto {
@@ -78,7 +99,7 @@ export interface DescendientesAnimalResponse {
 /**
  * Modelo de dominio en UI/caché local alineado con `GenealogiaRegistroDto`.
  */
-export interface GenealogyRecord {
+export interface GenealogyRecord extends GenealogyDocumentation {
   id: string;
   idGenealogia: string;
   remoteId?: string | number;
@@ -87,6 +108,7 @@ export interface GenealogyRecord {
   idPadre: string | null;
   idMadre: string | null;
   observaciones: string | null;
+  idAutor?: string | null;
   versionRegistro: number;
   createdAt: string;
   updatedAt: string;
@@ -94,7 +116,7 @@ export interface GenealogyRecord {
   syncStatus: SyncStatus;
 }
 
-export interface GenealogyInput {
+export interface GenealogyInput extends GenealogyDocumentation {
   idAnimal: string;
   idPadre: string | null;
   idMadre: string | null;

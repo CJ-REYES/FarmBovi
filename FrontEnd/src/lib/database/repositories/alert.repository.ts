@@ -49,6 +49,15 @@ class AlertTransactionalRepository extends BaseTransactionalRepository<LocalAler
     return await db.alerts.where('remoteId').equals(id).first();
   }
 
+  async getByCattleId(cattleId: string, ranchId: string, treatmentIds: string[] = []): Promise<LocalAlert[]> {
+    const [direct, linked] = await Promise.all([
+      db.alerts.where('cattleId').equals(cattleId).filter((alert) => alert.ranchId === ranchId && !alert.deletedAt).toArray(),
+      treatmentIds.length === 0 ? [] : db.alerts.where('treatmentId').anyOf(treatmentIds)
+        .filter((alert) => alert.ranchId === ranchId && !alert.deletedAt && !alert.cattleId && !alert.lotId).toArray()
+    ]);
+    return [...direct, ...linked];
+  }
+
   async markAsRead(identifier: string | number): Promise<LocalAlert> {
     const now = new Date().toISOString();
     return await this.update(

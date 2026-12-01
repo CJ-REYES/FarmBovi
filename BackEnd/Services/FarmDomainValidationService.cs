@@ -7,7 +7,7 @@ namespace FarmBovi.Api.Services;
 
 public sealed class FarmDomainValidationService(FarmDbContext db)
 {
-    private static readonly HashSet<string> TiposMovimientoPermitidos = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> TiposMovimientoPermitidos = new(StringComparer.OrdinalIgnoreCase)
     {
         "Alta",
         "CambioInterno",

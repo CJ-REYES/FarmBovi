@@ -22,6 +22,7 @@ import type {
   SyncEntityName
 } from '../../lib/database/schema';
 import type { SyncRemoteChangeItemDto } from '../../types/sync-contracts';
+import { mergeGenealogyDocumentation } from '../genealogy.validation';
 
 function readString(
   data: Record<string, unknown>,
@@ -297,13 +298,14 @@ export async function mapRemoteChangeToLocalEntity(
       const fecha = readString(data, ['fecha', 'date', 'fechaPesaje'], change.actualizadoEnServidor);
       const fuenteBascula = readString(data, ['fuenteBascula'], existingWeighing?.fuenteBascula);
       const observaciones = readNullableString(data, ['observaciones', 'notes'], existingWeighing?.observaciones);
+      const scaleWeight = readNumber(data, ['pesoRealKg']);
       const amount = classifyStoredWeighing(
         {
-          peso: readNumber(data, ['pesoRealKg', 'peso', 'weight', 'weightKg']),
+          peso: scaleWeight ?? readNumber(data, ['peso', 'weight', 'weightKg']),
           pesoEstimadoKg: readNumber(data, ['pesoEstimadoKg']),
           pesoOrigenNoConfirmadoKg: readNumber(data, ['pesoOrigenNoConfirmadoKg'])
         },
-        readString(data, ['origenPesaje'], existingWeighing?.origenPesaje),
+        readString(data, ['origenPesaje'], scaleWeight !== undefined ? 'manual' : undefined),
         fuenteBascula,
         observaciones
       );
@@ -743,7 +745,14 @@ export async function mapRemoteChangeToLocalEntity(
         cattleId,
         padreId,
         madreId,
-        observaciones
+        observaciones,
+        ...mergeGenealogyDocumentation({
+          fuentePadre: readNullableString(data, ['fuentePadre']),
+          observacionesPadre: readNullableString(data, ['observacionesPadre']),
+          fuenteMadre: readNullableString(data, ['fuenteMadre']),
+          observacionesMadre: readNullableString(data, ['observacionesMadre'])
+        }, existingGenealogy, padreId === existingGenealogy?.padreId, madreId === existingGenealogy?.madreId),
+        idAutor: readNullableString(data, ['idAutor'], existingGenealogy?.idAutor ?? undefined)
       };
       return genealogyRecord;
     }

@@ -919,7 +919,8 @@ export default function HealthPage() {
                   {selectedEvent.diagnostico && (
                     <div>
                       <dt className="text-[11px] font-bold text-brand-slate/50 uppercase">
-                        Diagnóstico
+                        {selectedEvent.profesionalDiagnostico && selectedEvent.evidenciaDiagnosticoUri
+                          ? 'Diagnóstico profesional documentado' : 'Diagnóstico reportado'}
                       </dt>
                       <dd className="text-brand-slate/85 mt-0.5 whitespace-pre-line">
                         {selectedEvent.diagnostico}
@@ -962,7 +963,7 @@ export default function HealthPage() {
                   {selectedEvent.observaciones && (
                     <div>
                       <dt className="text-[11px] font-bold text-brand-slate/50 uppercase">
-                        Observaciones
+                        Observaciones de campo
                       </dt>
                       <dd className="text-brand-slate/85 mt-0.5 whitespace-pre-line">
                         {selectedEvent.observaciones}

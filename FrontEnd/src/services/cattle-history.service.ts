@@ -1,4 +1,5 @@
 import {
+  AlertRepository,
   FeedingRepository,
   GenealogyRepository,
   HealthRepository,
@@ -8,11 +9,12 @@ import {
   TreatmentRepository,
   WeighingRepository
 } from '../lib/database/repositories';
-import type { BaseLocalEntity, LocalMovement } from '../lib/database/schema';
+import type { BaseLocalEntity } from '../lib/database/schema';
 import type { Cattle } from '../types/cattle';
 import { WEIGHING_ORIGIN_LABELS, weighingAmount } from '../types/weighing';
 import { MOVEMENT_TYPE_LABELS, type MovementType } from '../types/movement';
 import { WeighingService } from './weighing.service';
+import { buildAnimalLotHistory } from './animal-lot-history';
 
 interface AnimalHistoryEvent {
   key: string;
@@ -20,12 +22,6 @@ interface AnimalHistoryEvent {
   category: string;
   summary: string;
   status?: BaseLocalEntity['syncStatus'];
-}
-
-function lotOnDate(movements: LocalMovement[], date: string): string | undefined {
-  const time = Date.parse(date);
-  const priorMove = movements.find((move) => Date.parse(move.fecha) <= time);
-  return priorMove?.destinoLotId;
 }
 
 export async function loadAnimalHistory(animal: Cattle) {
@@ -42,13 +38,17 @@ export async function loadAnimalHistory(animal: Cattle) {
       GenealogyRepository.getDescendantsOf(id),
       MediaRepository.getByCattleId(id)
     ]);
-  const lotMovements = movements
-    .filter((move) => ['Alta', 'CambioInterno', 'Traslado', 'Venta', 'Baja'].includes(move.tipo ?? ''))
-    .sort((a, b) => Date.parse(b.fecha) - Date.parse(a.fecha) || b.createdAt.localeCompare(a.createdAt));
-  const lots = new Set(lotMovements.flatMap((move) => move.destinoLotId ? [move.destinoLotId] : []));
-  const lotDiet = (await Promise.all(Array.from(lots, (lotId) => FeedingRepository.getByLotId(lotId))))
-    .flat()
-    .filter((feeding) => feeding.lotId === lotOnDate(lotMovements, feeding.fecha));
+  const lotHistory = buildAnimalLotHistory(movements.map((move) => ({
+    ...move, idLoteOrigen: move.origenLotId, idLoteDestino: move.destinoLotId
+  })), animal.fechaIngreso);
+  const [dietByLot, reminders] = await Promise.all([
+    Promise.all(Array.from(lotHistory.lots, (lotId) => FeedingRepository.getByLotId(lotId))),
+    AlertRepository.getByCattleId(id, animal.idRancho, treatments.filter((item) => item.ranchId === animal.idRancho)
+      .flatMap((item) => typeof item.remoteId === 'string' && item.remoteId !== item.id ? [item.id, item.remoteId] : [item.id]))
+  ]);
+  const recordedLotDiet = dietByLot.flat();
+  const lotDiet = recordedLotDiet.filter((feeding) => feeding.lotId && feeding.lotId === lotHistory.at(feeding.fecha));
+  const lotHistoryIncomplete = !lotHistory.hasEntry || recordedLotDiet.some((feeding) => lotHistory.at(feeding.fecha) === undefined);
 
   const event = (
     category: string,
@@ -91,6 +91,8 @@ export async function loadAnimalHistory(animal: Cattle) {
       ].filter(Boolean).join(' · '))
     ),
     ...reproduction.map((item) => event('Reproducción', item, item.fecha, [item.evento, item.resultado].filter(Boolean).join(' · '))),
+    ...reminders.map((item) => event('Recordatorio', item, item.fecha,
+      `${item.mensaje} · ${item.estado ?? (item.leida ? 'Completado' : 'Pendiente')}`)),
     ...photos.map((item) => event(item.tipo === 'Documento' ? 'Documento' : 'Fotografía', item, item.fechaCaptura, item.nombreArchivo))
   ];
   if (animal.fechaNacimiento) {
@@ -114,5 +116,5 @@ export async function loadAnimalHistory(animal: Cattle) {
   }
 
   events.sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.key.localeCompare(b.key));
-  return { events, genealogy, descendantsCount: descendants.length, photos };
+  return { events, genealogy, descendantsCount: descendants.length, photos, lotHistoryIncomplete };
 }

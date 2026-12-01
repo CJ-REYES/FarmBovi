@@ -2,14 +2,14 @@ import { generateUuid } from '../../uuid';
 import { DatabaseManager, LocalDatabaseLockedError, db } from '../db';
 import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
-import { PHOTO_CAPTURE_LIMITS } from '../../../types/media';
+import { PHOTO_CAPTURE_LIMITS, type PhotoDocumentation } from '../../../types/media';
 import type {
   LocalMedia,
   LocalWeighingAnalysisJob,
   WeighingJobState
 } from '../schema';
 
-export interface SaveMediaCaptureOptions {
+export interface SaveMediaCaptureOptions extends PhotoDocumentation {
   fileOrBlob: Blob;
   tipo: 'FotoPerfil' | 'BoviScaleVision' | 'Documento';
   entidadRelacionada?: 'cattle' | 'weighings' | 'healthRecords';
@@ -19,6 +19,7 @@ export interface SaveMediaCaptureOptions {
   ranchId?: string;
   crearTrabajoPesaje?: boolean;
   metadatosCaptura?: LocalWeighingAnalysisJob['metadatosCaptura'];
+  fechaCaptura?: string;
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -73,6 +74,17 @@ export const MediaRepository = {
       throw new Error('Formato de imagen no compatible. Utiliza JPEG, PNG o WebP.');
     }
 
+    const vistaCaptura = options.vistaCaptura?.trim() || null;
+    const condicionesCaptura = options.condicionesCaptura?.trim() || null;
+    if ((vistaCaptura?.length ?? 0) > 100 || (condicionesCaptura?.length ?? 0) > 500) {
+      throw new Error('La vista admite hasta 100 caracteres y las condiciones hasta 500.');
+    }
+    const captureInstant = options.fechaCaptura ? new Date(options.fechaCaptura) : null;
+    const origenFechaCaptura = options.origenFechaCaptura ?? 'registro';
+    if ((captureInstant && !Number.isFinite(captureInstant.getTime())) || (origenFechaCaptura === 'captura' && !captureInstant)) {
+      throw new Error('La fecha de captura no es válida.');
+    }
+
     const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType || 'image/jpeg';
     const checksumSha256 = await computeBlobSha256(options.fileOrBlob);
     if (!isCurrent()) throw new LocalDatabaseLockedError();
@@ -88,6 +100,13 @@ export const MediaRepository = {
           const now = new Date().toISOString();
           const extension = (normalizedMime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
           const cattleUuid = options.cattleId || options.idEntidadRelacionada;
+          const relatedId = options.idEntidadRelacionada ?? cattleUuid;
+          const document = {
+            fechaCaptura: captureInstant?.toISOString() ?? now,
+            origenFechaCaptura,
+            vistaCaptura,
+            condicionesCaptura
+          };
 
           if (options.crearTrabajoPesaje && !cattleUuid) {
             throw new Error('Debe seleccionar un bovino antes de capturar evidencia para pesaje.');
@@ -102,7 +121,13 @@ export const MediaRepository = {
                 (m) =>
                   !m.deletedAt &&
                   m.checksumSha256 === checksumSha256 &&
-                  m.tipo === options.tipo
+                  m.tipo === options.tipo &&
+                  m.ranchId === options.ranchId &&
+                  m.entidadRelacionada === (options.entidadRelacionada || 'cattle') &&
+                  m.idEntidadRelacionada === relatedId &&
+                  (m.vistaCaptura ?? null) === vistaCaptura &&
+                  (m.condicionesCaptura ?? null) === condicionesCaptura &&
+                  (!captureInstant || (m.fechaCaptura === document.fechaCaptura && m.origenFechaCaptura === origenFechaCaptura))
               )
               .first();
 
@@ -137,14 +162,14 @@ export const MediaRepository = {
                 idRancho: options.ranchId ?? null,
                 idAnimal: cattleUuid ?? null,
                 entidadRelacionada: options.entidadRelacionada || 'cattle',
-                idRegistro: cattleUuid ?? null,
+                idRegistro: relatedId ?? null,
                 tipo: options.tipo,
                 nombreArchivo:
                   options.nombreArchivo || `${options.tipo.toLowerCase()}-${mediaId}.${extension}`,
                 mimeType: normalizedMime,
                 tamanoBytes: options.fileOrBlob.size,
                 checksumSha256,
-                fechaCaptura: now
+                ...document
               }
             });
             await db.outbox.add(uploadOperation);
@@ -156,7 +181,7 @@ export const MediaRepository = {
             ranchId: options.ranchId,
             cattleId: cattleUuid,
             entidadRelacionada: options.entidadRelacionada || 'cattle',
-            idEntidadRelacionada: cattleUuid,
+            idEntidadRelacionada: relatedId,
             tipo: options.tipo,
             nombreArchivo:
               options.nombreArchivo || `${options.tipo.toLowerCase()}-${mediaId}.${extension}`,
@@ -176,7 +201,7 @@ export const MediaRepository = {
             ultimoErrorSubida: null,
             proximoIntentoSubida: null,
             errorSubidaPermanente: false,
-            fechaCaptura: now,
+            ...document,
             createdAt: now,
             updatedAt: now,
             syncStatus: 'pending',

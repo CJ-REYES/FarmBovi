@@ -186,13 +186,23 @@ describe('PhotoCaptureService — Validaciones, Blob en IndexedDB y cola pendien
       blob: photoBlob,
       cattleId: ANIMAL_ID,
       tipo: 'BoviScaleVision',
-      nombreArchivo: 'perfil_lateral.jpg'
+      nombreArchivo: 'perfil_lateral.jpg',
+      vistaCaptura: 'Lateral izquierda',
+      condicionesCaptura: 'Sombra del corral',
+      origenFechaCaptura: 'captura',
+      fechaCaptura: '2026-11-20T14:30:00.000Z'
     });
 
     expect(saved.synced).toBe(false);
     expect(saved.photo.cattleId).toBe(ANIMAL_ID);
     expect(saved.photo.estadoArchivo).toBe('pendiente_subida');
     expect(saved.photo.syncStatus).toBe('pending');
+    expect(saved.photo).toMatchObject({
+      vistaCaptura: 'Lateral izquierda', condicionesCaptura: 'Sombra del corral',
+      origenFechaCaptura: 'captura', fechaCaptura: '2026-11-20T14:30:00.000Z'
+    });
+    expect((await db.outbox.where('idEntidad').equals(saved.photo.id).first())?.payload)
+      .toMatchObject({ vistaCaptura: 'Lateral izquierda', origenFechaCaptura: 'captura' });
     expect(saved.photo.idOperacionSubida).toBeTruthy();
 
     // Confirmar que la captura se entrega como Blob binario (nunca cadena Base64)

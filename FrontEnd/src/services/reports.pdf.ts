@@ -12,6 +12,7 @@ import {
   UNASSIGNED_LOT_FILTER_VALUE,
   type ComputedReports,
   type DistributionItem,
+  type FeedingReportSummary,
   type ReportDataset,
   type ReportFilters
 } from '../types/reports';
@@ -932,13 +933,17 @@ function drawVectorHorizontalBarChart(
     setText(doc, COLORS.muted);
     const wrapped = doc.splitTextToSize(pdfSafe(opts.emptyText), w - 10) as string[];
     doc.text(wrapped, x + w / 2, innerTop + (h - 14) / 2, { align: 'center' });
-    return;
   }
 
   const maxBars = opts.maxBars ?? 5;
   const visible = items.slice(0, maxBars);
   const maxCount = Math.max(...visible.map((i) => i.count), 1);
-  const availH = y + h - innerTop - (opts.footerNote ? 7 : 3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.6);
+  const footer = opts.footerNote
+    ? (doc.splitTextToSize(pdfSafe(opts.footerNote), w - 8) as string[]).slice(0, 2)
+    : [];
+  const availH = y + h - innerTop - (footer.length ? 4 + footer.length * 3 : 3);
   const rowH = Math.min(8.2, availH / Math.max(visible.length, 1));
   const barWMax = w - 8;
 
@@ -965,12 +970,19 @@ function drawVectorHorizontalBarChart(
     doc.roundedRect(x + 4, ry + 3.4, fillW, 2.3, 0.8, 0.8, 'F');
   });
 
-  if (opts.footerNote) {
+  if (footer.length) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.6);
     setText(doc, COLORS.muted);
-    doc.text(truncateText(opts.footerNote, Math.floor(w * 0.95)), x + 4, y + h - 2.3);
+    doc.text(footer, x + 4, y + h - 2.3 - (footer.length - 1) * 3);
   }
+}
+
+function feedingQuantitiesNote(summary: FeedingReportSummary): string {
+  const units = summary.cantidadesPorUnidad.map(({ unidad, cantidad }) => `${cantidad} ${unidad ?? '(unidad desconocida)'}`);
+  if (summary.registrosSinPertenenciaDemostrada > 0)
+    units.push(`${summary.registrosSinPertenenciaDemostrada} reg. sin evidencia de lote`);
+  return units.join(' | ');
 }
 
 function drawVectorGenealogyBox(
@@ -1341,14 +1353,11 @@ async function renderIndividualAnimalPage(
     animalReports.alimentacion.porAlimento,
     {
       title: 'Alimentacion y Raciones',
-      badge: `${animalReports.alimentacion.totalActividades} reg. | ${animalReports.alimentacion.totalCantidadKg.toFixed(1)} kg`,
+      badge: `${animalReports.alimentacion.totalActividades} reg.`,
       barColor: COLORS.emerald,
       emptyText: 'Sin actividades de alimentacion registradas para este bovino o su potrero.',
       maxBars: 4,
-      footerNote:
-        animalReports.alimentacion.totalActividades > 0
-          ? `Por lote: ${animalReports.alimentacion.porLote} | Individuales: ${animalReports.alimentacion.porAnimal}`
-          : undefined
+      footerNote: feedingQuantitiesNote(animalReports.alimentacion)
     }
   );
 
@@ -1777,7 +1786,7 @@ export const ReportsPdfService = {
         barColor: COLORS.emerald,
         emptyText: 'Sin actividades de alimentacion en este lote.',
         maxBars: 4,
-        footerNote: `Directo al lote: ${lotReports.alimentacion.porLote} | Individual: ${lotReports.alimentacion.porAnimal}`
+        footerNote: feedingQuantitiesNote(lotReports.alimentacion)
       }
     );
 
@@ -1944,7 +1953,7 @@ export const ReportsPdfService = {
       barColor: COLORS.emerald,
       emptyText: 'Sin actividades de alimentacion en el filtro.',
       maxBars: 4,
-      footerNote: `Lotes: ${reports.alimentacion.porLote} | Animales: ${reports.alimentacion.porAnimal} | Total: ${reports.alimentacion.totalCantidadKg.toFixed(1)} kg`
+      footerNote: feedingQuantitiesNote(reports.alimentacion)
     });
 
     drawVectorHorizontalBarChart(

@@ -1,4 +1,6 @@
 import type { AnimalProcedenciaDetalle } from '../../types/cattle';
+import type { GenealogyDocumentation } from '../../types/genealogy';
+import type { PhotoDocumentation } from '../../types/media';
 
 export type SyncStatus = 'synced' | 'pending' | 'conflict' | 'error';
 
@@ -212,11 +214,12 @@ export interface LocalMovement extends BaseLocalEntity {
   motivo: string;
 }
 
-export interface LocalGenealogy extends BaseLocalEntity {
+export interface LocalGenealogy extends BaseLocalEntity, GenealogyDocumentation {
   cattleId: string;
   padreId?: string;
   madreId?: string;
   observaciones?: string | null;
+  idAutor?: string | null;
 }
 
 export interface LocalAlert extends BaseLocalEntity {
@@ -242,7 +245,7 @@ export interface LocalAlert extends BaseLocalEntity {
   fechaCompletado?: string | null;
 }
 
-export interface LocalMedia extends BaseLocalEntity {
+export interface LocalMedia extends BaseLocalEntity, PhotoDocumentation {
   cattleId?: string;
   entidadRelacionada: 'cattle' | 'weighings' | 'healthRecords';
   idEntidadRelacionada?: string;
@@ -324,6 +327,7 @@ export interface LocalOutboxQueue {
   idRancho?: string | null;
   estado: OutboxOperationState;
   fechaCreacion: string;
+  desfaseFechaCreacionMinutos?: number;
   intentos: number;
   ultimoError: string | null;
   proximoIntento: string | null;

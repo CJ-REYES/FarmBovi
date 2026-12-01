@@ -427,6 +427,53 @@ function buildFixtureDataset(): ReportDataset {
 }
 
 describe('ReportsService — Cálculos reales, filtros y exportación', () => {
+  it('mantiene separadas las cantidades de masa, volumen y unidades sin equivalencia', () => {
+    const dataset = buildFixtureDataset();
+    const sample = dataset.feedingRecords[0];
+    dataset.feedingRecords = [
+      { ...sample, id: 'kg', cantidad: 10, unidad: 'kg' },
+      { ...sample, id: 'L', cantidad: 10, unidad: 'litros' },
+      { ...sample, id: 'g', cantidad: 500, unidad: 'g' },
+      { ...sample, id: 'pacas', cantidad: 2, unidad: 'pacas' },
+      { ...sample, id: 'unknown', cantidad: 3, unidad: '' }
+    ];
+
+    const report = ReportsService.computeReports(dataset, INITIAL_REPORT_FILTERS, REF_DATE);
+    expect(report.alimentacion.totalCantidadKg).toBe(10.5);
+    expect(report.alimentacion.porAlimento[0].detail).toBe('10.5 kg · 10 L · 2 pacas · 3 (unidad desconocida)');
+    expect(buildReportCsv('resumen', report, INITIAL_REPORT_FILTERS).content)
+      .toContain('10.5 kg · 10 L · 2 pacas · 3 (unidad desconocida)');
+  });
+
+  it('atribuye la dieta al lote que el animal ocupaba en la fecha y señala historiales sin evidencia', () => {
+    const dataset = buildFixtureDataset();
+    const sample = dataset.feedingRecords[0];
+    dataset.feedingRecords = [
+      { ...sample, id: 'origin-before', idLote: LOT_SUR, inicio: '2026-10-04T08:00:00Z' },
+      { ...sample, id: 'destination-before', idLote: LOT_NORTE, inicio: '2026-10-04T08:00:00Z' },
+      { ...sample, id: 'origin-after', idLote: LOT_SUR, inicio: '2026-10-06T08:00:00Z' },
+      { ...sample, id: 'destination-after', idLote: LOT_NORTE, inicio: '2026-10-06T08:00:00Z' }
+    ];
+
+    const filters = { ...INITIAL_REPORT_FILTERS, animalId: ANIMAL_VACA };
+    const withoutAdmission = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(withoutAdmission.filteredFeeding.map((item) => item.id)).toEqual(['destination-after']);
+
+    dataset.movements.unshift({
+      ...dataset.movements[0], id: 'm-admission', idMovimiento: 'm-admission', tipo: 'Alta',
+      fecha: '2026-10-03T08:00:00Z', idLoteOrigen: null, idLoteDestino: LOT_SUR
+    });
+    const report = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(report.filteredFeeding.map((item) => item.id)).toEqual(['origin-before', 'destination-after']);
+    const originalLot = ReportsService.computeReports(dataset, { ...filters, loteId: LOT_SUR }, REF_DATE);
+    expect(originalLot.filteredFeeding.map((item) => item.id)).toEqual(['origin-before']);
+
+    dataset.movements = [];
+    const incomplete = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(incomplete.filteredFeeding).toEqual([]);
+    expect(incomplete.alimentacion.registrosSinPertenenciaDemostrada).toBe(4);
+  });
+
   it('clasifica categorías zootécnicas de forma determinística según sexo y fechaNacimiento', () => {
     expect(classifyAnimalCategory({ sexo: 'Hembra', fechaNacimiento: '2023-01-01' }, REF_DATE)).toBe(
       'Vaca'

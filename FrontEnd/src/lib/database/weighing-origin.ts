@@ -18,10 +18,11 @@ export function classifyStoredWeighing(
   if (rawOrigin === 'boviscale_ia') {
     return { origenPesaje: rawOrigin, pesoEstimadoKg: amount.pesoEstimadoKg ?? amount.peso };
   }
-  if ((rawOrigin && rawOrigin !== 'manual') || hasBoviScaleEvidence(source, notes)) {
+  if (rawOrigin !== 'manual' || amount.pesoEstimadoKg != null || amount.pesoOrigenNoConfirmadoKg != null ||
+      hasBoviScaleEvidence(source, notes)) {
     return {
       origenPesaje: 'historico_sin_verificar',
-      pesoOrigenNoConfirmadoKg: amount.pesoOrigenNoConfirmadoKg ?? amount.peso
+      pesoOrigenNoConfirmadoKg: amount.pesoOrigenNoConfirmadoKg ?? amount.peso ?? amount.pesoEstimadoKg
     };
   }
   return { origenPesaje: 'manual', peso: amount.peso };

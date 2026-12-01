@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
@@ -170,6 +171,29 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
 
     private static string Sha256Hex(byte[] bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    [Fact]
+    public async Task DocumentacionDeFoto_PersisteYSeRecuperaConLaMismaImagen()
+    {
+        using var author = Client(_userA);
+        using var otherDevice = Client(_userA);
+        var id = Guid.NewGuid();
+        var capture = new DateTime(2026, 11, 20, 14, 30, 0, DateTimeKind.Utc);
+        using var form = BuildUploadForm(ValidPngBytes, "documentada.png", "image/png", _animalA1, _ranchA, id,
+            checksumSha256: Sha256Hex(ValidPngBytes), fechaCaptura: capture);
+        form.Add(new StringContent("captura"), "origenFechaCaptura");
+        form.Add(new StringContent("Lateral izquierda"), "vistaCaptura");
+        form.Add(new StringContent("Luz natural en el potrero"), "condicionesCaptura");
+        using var upload = await author.PostAsync("/api/media/archivos", form);
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        var url = $"/api/media/archivos/{id}";
+        var media = await otherDevice.GetFromJsonAsync<JsonElement>(url);
+        Assert.Equal("Lateral izquierda", media.GetProperty("vistaCaptura").GetString());
+        Assert.Equal("Luz natural en el potrero", media.GetProperty("condicionesCaptura").GetString());
+        Assert.Equal("captura", media.GetProperty("origenFechaCaptura").GetString());
+        Assert.Equal(capture, media.GetProperty("fechaCaptura").GetDateTime());
+        Assert.Equal(ValidPngBytes, await otherDevice.GetByteArrayAsync(url + "/contenido"));
+    }
 
     [Fact]
     public async Task CargaConsultaDescargaYEliminacion_FlujoCompletoMetadatosYAlmacenamientoPrivado()

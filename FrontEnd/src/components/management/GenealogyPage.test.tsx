@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { db } from '../../lib/database/db';
-import type { GenealogiaRegistroDto } from '../../types/genealogy';
+import type { ActualizarGenealogiaRequest, GenealogiaRegistroDto, RegistrarGenealogiaRequest } from '../../types/genealogy';
 import GenealogyPage from './GenealogyPage';
 
 const RANCH_ID = '11111111-1111-4111-8111-111111111111';
@@ -12,6 +12,17 @@ const FATHER_ID = '22222222-2222-4222-8222-222222222222';
 const MOTHER_ID = '33333333-3333-4333-8333-333333333333';
 const CALF_ID = '44444444-4444-4444-8444-444444444444';
 const FOREIGN_ANIMAL_ID = '55555555-5555-4555-8555-555555555555';
+
+function documentation(request: ActualizarGenealogiaRequest | RegistrarGenealogiaRequest) {
+  return {
+    ...(request.documentoPadre && {
+      fuentePadre: request.documentoPadre.fuente, observacionesPadre: request.documentoPadre.observaciones
+    }),
+    ...(request.documentoMadre && {
+      fuenteMadre: request.documentoMadre.fuente, observacionesMadre: request.documentoMadre.observaciones
+    })
+  };
+}
 
 interface MockAnimal {
   idAnimal: string;
@@ -71,7 +82,7 @@ function createServerMock() {
     }
 
     if (url.pathname.endsWith('/genealogia') && method === 'POST') {
-      const req = body as { idAnimal: string; idPadre: string | null; idMadre: string | null; observaciones?: string | null };
+      const req = body as RegistrarGenealogiaRequest;
       const existing = linksByAnimal.get(req.idAnimal);
       if (existing && !existing.eliminadoEn) {
         return json(409, { status: 409, title: 'Conflicto', detail: 'Ya existe un registro activo.' }, 'application/problem+json');
@@ -82,6 +93,7 @@ function createServerMock() {
         idPadre: req.idPadre,
         idMadre: req.idMadre,
         observaciones: req.observaciones ?? null,
+        ...documentation(req),
         idAutor: '00000000-0000-4000-8000-000000000001',
         creadoEn: '2026-11-22T12:00:00Z',
         versionRegistro: 1,
@@ -111,6 +123,10 @@ function createServerMock() {
         padre,
         madre,
         observaciones: active?.observaciones ?? null,
+        fuentePadre: active?.fuentePadre ?? null,
+        observacionesPadre: active?.observacionesPadre ?? null,
+        fuenteMadre: active?.fuenteMadre ?? null,
+        observacionesMadre: active?.observacionesMadre ?? null,
         ancestros,
         idGenealogia: active?.idGenealogia ?? null,
         versionRegistro: active?.versionRegistro ?? null
@@ -147,12 +163,13 @@ function createServerMock() {
     if (itemMatch && method === 'PUT') {
       const id = itemMatch[1];
       const rel = linksByAnimal.get(id);
-      const req = body as { idPadre: string | null; idMadre: string | null; observaciones?: string | null; versionRegistro: number };
+      const req = body as ActualizarGenealogiaRequest;
       if (!rel || rel.eliminadoEn) return json(404, { status: 404, title: 'No encontrado', detail: 'Sin genealogía activa.' }, 'application/problem+json');
       if (rel.versionRegistro !== req.versionRegistro) return json(409, { status: 409, title: 'Conflicto', detail: 'Versión obsoleta.' }, 'application/problem+json');
       rel.idPadre = req.idPadre;
       rel.idMadre = req.idMadre;
       rel.observaciones = req.observaciones ?? null;
+      Object.assign(rel, documentation(req));
       rel.versionRegistro += 1;
       return json(200, rel);
     }
@@ -225,7 +242,7 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
 
     await screen.findByText(/Selecciona un animal para consultar su árbol genealógico/i);
     expect(screen.getByText('Registro documental')).toBeInTheDocument();
-    expect(screen.getByText(/anota la fuente documental en las observaciones/i)).toBeInTheDocument();
+    expect(screen.getByText(/Registra cada vínculo y su fuente documental/i)).toBeInTheDocument();
 
     // 1. Registrar parentesco (POST /api/genealogia)
     await user.click(screen.getAllByRole('button', { name: /Registrar Parentesco/i })[0]);
@@ -239,6 +256,11 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
 
     await user.click(within(dialog).getByRole('combobox', { name: /^Madre/i }));
     await user.click(within(dialog).getByRole('option', { name: /MX-VIE-200/i }));
+
+    await user.type(within(dialog).getByLabelText('Fuente del vínculo con el padre'), 'Acta paterna 01');
+    await user.type(within(dialog).getByLabelText('Observación del vínculo con el padre'), 'Anotación paterna');
+    await user.type(within(dialog).getByLabelText('Fuente del vínculo con la madre'), 'Acta materna 02');
+    await user.type(within(dialog).getByLabelText('Observación del vínculo con la madre'), 'Anotación materna');
 
     await user.type(within(dialog).getByLabelText(/Observaciones/i), 'Empadre controlado 2023');
     await user.click(within(dialog).getByRole('button', { name: /Guardar Parentesco/i }));
@@ -254,6 +276,8 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
     expect(within(treeSection).getByText('MX-SEM-100')).toBeInTheDocument();
     expect(within(treeSection).getByText('MX-VIE-200')).toBeInTheDocument();
     expect(within(treeSection).getByText(/Empadre controlado 2023/i)).toBeInTheDocument();
+    expect(within(treeSection).getByRole('button', { name: /MX-SEM-100.*Acta paterna 01/ })).toHaveTextContent('Anotación paterna');
+    expect(within(treeSection).getByRole('button', { name: /MX-VIE-200.*Acta materna 02/ })).toHaveTextContent('Anotación materna');
 
     // 3. Navegar al padre y comprobar descendiente directo
     await user.click(within(treeSection).getByRole('button', { name: /MX-SEM-100/i }));
@@ -266,6 +290,9 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
     // 4. Editar observaciones (PUT /api/genealogia/{idAnimal} con versionRegistro=1)
     await user.click(screen.getAllByRole('button', { name: /Editar parentesco de MX-BEC-300/i })[0]);
     const editDialog = screen.getByRole('dialog');
+    const maternalSource = within(editDialog).getByLabelText('Fuente del vínculo con la madre');
+    await user.clear(maternalSource);
+    await user.type(maternalSource, 'Acta materna corregida');
     const obsInput = within(editDialog).getByLabelText(/Observaciones/i);
     await user.clear(obsInput);
     await user.type(obsInput, 'Verificado por ADN');
@@ -276,6 +303,11 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
     });
     expect(await screen.findByText(/Verificado por ADN/i)).toBeInTheDocument();
     expect(server.linksByAnimal.get(CALF_ID)?.versionRegistro).toBe(2);
+    expect(server.linksByAnimal.get(CALF_ID)).toMatchObject({ fuenteMadre: 'Acta materna corregida', fuentePadre: 'Acta paterna 01' });
+    expect(await db.genealogy.where('cattleId').equals(CALF_ID).first()).toMatchObject({
+      fuenteMadre: 'Acta materna corregida', observacionesMadre: 'Anotación materna',
+      fuentePadre: 'Acta paterna 01', observacionesPadre: 'Anotación paterna'
+    });
 
     // 5. Recarga en modo offline: el árbol sigue consultable desde IndexedDB
     unmount();
@@ -287,6 +319,8 @@ describe('GenealogyPage — Integración real con API, árbol, edición, persist
     });
     expect(within(offlineTree).getByText('MX-SEM-100')).toBeInTheDocument();
     expect(within(offlineTree).getByText('MX-VIE-200')).toBeInTheDocument();
+    expect(within(offlineTree).getByText('Fuente: Acta paterna 01')).toBeInTheDocument();
+    expect(within(offlineTree).getByText('Fuente: Acta materna corregida')).toBeInTheDocument();
     expect(within(offlineTree).getByText('Caché local')).toBeInTheDocument();
 
     // 6. Volver online y desactivar vínculo en el servidor (DELETE)

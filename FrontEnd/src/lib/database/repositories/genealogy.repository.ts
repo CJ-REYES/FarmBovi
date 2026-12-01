@@ -2,6 +2,21 @@ import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import type { LocalGenealogy } from '../schema';
+import { mergeGenealogyDocumentation } from '../../../services/genealogy.validation';
+import type { GenealogyDocumentation } from '../../../types/genealogy';
+
+interface ServerGenealogyRecord extends GenealogyDocumentation {
+  idGenealogia: string;
+  idAnimal: string;
+  idPadre: string | null;
+  idMadre: string | null;
+  observaciones: string | null;
+  idAutor?: string | null;
+  ranchId?: string;
+  createdAt?: string;
+  versionRegistro: number;
+  deletedAt?: string | null;
+}
 
 class GenealogyTransactionalRepository extends BaseTransactionalRepository<LocalGenealogy> {
   constructor() {
@@ -55,17 +70,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
    * Persiste una relación genealógica confirmada por el servidor como `synced`
    * evitando duplicados por `cattleId` y confirmando cualquier operación local pendiente previa.
    */
-  async upsertConfirmedFromServer(record: {
-    idGenealogia: string;
-    idAnimal: string;
-    idPadre: string | null;
-    idMadre: string | null;
-    observaciones: string | null;
-    ranchId?: string;
-    createdAt?: string;
-    versionRegistro: number;
-    deletedAt?: string | null;
-  }): Promise<LocalGenealogy> {
+  async upsertConfirmedFromServer(record: ServerGenealogyRecord): Promise<LocalGenealogy> {
     const now = new Date().toISOString();
     return await db.transaction('rw', [db.genealogy, db.outbox], async () => {
       const existingByRemote =
@@ -93,6 +98,8 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         padreId: record.idPadre ?? undefined,
         madreId: record.idMadre ?? undefined,
         observaciones: record.observaciones ?? null,
+        ...mergeGenealogyDocumentation(record, existing, record.idPadre === existing?.padreId, record.idMadre === existing?.madreId),
+        idAutor: record.idAutor ?? existing?.idAutor,
         createdAt: record.createdAt || existing?.createdAt || now,
         updatedAt: now,
         syncStatus: 'synced',
@@ -158,17 +165,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
    *   lo marca como eliminado lógicamente en caché para mantener consistencia real.
    */
   async reconcileServerSnapshot(
-    remoteItems: Array<{
-      idGenealogia: string;
-      idAnimal: string;
-      idPadre: string | null;
-      idMadre: string | null;
-      observaciones: string | null;
-      ranchId?: string;
-      createdAt: string;
-      versionRegistro: number;
-      deletedAt?: string | null;
-    }>,
+    remoteItems: ServerGenealogyRecord[],
     options?: {
       scopedRanchId?: string;
       includeDeleted?: boolean;
@@ -221,6 +218,8 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
           padreId: remote.idPadre ?? undefined,
           madreId: remote.idMadre ?? undefined,
           observaciones: remote.observaciones ?? null,
+          ...mergeGenealogyDocumentation(remote, existing, remote.idPadre === existing?.padreId, remote.idMadre === existing?.madreId),
+          idAutor: remote.idAutor ?? existing?.idAutor,
           createdAt: remote.createdAt || existing?.createdAt || now,
           updatedAt: now,
           syncStatus: 'synced',

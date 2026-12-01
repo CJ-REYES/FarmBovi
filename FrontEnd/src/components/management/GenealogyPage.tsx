@@ -735,7 +735,7 @@ export default function GenealogyPage() {
               message={
                 directorySearch
                   ? 'No se encontraron relaciones que coincidan con tu búsqueda.'
-                  : 'Registra los vínculos de padre o madre y anota la fuente documental en las observaciones.'
+                  : 'Registra cada vínculo y su fuente documental.'
               }
               icon={Dna}
               actionLabel={animals.length > 0 ? 'Registrar Parentesco' : undefined}

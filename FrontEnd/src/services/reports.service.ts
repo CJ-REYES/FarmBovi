@@ -1,6 +1,7 @@
 import type { Cattle } from '../types/cattle';
 import { isScaleWeighing } from '../types/weighing';
 import { MOVEMENT_TYPE_LABELS, type MovementType } from '../types/movement';
+import { buildAnimalLotHistory } from './animal-lot-history';
 import {
   UNASSIGNED_LOT_FILTER_VALUE,
   UNASSIGNED_PASTURE_FILTER_VALUE,
@@ -116,6 +117,29 @@ function buildDistribution(
       detail: item.detail
     }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'es'));
+}
+
+const feedingUnits: Record<string, { unidad: string; factor: number }> = {
+  kg: { unidad: 'kg', factor: 1 },
+  kilogramo: { unidad: 'kg', factor: 1 },
+  kilogramos: { unidad: 'kg', factor: 1 },
+  kilo: { unidad: 'kg', factor: 1 },
+  kilos: { unidad: 'kg', factor: 1 },
+  g: { unidad: 'kg', factor: 0.001 },
+  gramo: { unidad: 'kg', factor: 0.001 },
+  gramos: { unidad: 'kg', factor: 0.001 },
+  l: { unidad: 'L', factor: 1 },
+  litro: { unidad: 'L', factor: 1 },
+  litros: { unidad: 'L', factor: 1 },
+  ml: { unidad: 'L', factor: 0.001 },
+  mililitro: { unidad: 'L', factor: 0.001 },
+  mililitros: { unidad: 'L', factor: 0.001 },
+  paca: { unidad: 'pacas', factor: 1 },
+  pacas: { unidad: 'pacas', factor: 1 }
+};
+
+function feedingTotals(amounts: ReadonlyMap<string | null, number>) {
+  return Array.from(amounts, ([unidad, cantidad]) => ({ unidad, cantidad: Math.round(cantidad * 1e6) / 1e6 }));
 }
 
 function resolveMovementTypeLabel(tipo: string): string {
@@ -262,7 +286,6 @@ export const ReportsService = {
 
     const animalCategoryById: Record<string, ReportCategory> = {};
     const animalAreteById: Record<string, string> = {};
-    const animalLotById = new Map<string, string | null>();
 
     for (const animal of dataset.cattle) {
       const category = classifyAnimalCategory(animal, referenceDate);
@@ -270,8 +293,6 @@ export const ReportsService = {
       animalCategoryById[animal.idAnimal] = category;
       animalAreteById[animal.id] = animal.arete;
       animalAreteById[animal.idAnimal] = animal.arete;
-      animalLotById.set(animal.id, animal.idLote ?? null);
-      animalLotById.set(animal.idAnimal, animal.idLote ?? null);
     }
 
     // 1. Filtrar padrón de animales por cohorte (animal, categoría, potrero)
@@ -305,13 +326,9 @@ export const ReportsService = {
 
     const hasCohortFilter = Boolean(filters.animalId || filters.categoria || filters.loteId || filters.potreroId);
     const allowedAnimalIds = new Set<string>();
-    const allowedLotIdsFromCohort = new Set<string>();
     for (const animal of filteredAnimals) {
       allowedAnimalIds.add(animal.id);
       allowedAnimalIds.add(animal.idAnimal);
-      if (animal.idLote) {
-        allowedLotIdsFromCohort.add(animal.idLote);
-      }
     }
 
     const matchesAnimalCohort = (idAnimal: string | null | undefined): boolean => {
@@ -344,7 +361,38 @@ export const ReportsService = {
       isTreatmentPending(t.estado)
     );
 
-    // 5. Filtrar actividades de alimentación (soporta objetivo por animal o por lote)
+    // Los filtros de dieta consultan la pertenencia histórica, independientemente del padrón actual.
+    const feedingHasCattleFilter = Boolean(filters.animalId || filters.categoria || filters.potreroId);
+    const feedingHistoryByAnimal = new Map<string, ReturnType<typeof buildAnimalLotHistory>>();
+    const feedingHistoriesByLot = new Map<string, ReturnType<typeof buildAnimalLotHistory>[]>();
+    let feedingHistoryHasGaps = false;
+    if (hasCohortFilter) {
+      const movementsByAnimal = new Map<string, ReportDataset['movements']>();
+      for (const movement of dataset.movements) {
+        const records = movementsByAnimal.get(movement.idAnimal) ?? [];
+        records.push(movement);
+        movementsByAnimal.set(movement.idAnimal, records);
+      }
+      for (const animal of dataset.cattle) {
+        if (filters.animalId && animal.id !== filters.animalId && animal.idAnimal !== filters.animalId) continue;
+        if (filters.categoria && animalCategoryById[animal.id] !== filters.categoria) continue;
+        if (filters.potreroId && (animal.idPotrero ?? UNASSIGNED_PASTURE_FILTER_VALUE) !== filters.potreroId) continue;
+
+        const history = buildAnimalLotHistory(
+          movementsByAnimal.get(animal.idAnimal) ?? movementsByAnimal.get(animal.id) ?? [], animal.fechaIngreso
+        );
+        feedingHistoryByAnimal.set(animal.id, history);
+        feedingHistoryByAnimal.set(animal.idAnimal, history);
+        feedingHistoryHasGaps ||= !history.hasEntry;
+        for (const lot of history.lots) {
+          const histories = feedingHistoriesByLot.get(lot) ?? [];
+          histories.push(history);
+          feedingHistoriesByLot.set(lot, histories);
+        }
+      }
+    }
+
+    let registrosSinPertenenciaDemostrada = 0;
     const filteredFeeding = dataset.feedingRecords.filter((f) => {
       if (!isWithinDateRange(f.inicio, filters.fechaDesde, filters.fechaHasta)) {
         return false;
@@ -353,28 +401,20 @@ export const ReportsService = {
       if (!hasCohortFilter) return true;
 
       if (f.idAnimal) {
-        return allowedAnimalIds.has(f.idAnimal);
+        const history = feedingHistoryByAnimal.get(f.idAnimal);
+        if (!history) return false;
+        if (!filters.loteId) return true;
+        const lot = history.at(f.inicio);
+        if (lot === undefined) registrosSinPertenenciaDemostrada++;
+        return lot === (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE ? null : filters.loteId);
       }
 
-      if (f.idLote) {
-        if (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE) {
-          return false;
-        }
-        if (filters.animalId) {
-          const selectedLot = animalLotById.get(filters.animalId);
-          return Boolean(selectedLot && selectedLot === f.idLote);
-        }
-        if (filters.potreroId && !allowedLotIdsFromCohort.has(f.idLote)) {
-          return false;
-        }
-        if (filters.loteId) {
-          return f.idLote === filters.loteId;
-        }
-        if (filters.categoria || filters.potreroId) {
-          return allowedLotIdsFromCohort.has(f.idLote);
-        }
-      }
+      if (!f.idLote || (filters.loteId && f.idLote !== filters.loteId)) return false;
+      if (!feedingHasCattleFilter) return true;
 
+      const positions = feedingHistoriesByLot.get(f.idLote)?.map((history) => history.at(f.inicio)) ?? [];
+      if (positions.includes(f.idLote)) return true;
+      if (feedingHistoryHasGaps || positions.includes(undefined)) registrosSinPertenenciaDemostrada++;
       return false;
     });
 
@@ -504,28 +544,31 @@ export const ReportsService = {
     const feedTypeCounts = new Map<string, { label: string; count: number; detail?: string }>();
     let feedingPorLote = 0;
     let feedingPorAnimal = 0;
-    let totalCantidadKg = 0;
-    const qtyByFeed = new Map<string, number>();
+    const qtyByUnit = new Map<string | null, number>();
+    const qtyByFeed = new Map<string, Map<string | null, number>>();
 
     for (const f of filteredFeeding) {
       if (f.targetType === 'lote' || (f.idLote && !f.idAnimal)) feedingPorLote += 1;
       else feedingPorAnimal += 1;
 
-      const unitNorm = (f.unidad || '').trim().toLowerCase();
-      if (unitNorm === 'kg' || unitNorm === 'kilogramos' || unitNorm === 'kilos' || unitNorm === '') {
-        totalCantidadKg += Number(f.cantidad) || 0;
-      }
+      const rawUnit = f.unidad?.trim() ?? '';
+      const conversion = feedingUnits[rawUnit.toLowerCase()];
+      const unidad = conversion?.unidad ?? (rawUnit || null);
+      const amount = (Number(f.cantidad) || 0) * (conversion?.factor ?? 1);
+      qtyByUnit.set(unidad, (qtyByUnit.get(unidad) ?? 0) + amount);
 
       const key = f.alimento.trim() || 'Sin especificar';
       const entry = feedTypeCounts.get(key) ?? { label: key, count: 0 };
       entry.count += 1;
       feedTypeCounts.set(key, entry);
-      qtyByFeed.set(key, (qtyByFeed.get(key) ?? 0) + (Number(f.cantidad) || 0));
+      const amounts = qtyByFeed.get(key) ?? new Map<string | null, number>();
+      amounts.set(unidad, (amounts.get(unidad) ?? 0) + amount);
+      qtyByFeed.set(key, amounts);
     }
 
     for (const [key, entry] of feedTypeCounts.entries()) {
-      const qty = qtyByFeed.get(key) ?? 0;
-      entry.detail = `${Math.round(qty * 10) / 10} total`;
+      entry.detail = feedingTotals(qtyByFeed.get(key)!)
+        .map(({ unidad, cantidad }) => `${cantidad} ${unidad ?? '(unidad desconocida)'}`).join(' · ');
     }
 
     const reproTypeCounts = new Map<string, { label: string; count: number }>();
@@ -574,7 +617,9 @@ export const ReportsService = {
         totalActividades: filteredFeeding.length,
         porLote: feedingPorLote,
         porAnimal: feedingPorAnimal,
-        totalCantidadKg: Math.round(totalCantidadKg * 100) / 100,
+        totalCantidadKg: Math.round((qtyByUnit.get('kg') ?? 0) * 100) / 100,
+        cantidadesPorUnidad: feedingTotals(qtyByUnit),
+        registrosSinPertenenciaDemostrada,
         porAlimento: buildDistribution(feedTypeCounts, filteredFeeding.length)
       },
       reproduccionPorTipo: buildDistribution(reproTypeCounts, filteredReproduction.length),

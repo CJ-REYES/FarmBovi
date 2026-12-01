@@ -7,7 +7,7 @@ import {
   DuplicateEntityUuidError
 } from './base-transactional.repository';
 import { OutboxRepository } from './outbox.repository';
-import type { LocalMovement } from '../schema';
+import type { LocalCattle, LocalMovement } from '../schema';
 import type { BackendMovimientoAnimalPayload, MovementType } from '../../../types/movement';
 
 function compareMovementsChronologically(
@@ -86,7 +86,6 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
     backendPayload: BackendMovimientoAnimalPayload;
   }): Promise<LocalMovement> {
     const preparedMovementOpId = generateUuid();
-    const preparedCattleOpId = generateUuid();
 
     try {
       return await db.transaction('rw', [db.movements, db.cattle, db.outbox], async () => {
@@ -145,20 +144,16 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
         };
         await db.outbox.add(movementOutbox);
 
-        // Efectos atómicos equivalentes a `MovimientoAnimalController.Create` (Reglas 06 y 08)
-        const cattleUpdates: Record<string, unknown> = {};
-        const cattleOutboxPayload: Record<string, unknown> = {};
+        // El movimiento conserva la intención de negocio. El servidor publica su efecto en el expediente por Pull.
+        const cattleUpdates: Partial<LocalCattle> = {};
 
         if (input.tipo === 'Alta' || input.tipo === 'CambioInterno') {
           if (input.destinoLotId && input.destinoLotId !== cattle.loteId) {
             cattleUpdates.loteId = input.destinoLotId;
-            cattleOutboxPayload.idLote = input.destinoLotId;
           }
           if (input.tipo === 'Alta' && cattle.estado !== 'Activo') {
             cattleUpdates.estado = 'Activo';
             cattleUpdates.fechaSalida = null;
-            cattleOutboxPayload.estado = 'Activo';
-            cattleOutboxPayload.fechaSalida = null;
           }
         } else if (input.tipo === 'Venta' || input.tipo === 'Baja') {
           const nextEstado = input.tipo === 'Venta' ? 'Vendido' : 'Baja';
@@ -166,32 +161,11 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
           cattleUpdates.estado = nextEstado;
           cattleUpdates.fechaSalida = fechaSalida;
           cattleUpdates.loteId = undefined;
-          cattleOutboxPayload.estado = nextEstado;
-          cattleOutboxPayload.fechaSalida = fechaSalida;
-          cattleOutboxPayload.idLote = null;
+          cattleUpdates.potreroId = undefined;
         }
 
         if (Object.keys(cattleUpdates).length > 0) {
-          const cattleNow = await this.resolveNextEntityTimestamp(cattle.id);
-          await db.cattle.update(cattle.id, {
-            ...cattleUpdates,
-            updatedAt: cattleNow,
-            syncStatus: 'pending'
-          });
-
-          const cattleOutbox = {
-            ...OutboxRepository.createOperationRecord({
-              idOperacion: preparedCattleOpId,
-              entidad: 'cattle',
-              idEntidad: cattle.id,
-              tipoOperacion: 'UPDATE',
-              versionBase: cattle.serverVersion ?? null,
-              idRancho: effectiveRanchId ?? null,
-              payload: cattleOutboxPayload
-            }),
-            fechaCreacion: cattleNow
-          };
-          await db.outbox.add(cattleOutbox);
+          await db.cattle.update(cattle.id, cattleUpdates);
         }
 
         return movement;
@@ -208,8 +182,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
   }
 
   /**
-   * Registra un traslado interno de lote, actualiza el lote actual del bovino y encola
-   * ambas mutaciones en el outbox dentro de una sola transacción Dexie.
+   * Registra un traslado interno de lote y refleja su efecto local junto con la operación en Outbox.
    */
   async registerCattleTransfer(input: {
     cattleId: string;

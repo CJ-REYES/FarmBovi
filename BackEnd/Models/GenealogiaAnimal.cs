@@ -10,6 +10,10 @@ public sealed class GenealogiaAnimal
     public Guid? IdPadre { get; set; }
     public Guid? IdMadre { get; set; }
     public string? Observaciones { get; set; }
+    public string? FuentePadre { get; set; }
+    public string? ObservacionesPadre { get; set; }
+    public string? FuenteMadre { get; set; }
+    public string? ObservacionesMadre { get; set; }
     public Guid IdAutor { get; set; }
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
     public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;

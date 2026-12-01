@@ -62,6 +62,12 @@ function normalizeDateTimeForBackend(raw: string): string {
 }
 
 export const AlertService = {
+  async hydrateAnimalReminders(idAnimal: string, idRancho: string): Promise<void> {
+    if (!idRancho || !hasActiveAuthSession()) return;
+    const items = await remindersApi.list(false, { idAnimal, idRancho });
+    await AlertRepository.upsertManyFromServer(items.map((dto) => this.fromBackendDto(dto)));
+  },
+
   toAlertRecord(local: LocalAlert): AlertRecord {
     const parsedVersion =
       typeof local.serverVersion === 'number'

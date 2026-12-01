@@ -1,8 +1,23 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, type BrowserContext, type Page, type APIRequestContext } from '@playwright/test';
 
 export const E2E_APP_URL = `http://127.0.0.1:${process.env.E2E_APP_PORT || '4179'}`;
 export const E2E_API_URL = `http://127.0.0.1:${process.env.E2E_API_PORT || '5189'}`;
+
+export function queryIsolatedE2EDatabase(statement: string): string {
+  const runtime: { runRoot: string; appPort: number } = JSON.parse(
+    readFileSync(join(tmpdir(), 'farmbovi-e2e-runtime.json'), 'utf8')
+  );
+  if (String(runtime.appPort) !== (process.env.E2E_APP_PORT || '4179')) {
+    throw new Error('La base de prueba no corresponde al entorno de Playwright.');
+  }
+  return execFileSync('mariadb', ['--no-defaults', '--socket', join(runtime.runRoot, 'mysqld.sock'),
+    '-N', 'farmbovi_e2e', '-e', statement], { encoding: 'utf8' }).trim();
+}
 
 function syntheticClientAddress(): string {
   const suffix = crypto.randomBytes(2);
@@ -202,6 +217,7 @@ export async function readUserIndexedDb(
   media: Array<Record<string, unknown>>;
   weighings: Array<Record<string, unknown>>;
   alerts: Array<Record<string, unknown>>;
+  genealogy: Array<Record<string, unknown>>;
   outbox: Array<Record<string, unknown>>;
   syncConflicts: Array<Record<string, unknown>>;
   syncCheckpoints: Array<Record<string, unknown>>;
@@ -236,12 +252,13 @@ export async function readUserIndexedDb(
 
     const db = await openDb();
     try {
-      const [cattle, lots, media, weighings, alerts, outbox, syncConflicts, syncCheckpoints] = await Promise.all([
+      const [cattle, lots, media, weighings, alerts, genealogy, outbox, syncConflicts, syncCheckpoints] = await Promise.all([
         readStore(db, 'cattle'),
         readStore(db, 'lots'),
         readStore(db, 'media'),
         readStore(db, 'weighings'),
         readStore(db, 'alerts'),
+        readStore(db, 'genealogy'),
         readStore(db, 'outbox'),
         readStore(db, 'syncConflicts'),
         readStore(db, 'syncCheckpoints')
@@ -249,7 +266,7 @@ export async function readUserIndexedDb(
       const storedMedia = media.map(({ blobData, ...row }) => ({
         ...row, blobBytes: blobData instanceof Blob ? blobData.size : null
       }));
-      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, outbox, syncConflicts, syncCheckpoints };
+      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, genealogy, outbox, syncConflicts, syncCheckpoints };
     } finally {
       db.close();
     }

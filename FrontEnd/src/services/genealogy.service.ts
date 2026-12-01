@@ -9,6 +9,7 @@ import type {
   AnimalGenealogyProfile,
   DescendientesAnimalResponse,
   GenealogiaRegistroDto,
+  GenealogyDocumentation,
   GenealogyInput,
   GenealogyRecord,
   PadresAnimalResponse,
@@ -19,6 +20,8 @@ import {
   buildAnimalGenealogyProfile,
   buildGenealogyProfileFromServer,
   cattleToSummaryDto,
+  genealogyDocumentation,
+  mergeGenealogyDocumentation,
   normalizeGenealogyInput,
   validateGenealogyInput,
   type GenealogyValidationErrors
@@ -111,6 +114,17 @@ function resolveVersionNumber(value: string | number | null | undefined): number
   return 1;
 }
 
+function restLinkDocumentation(input: GenealogyDocumentation): Pick<RegistrarGenealogiaRequest, 'documentoPadre' | 'documentoMadre'> {
+  return {
+    ...(input.fuentePadre !== undefined || input.observacionesPadre !== undefined
+      ? { documentoPadre: { fuente: input.fuentePadre ?? null, observaciones: input.observacionesPadre ?? null } }
+      : {}),
+    ...(input.fuenteMadre !== undefined || input.observacionesMadre !== undefined
+      ? { documentoMadre: { fuente: input.fuenteMadre ?? null, observaciones: input.observacionesMadre ?? null } }
+      : {})
+  };
+}
+
 async function persistParentsResponseToCache(response: PadresAnimalResponse): Promise<void> {
   const ranchId = response.animal.idRancho;
   const childId = response.animal.idAnimal;
@@ -124,6 +138,9 @@ async function persistParentsResponseToCache(response: PadresAnimalResponse): Pr
         idPadre: response.padre?.idAnimal ?? null,
         idMadre: response.madre?.idAnimal ?? null,
         observaciones: response.observaciones ?? null,
+        ...genealogyDocumentation(response),
+        idAutor: response.idAutor,
+        createdAt: response.creadoEn ?? undefined,
         ranchId,
         versionRegistro: response.versionRegistro ?? resolveVersionNumber(existingDirect?.serverVersion)
       });
@@ -133,15 +150,26 @@ async function persistParentsResponseToCache(response: PadresAnimalResponse): Pr
   }
 
   // Persistir también relaciones de ancestros (generación >= 2) para consulta offline del árbol
-  const groupedByChild = new Map<string, { padreId: string | null; madreId: string | null }>();
+  const groupedByChild = new Map<string, GenealogyDocumentation & {
+    padreId: string | null;
+    madreId: string | null;
+    idAutor?: string | null;
+    createdAt?: string | null;
+  }>();
   for (const anc of response.ancestros) {
     if (anc.generacion < 2) continue;
     const entry = groupedByChild.get(anc.idHijo) ?? { padreId: null, madreId: null };
     if (anc.vinculo.toLowerCase() === 'padre') {
       entry.padreId = anc.animal.idAnimal;
+      entry.fuentePadre = anc.fuente;
+      entry.observacionesPadre = anc.observaciones;
     } else if (anc.vinculo.toLowerCase() === 'madre') {
       entry.madreId = anc.animal.idAnimal;
+      entry.fuenteMadre = anc.fuente;
+      entry.observacionesMadre = anc.observaciones;
     }
+    entry.idAutor = anc.idAutor;
+    entry.createdAt = anc.creadoEn;
     groupedByChild.set(anc.idHijo, entry);
   }
 
@@ -155,6 +183,9 @@ async function persistParentsResponseToCache(response: PadresAnimalResponse): Pr
       idPadre: rel.padreId ?? existing?.padreId ?? null,
       idMadre: rel.madreId ?? existing?.madreId ?? null,
       observaciones: existing?.observaciones ?? null,
+      ...genealogyDocumentation(rel),
+      idAutor: rel.idAutor,
+      createdAt: rel.createdAt ?? undefined,
       ranchId,
       versionRegistro: resolveVersionNumber(existing?.serverVersion)
     });
@@ -193,6 +224,8 @@ export const GenealogyService = {
       idPadre: local.padreId?.trim() ? local.padreId.trim() : null,
       idMadre: local.madreId?.trim() ? local.madreId.trim() : null,
       observaciones: local.observaciones ?? null,
+      ...genealogyDocumentation(local),
+      idAutor: local.idAutor,
       versionRegistro: resolveVersionNumber(local.serverVersion),
       createdAt: local.createdAt,
       updatedAt: local.updatedAt,
@@ -207,7 +240,8 @@ export const GenealogyService = {
       idAnimal: normalized.idAnimal,
       idPadre: normalized.idPadre,
       idMadre: normalized.idMadre,
-      observaciones: normalized.observaciones
+      observaciones: normalized.observaciones,
+      ...restLinkDocumentation(normalized)
     };
   },
 
@@ -217,6 +251,7 @@ export const GenealogyService = {
       idPadre: normalized.idPadre,
       idMadre: normalized.idMadre,
       observaciones: normalized.observaciones,
+      ...restLinkDocumentation(normalized),
       versionRegistro
     };
   },
@@ -267,6 +302,8 @@ export const GenealogyService = {
             idPadre: dto.idPadre,
             idMadre: dto.idMadre,
             observaciones: dto.observaciones ?? null,
+            ...genealogyDocumentation(dto),
+            idAutor: dto.idAutor,
             ranchId: ranchByAnimal.get(dto.idAnimal),
             createdAt: dto.creadoEn,
             versionRegistro: dto.versionRegistro,
@@ -330,6 +367,8 @@ export const GenealogyService = {
           idPadre: dto.idPadre,
           idMadre: dto.idMadre,
           observaciones: dto.observaciones ?? null,
+          ...genealogyDocumentation(dto),
+          idAutor: dto.idAutor,
           ranchId: animal?.ranchId,
           createdAt: dto.creadoEn,
           versionRegistro: dto.versionRegistro
@@ -503,7 +542,10 @@ export const GenealogyService = {
       observaciones: profile.observaciones,
       ancestros: profile.ancestros,
       idGenealogia: profile.record?.idGenealogia ?? null,
-      versionRegistro: profile.record?.versionRegistro ?? null
+      versionRegistro: profile.record?.versionRegistro ?? null,
+      ...genealogyDocumentation(profile.record ?? {}),
+      idAutor: profile.record?.idAutor,
+      creadoEn: profile.record?.idAutor ? profile.record.createdAt : undefined
     };
   },
 
@@ -556,6 +598,8 @@ export const GenealogyService = {
           idPadre: dto.idPadre,
           idMadre: dto.idMadre,
           observaciones: dto.observaciones ?? null,
+          ...genealogyDocumentation(dto),
+          idAutor: dto.idAutor,
           ranchId: animal.idRancho,
           createdAt: dto.creadoEn,
           versionRegistro: dto.versionRegistro
@@ -588,9 +632,10 @@ export const GenealogyService = {
         cattleId: animal.id,
         padreId: normalized.idPadre ?? undefined,
         madreId: normalized.idMadre ?? undefined,
-        observaciones: normalized.observaciones
+        observaciones: normalized.observaciones,
+        ...genealogyDocumentation(normalized)
       },
-      registerRequest
+      normalized
     );
 
     return {
@@ -662,6 +707,8 @@ export const GenealogyService = {
           idPadre: dto.idPadre,
           idMadre: dto.idMadre,
           observaciones: dto.observaciones ?? null,
+          ...genealogyDocumentation(dto),
+          idAutor: dto.idAutor,
           ranchId: existing?.ranchId || animal?.idRancho,
           createdAt: dto.creadoEn,
           versionRegistro: dto.versionRegistro
@@ -697,9 +744,12 @@ export const GenealogyService = {
         cattleId: existing.cattleId,
         padreId: normalized.idPadre ?? undefined,
         madreId: normalized.idMadre ?? undefined,
-        observaciones: normalized.observaciones
+        observaciones: normalized.observaciones,
+        ...mergeGenealogyDocumentation(
+          normalized, existing, normalized.idPadre === existing.padreId, normalized.idMadre === existing.madreId
+        )
       },
-      this.toUpdateRequest(normalized, versionRegistro)
+      normalized
     );
 
     return {

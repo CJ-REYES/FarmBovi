@@ -20,6 +20,7 @@ public sealed class RecordatoriosController(FarmDbContext db, FarmDomainValidati
         [FromServices] RanchAccessService access,
         [FromQuery] Guid? idRancho = null,
         [FromQuery] bool incluirEliminados = false,
+        [FromQuery] Guid? idAnimal = null,
         CancellationToken ct = default)
     {
         var query = db.Recordatorios.AsNoTracking();
@@ -30,6 +31,15 @@ public sealed class RecordatoriosController(FarmDbContext db, FarmDomainValidati
         query = query.Where(x => ranchIds.Contains(x.IdRancho));
         if (idRancho is { } targetRanch && targetRanch != Guid.Empty)
             query = query.Where(x => x.IdRancho == targetRanch);
+        if (idAnimal is { } animal)
+        {
+            var treatments = from treatment in db.Tratamientos
+                             join healthEvent in db.EventosSanitarios on treatment.IdEventoSanitario equals healthEvent.IdEventoSanitario
+                             where healthEvent.IdAnimal == animal && healthEvent.EliminadoEn == null && treatment.EliminadoEn == null
+                             select treatment.IdTratamiento;
+            query = query.Where(row => row.IdAnimal == animal ||
+                (row.IdAnimal == null && row.IdLote == null && row.IdTratamiento.HasValue && treatments.Contains(row.IdTratamiento.Value)));
+        }
 
         var items = await query.ToListAsync(ct);
         return Ok(items.Select(ToResponseDto).ToList());

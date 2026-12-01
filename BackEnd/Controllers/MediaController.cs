@@ -290,10 +290,17 @@ public sealed class MediaController(
             return await ConfirmPendingDeletionAsync(form, userId.Value, mediaId, resolvedRanchId,
                 resolvedAnimalId, entityType, relatedId, tipoNormalizado, ct);
 
+        form.OrigenFechaCaptura = OptionalText(form.OrigenFechaCaptura)?.ToLowerInvariant();
+        form.VistaCaptura = OptionalText(form.VistaCaptura);
+        form.CondicionesCaptura = OptionalText(form.CondicionesCaptura);
+        if (form.OrigenFechaCaptura is not (null or "captura" or "registro") ||
+            (form.OrigenFechaCaptura == "captura" && (form.FechaCaptura is null || form.FechaCaptura.Value == default)))
+            return this.ValidationError("Indica una fecha válida si el origen corresponde a una captura.", nameof(form.OrigenFechaCaptura));
+
         var existing = await VisibleMedia(userId.Value).AsNoTracking()
             .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
         if (existing is not null)
-            return MatchesUpload(existing, resolvedAnimalId, entityType, relatedId, tipoNormalizado, form.ChecksumSha256)
+            return MatchesUpload(existing, resolvedAnimalId, entityType, relatedId, tipoNormalizado, form.ChecksumSha256, form)
                 ? Ok(ToDto(existing))
                 : this.IdentifierUnavailable();
 
@@ -382,6 +389,9 @@ public sealed class MediaController(
             RutaArchivo = stored.StorageLocation,
             Estado = EstadosArchivoMultimedia.Disponible,
             FechaCaptura = fechaCapturaUtc,
+            OrigenFechaCaptura = form.OrigenFechaCaptura,
+            VistaCaptura = form.VistaCaptura,
+            CondicionesCaptura = form.CondicionesCaptura,
             FechaCarga = now,
             IdAutor = userId.Value,
             CreadoEn = now,
@@ -403,7 +413,7 @@ public sealed class MediaController(
             var concurrent = await VisibleMedia(userId.Value).AsNoTracking()
                 .FirstOrDefaultAsync(m => m.IdArchivo == mediaId && m.IdRancho == resolvedRanchId, ct);
             return concurrent is not null &&
-                   MatchesUpload(concurrent, resolvedAnimalId, entityType, relatedId, tipoNormalizado, stored.Sha256)
+                   MatchesUpload(concurrent, resolvedAnimalId, entityType, relatedId, tipoNormalizado, stored.Sha256, form)
                 ? Ok(ToDto(concurrent))
                 : this.IdentifierUnavailable();
         }
@@ -532,9 +542,15 @@ public sealed class MediaController(
     }
 
     private static bool MatchesUpload(
-        ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum) =>
+        ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum,
+        UploadArchivoMultimediaForm form) =>
         existing.EliminadoEn is null && existing.Estado == EstadosArchivoMultimedia.Disponible &&
-        MatchesUploadTarget(existing, animalId, entityType, relatedId, type, checksum);
+        MatchesUploadTarget(existing, animalId, entityType, relatedId, type, checksum) &&
+        (form.OrigenFechaCaptura is null || existing.OrigenFechaCaptura == form.OrigenFechaCaptura) &&
+        (form.VistaCaptura is null || existing.VistaCaptura == form.VistaCaptura) &&
+        (form.CondicionesCaptura is null || existing.CondicionesCaptura == form.CondicionesCaptura);
+
+    private static string? OptionalText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static bool MatchesUploadTarget(
         ArchivoMultimedia existing, Guid? animalId, string entityType, Guid? relatedId, string type, string? checksum) =>
@@ -567,7 +583,10 @@ public sealed class MediaController(
             FechaCarga: m.FechaCarga,
             CreadoEn: m.CreadoEn,
             VersionRegistro: m.VersionRegistro,
-            EliminadoEn: m.EliminadoEn);
+            EliminadoEn: m.EliminadoEn,
+            OrigenFechaCaptura: m.OrigenFechaCaptura,
+            VistaCaptura: m.VistaCaptura,
+            CondicionesCaptura: m.CondicionesCaptura);
     }
 
     private static string NormalizeTipo(string raw) =>

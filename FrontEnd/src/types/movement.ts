@@ -41,6 +41,15 @@ export interface BackendMovimientoAnimalDto {
   eliminadoEn?: string | null;
 }
 
+export interface HechoHistoricoTrasladoDto {
+  idRancho: string;
+  entidad: 'MovimientoAnimal' | 'Pesaje' | 'Alimentacion' | 'EventoSanitario' | 'Tratamiento' | 'EventoReproductivo';
+  idRegistro: string;
+  version: number;
+  ocurrioEn: string;
+  datos: Record<string, unknown> | null;
+}
+
 /**
  * Payload exacto aceptado por `POST/PUT /api/movimientos-animales` y `POST /api/sync/operaciones`.
  */

@@ -1110,12 +1110,19 @@ export default function ReportsPage() {
                       </strong>
                     </div>
                     <div className="p-2.5 rounded-lg bg-surface-app border border-border-light/60">
-                      <span className="text-brand-slate/60 block">Cantidad en kg</span>
-                      <strong className="text-brand-forest">
-                        {reports.alimentacion.totalCantidadKg.toFixed(1)} kg
-                      </strong>
+                      <span className="text-brand-slate/60 block">Cantidades por unidad</span>
+                      {reports.alimentacion.cantidadesPorUnidad.map(({ unidad, cantidad }) => (
+                        <strong key={unidad ?? ''} className="block text-brand-forest">
+                          {cantidad} {unidad ?? '(unidad desconocida)'}
+                        </strong>
+                      ))}
                     </div>
                   </div>
+                )}
+                {reports.alimentacion.registrosSinPertenenciaDemostrada > 0 && (
+                  <p className="text-[12px] text-brand-slate/80">
+                    {reports.alimentacion.registrosSinPertenenciaDemostrada} registros sin evidencia suficiente de pertenencia al lote.
+                  </p>
                 )}
                 <HorizontalBarChart
                   items={reports.alimentacion.porAlimento}

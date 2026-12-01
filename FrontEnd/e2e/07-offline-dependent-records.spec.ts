@@ -4,6 +4,7 @@ import {
   fetchServerAnimals,
   loginViaUi,
   provisionIsolatedAccount,
+  queryIsolatedE2EDatabase,
   readUserIndexedDb,
   setNetworkOnlineState,
   triggerManualSyncUi,
@@ -15,6 +16,9 @@ const photo = Buffer.from(
   'base64'
 );
 const eventName = 'Revisión de ingreso';
+const reminderText = 'Control veterinario posterior a la revisión';
+const photoView = 'Lateral izquierda';
+const photoConditions = 'Luz natural en el corral';
 
 async function selectAnimal(page: Page, arete: string) {
   const dialog = page.getByRole('dialog');
@@ -67,6 +71,8 @@ for (const collision of [false, true]) {
     await page.getByRole('link', { name: 'Añadir foto' }).click();
     await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(arete);
     await page.locator('#boviscale-file-input').setInputFiles({ name: 'ingreso.png', mimeType: 'image/png', buffer: photo });
+    await page.getByLabel(/Vista de la fotografía/).fill(photoView);
+    await page.getByLabel(/Condiciones de captura/).fill(photoConditions);
     await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
     await expect(page.getByRole('button', { name: 'Eliminar fotografía ingreso.png' })).toBeVisible();
 
@@ -170,10 +176,28 @@ for (const collision of [false, true]) {
     }]);
     const media = await request.get(`${E2E_API_URL}/api/media/archivos`, { headers: auth, params: { idAnimal: String(animalId) } });
     expect(media.status()).toBe(200);
-    expect(await media.json()).toMatchObject([{ idArchivo: mediaId, idAnimal: animalId, estado: 'Disponible' }]);
+    expect(await media.json()).toMatchObject([{
+      idArchivo: mediaId, idAnimal: animalId, estado: 'Disponible', origenFechaCaptura: 'registro',
+      vistaCaptura: photoView, condicionesCaptura: photoConditions
+    }]);
+    expect(String(mediaId)).toMatch(/^[a-f0-9-]{36}$/);
+    expect(queryIsolatedE2EDatabase(`SELECT OrigenFechaCaptura,VistaCaptura,CondicionesCaptura FROM ArchivoMultimedia WHERE IdArchivo='${mediaId}'`))
+      .toBe(`registro\t${photoView}\t${photoConditions}`);
     const content = await request.get(`${E2E_API_URL}/api/media/archivos/${mediaId}/contenido`, { headers: auth });
     expect(content.status()).toBe(200);
     expect(await content.body()).toEqual(photo);
+
+    const reminder = await request.post(`${E2E_API_URL}/api/recordatorios`, {
+      headers: auth,
+      data: { idRancho: account.idRancho, idAnimal: animalId, tipo: 'Sanidad', descripcion: reminderText,
+        fechaProgramada: '2026-12-03T18:00:00Z', estado: 'Pendiente' }
+    });
+    expect(reminder.status(), await reminder.text()).toBe(201);
+    const { idRecordatorio } = await reminder.json();
+    await triggerManualSyncUi(reopened);
+    await expect(reopened.getByText(`${reminderText} · Pendiente`)).toBeVisible();
+    expect((await readUserIndexedDb(reopened, account.idUsuario)).alerts)
+      .toContainEqual(expect.objectContaining({ id: idRecordatorio, _ganabiviEncrypted: expect.anything() }));
 
     const otherDevice = await browser.newContext({ serviceWorkers: 'allow' });
     try {
@@ -186,6 +210,10 @@ for (const collision of [false, true]) {
       await expect(otherPage.getByText(/375\.5 kg/).first()).toBeVisible();
       await expect.poll(() => otherPage.getByRole('img', { name: `Foto de perfil de ${savedArete}` })
         .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+      await expect(otherPage.getByText(`${reminderText} · Pendiente`)).toBeVisible();
+      await otherPage.getByRole('button', { name: `Ampliar foto de perfil de ${savedArete}` }).click();
+      await expect(otherPage.getByText(`Vista · ${photoView}`)).toBeVisible();
+      await expect(otherPage.getByText(`Condiciones · ${photoConditions}`)).toBeVisible();
     } finally {
       await otherDevice.close();
     }

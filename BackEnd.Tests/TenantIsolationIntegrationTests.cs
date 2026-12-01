@@ -610,6 +610,120 @@ public sealed class TenantIsolationIntegrationTests
     };
 
     [MySqlIntegrationFact]
+    public async Task SyncExpediente_ConservaAltaCambioDeLoteYVentaAlReconciliar()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            const string device = "traceability-audit";
+            var destination = new Lote
+            {
+                IdRancho = world.RanchA.IdRancho, Nombre = "Lote destino", Estado = "Activo",
+                IdAutor = world.OwnerA.IdUsuario
+            };
+            world.Db.Lotes.Add(destination);
+            await world.Db.SaveChangesAsync();
+            using var author = await world.LoginAsync(world.OwnerA, device);
+            using var observer = await world.LoginAsync(world.ReaderA, "traceability-audit-observer");
+            var animalId = Guid.NewGuid();
+            var create = NewOperation(world.RanchA, device, "Animal", animalId, new
+            {
+                arete = "000-AUDIT-01", raza = "Criolla", sexo = "Hembra", fechaIngreso = "2026-11-20",
+                procedencia = "PROPIO", estado = "Activo", idLote = world.LotA.IdLote
+            });
+            var change = NewOperation(world.RanchA, device, "Animal", animalId,
+                new { idLote = destination.IdLote }, "Actualizar");
+            var sale = NewOperation(world.RanchA, device, "Animal", animalId,
+                new { estado = "Vendido", fechaSalida = DateTime.UtcNow.Date }, "Actualizar");
+            sale.VersionBase = 2;
+
+            using var created = await author.PostAsJsonAsync("/api/sync/operaciones", create);
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            Assert.Equal(1, (await created.Content.ReadFromJsonAsync<OperacionSyncResponse>())!.Version);
+            using var moved = await author.PostAsJsonAsync("/api/sync/operaciones", change);
+            Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
+            Assert.Equal(2, (await moved.Content.ReadFromJsonAsync<OperacionSyncResponse>())!.Version);
+
+            async Task<HttpResponseMessage> SendSaleAsync() => await author.PostAsJsonAsync("/api/sync/operaciones", sale);
+            using var firstSend = await SendSaleAsync();
+            Assert.Equal(HttpStatusCode.OK, firstSend.StatusCode);
+            var sends = await Task.WhenAll(SendSaleAsync(), SendSaleAsync());
+            try
+            {
+                foreach (var replay in sends)
+                {
+                    Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+                    var result = (await replay.Content.ReadFromJsonAsync<OperacionSyncResponse>())!;
+                    Assert.Equal(3, result.Version);
+                    Assert.True(result.DuplicadoIgnorado);
+                }
+            }
+            finally
+            {
+                foreach (var response in sends) response.Dispose();
+            }
+            var receipt = await author.GetFromJsonAsync<EstadoOperacionSyncResponse>($"/api/sync/operaciones/{sale.IdOperacion}");
+            Assert.True(receipt!.Aplicada);
+            Assert.Equal(3, receipt.Version);
+            Assert.Equal(animalId, receipt.IdRegistro);
+
+            var persisted = await world.Db.Animales.AsNoTracking().SingleAsync(a => a.IdAnimal == animalId);
+            Assert.Equal("000-AUDIT-01", persisted.Arete);
+            Assert.Equal("Vendido", persisted.Estado);
+            Assert.Equal(3, persisted.VersionRegistro);
+            Assert.Equal(3, await world.Db.RegistrosSyncServidor.CountAsync(c => c.IdRegistro == animalId));
+            var movements = await world.Db.MovimientosAnimales.AsNoTracking().Where(m => m.IdAnimal == animalId).ToListAsync();
+            Assert.Equal(3, movements.Count);
+            var alta = Assert.Single(movements, m => m.Tipo == "Alta");
+            Assert.Null(alta.IdLoteOrigen);
+            Assert.Equal(world.LotA.IdLote, alta.IdLoteDestino);
+            Assert.Equal(persisted.FechaIngreso, alta.Fecha);
+            var transfer = Assert.Single(movements, m => m.Tipo == "CambioInterno");
+            Assert.Equal(world.LotA.IdLote, transfer.IdLoteOrigen);
+            Assert.Equal(destination.IdLote, transfer.IdLoteDestino);
+            var exit = Assert.Single(movements, m => m.Tipo == "Venta");
+            Assert.Equal(destination.IdLote, exit.IdLoteOrigen);
+            Assert.Null(exit.IdLoteDestino);
+            var pull = await observer.GetFromJsonAsync<CambiosPullResponse>(
+                $"/api/sync/cambios?entidad=movements&idRancho={world.RanchA.IdRancho}");
+            Assert.Equal(movements.Select(m => m.IdMovimiento).Order(), pull!.Cambios.Select(m => m.RemoteId).Order());
+        });
+    }
+
+    [MySqlIntegrationFact]
+    public async Task MovimientoPush_AplicaElExpedienteEnLaMismaTransaccionSinDuplicarlo()
+    {
+        await WithTenantsAsync(async world =>
+        {
+            const string device = "traceability-movement";
+            using var writer = await world.LoginAsync(world.OwnerA, device);
+            using var subscriber = await world.LoginAsync(world.ReaderA, "traceability-movement-reader");
+            var movementId = Guid.NewGuid();
+            var operation = NewOperation(world.RanchA, device, "MovimientoAnimal", movementId, new
+            {
+                world.AnimalA.IdAnimal, tipo = "CambioInterno", fecha = DateTime.UtcNow,
+                idLoteDestino = world.LotA.IdLote, motivo = "Asignación documentada"
+            });
+            using var first = await writer.PostAsJsonAsync("/api/sync/operaciones", operation);
+            Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+            using var replay = await writer.PostAsJsonAsync("/api/sync/operaciones", operation);
+            Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+            Assert.True((await replay.Content.ReadFromJsonAsync<OperacionSyncResponse>())!.DuplicadoIgnorado);
+
+            var persisted = await world.Db.Animales.AsNoTracking().SingleAsync(a => a.IdAnimal == world.AnimalA.IdAnimal);
+            Assert.Equal(world.LotA.IdLote, persisted.IdLote);
+            Assert.Equal(2, persisted.VersionRegistro);
+            Assert.Equal(movementId, (await world.Db.MovimientosAnimales.AsNoTracking()
+                .SingleAsync(m => m.IdAnimal == world.AnimalA.IdAnimal)).IdMovimiento);
+            Assert.Equal(1, await world.Db.RegistrosSyncServidor.CountAsync(r => r.IdOperacion == operation.IdOperacion));
+
+            var pull = await subscriber.GetFromJsonAsync<CambiosPullResponse>(
+                $"/api/sync/cambios?entidad=cattle&idRancho={world.RanchA.IdRancho}");
+            Assert.Contains(pull!.Cambios, change => change.RemoteId == persisted.IdAnimal &&
+                change.VersionServidor == 2 && change.Datos!.Value.GetProperty("loteId").GetGuid() == world.LotA.IdLote);
+        });
+    }
+
+    [MySqlIntegrationFact]
     public async Task TrasladoPotrero_MantieneLoteSeparadoYRetiraElAmbitoDelRanchoOrigen()
     {
         await WithTenantsAsync(async world =>
@@ -695,6 +809,20 @@ public sealed class TenantIsolationIntegrationTests
             Assert.Equal(381.4m, weightAtDestination.Datos!.Value.GetProperty("pesoRealKg").GetDecimal());
             var weightsAtOrigin = await Pull(sourceReader, world.RanchA, "weighings", priorWeights.SiguienteCursorOpaco);
             Assert.Contains(weightsAtOrigin.Cambios, c => c.RemoteId == weighingId && c.RetiradoDelRancho && !c.Eliminado);
+
+            var historyUrl = $"/api/movimientos-animales/historial-traslados?idRancho={world.RanchA.IdRancho}";
+            using var archiveResponse = await sourceReader.GetAsync(historyUrl);
+            Assert.Equal(HttpStatusCode.OK, archiveResponse.StatusCode);
+            var archive = await archiveResponse.Content.ReadFromJsonAsync<JsonElement[]>();
+            Assert.Contains(archive!, fact => fact.GetProperty("idRegistro").GetGuid() == alta.IdMovimiento);
+            Assert.Contains(archive!, fact => fact.GetProperty("idRegistro").GetGuid() == movement.IdMovimiento);
+            var archivedWeight = Assert.Single(archive!, fact => fact.GetProperty("idRegistro").GetGuid() == weighingId);
+            Assert.Equal(381.4m, archivedWeight.GetProperty("datos").GetProperty("pesoRealKg").GetDecimal());
+
+            using var forbiddenArchive = await destinationReader.GetAsync(historyUrl);
+            Assert.Equal(HttpStatusCode.Forbidden, forbiddenArchive.StatusCode);
+            using var forbiddenCurrent = await sourceReader.GetAsync($"/api/animales/{newAnimalId}");
+            Assert.Equal(HttpStatusCode.NotFound, forbiddenCurrent.StatusCode);
         });
     }
 

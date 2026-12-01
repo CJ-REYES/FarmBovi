@@ -41,6 +41,7 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
       db.lots.clear(),
       db.pastures.clear(),
       db.cattle.clear(),
+      db.alerts.clear(),
       db.outbox.clear(),
       db.syncConflicts.clear()
     ]);
@@ -77,6 +78,25 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
         deletedAt: null
       }
     ]);
+  });
+
+  it('muestra en la cronología solo los recordatorios del mismo expediente y rancho', async () => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    const date = '2026-11-10T09:30:00Z';
+    await db.cattle.put({ id, ranchId: RANCH_ID, arete: 'ALERTA-01', areteSiniiga: 'ALERTA-01',
+      raza: 'Angus', sexo: 'Hembra', gender: 'Hembra', estado: 'Activo', fechaIngreso: date, procedencia: 'PROPIO',
+      createdAt: date, updatedAt: date, syncStatus: 'synced' });
+    const reminder = { cattleId: id, ranchId: RANCH_ID, fecha: date, createdAt: date, updatedAt: date,
+      tipo: 'Sanidad', prioridad: 'Alta', leida: false, estado: 'Pendiente', syncStatus: 'synced' as const };
+    await db.alerts.bulkPut([
+      { ...reminder, id: 'alert-local', mensaje: 'Revisar la vacuna del expediente' },
+      { ...reminder, id: 'alert-foreign', ranchId: 'rancho-ajeno', mensaje: 'Recordatorio de otro rancho' },
+      { ...reminder, id: 'alert-deleted', deletedAt: date, mensaje: 'Recordatorio retirado' }
+    ]);
+
+    renderCattleApp(`/cattle/${id}`);
+    expect(await screen.findByText(/Revisar la vacuna del expediente · Pendiente/)).toBeInTheDocument();
+    expect(screen.queryByText(/Recordatorio de otro rancho|Recordatorio retirado/)).not.toBeInTheDocument();
   });
 
   it('muestra validaciones específicas al enviar el formulario incompleto', async () => {

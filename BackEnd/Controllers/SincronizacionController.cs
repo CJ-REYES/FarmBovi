@@ -146,7 +146,11 @@ public sealed partial class SincronizacionController(
             {
                 nameof(GenealogiaAnimal.IdPadre),
                 nameof(GenealogiaAnimal.IdMadre),
-                nameof(GenealogiaAnimal.Observaciones)
+                nameof(GenealogiaAnimal.Observaciones),
+                nameof(GenealogiaAnimal.FuentePadre),
+                nameof(GenealogiaAnimal.ObservacionesPadre),
+                nameof(GenealogiaAnimal.FuenteMadre),
+                nameof(GenealogiaAnimal.ObservacionesMadre)
             },
             [nameof(EventoReproductivo)] = new(StringComparer.OrdinalIgnoreCase)
             {
@@ -248,6 +252,10 @@ public sealed partial class SincronizacionController(
             return await BuildIdempotentResultAsync(existente, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
         }
 
+        if (entidadNormalizada == nameof(Pesaje) && operacionEstandar != "Eliminar" &&
+            ValidateManualWeighingPayload(payload) is { } weighingError)
+            return weighingError;
+
         if (operacionEstandar == "Crear")
         {
             return await ProcesarCreacionAsync(
@@ -270,6 +278,27 @@ public sealed partial class SincronizacionController(
             hashSolicitud,
             payload,
             ct);
+    }
+
+    private ActionResult? ValidateManualWeighingPayload(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return null;
+
+        foreach (var field in payload.EnumerateObject())
+        {
+            if (field.Name.Equals(nameof(Pesaje.OrigenPesaje), StringComparison.OrdinalIgnoreCase) &&
+                (field.Value.ValueKind != JsonValueKind.String ||
+                 !string.Equals(field.Value.GetString()?.Trim(), Pesaje.OrigenManual, StringComparison.OrdinalIgnoreCase)))
+                return this.ValidationError("Sync solo admite registros de peso medido con báscula. Revisa la procedencia del dato antes de reenviarlo.", "origenPesaje");
+
+            if (field.Value.ValueKind != JsonValueKind.Null &&
+                (field.Name.Equals(nameof(Pesaje.PesoEstimadoKg), StringComparison.OrdinalIgnoreCase) ||
+                 field.Name.Equals(nameof(Pesaje.PesoOrigenNoConfirmadoKg), StringComparison.OrdinalIgnoreCase) ||
+                 field.Name.Equals("peso", StringComparison.OrdinalIgnoreCase)))
+                return this.ValidationError("El valor indicado no acredita un peso de báscula. Conserva el dato original y verifica su procedencia.", field.Name);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -701,7 +730,6 @@ public sealed partial class SincronizacionController(
 
         var idRegistro = GetEntityPrimaryKeyGuid(entidadNormalizada, entidadNueva);
         var versionResultante = GetEntityVersion(entidadNueva);
-        var despuesJson = JsonSerializer.Serialize(entidadNueva, entidadNueva.GetType(), JsonOptions);
         var idCambio = Guid.NewGuid();
 
         // Diagnóstico explícito previo a guardar para evitar 409 opacos en duplicados de PK/Arete/Lote
@@ -721,23 +749,18 @@ public sealed partial class SincronizacionController(
             return await BuildIdempotentResultAsync(yaRegistrada, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
         }
 
-        db.Add(entidadNueva);
-        if (entidadNueva is Animal { IdPotrero: not null } animalConPotrero)
+        if (entidadNueva is MovimientoAnimal movement)
         {
-            db.MovimientosAnimales.Add(new MovimientoAnimal
-            {
-                IdAnimal = animalConPotrero.IdAnimal,
-                IdLoteDestino = animalConPotrero.IdLote,
-                IdPotreroDestino = animalConPotrero.IdPotrero,
-                Tipo = "Alta",
-                Fecha = animalConPotrero.FechaIngreso,
-                OrigenExterno = ProcedenciaAnimalCatalog.BuildMovementOriginSummary(
-                    animalConPotrero.Procedencia, animalConPotrero.ProcedenciaDetalle),
-                Motivo = "Registro inicial del animal",
-                IdAutor = idUsuarioJwt,
-                CreadoEn = ahora
-            });
+            var animal = await db.Animales.FirstOrDefaultAsync(a => a.IdAnimal == movement.IdAnimal &&
+                a.IdRancho == request.IdRancho && a.EliminadoEn == null, ct);
+            if (animal is null) return SyncRecordNotFound();
+            AnimalTraceability.ApplyDeclaredMovement(animal, movement);
         }
+
+        var despuesJson = JsonSerializer.Serialize(entidadNueva, entidadNueva.GetType(), JsonOptions);
+        db.Add(entidadNueva);
+        if (entidadNueva is Animal newAnimal)
+            AnimalTraceability.StageEntry(db, newAnimal, idUsuarioJwt, ahora);
         if (entidadNueva is Rancho nuevoRancho)
         {
             db.UsuarioRanchos.Add(new UsuarioRancho
@@ -974,7 +997,7 @@ public sealed partial class SincronizacionController(
                 return this.ValidationError("El payload debe ser un objeto JSON válido para Actualizar.", nameof(OperacionSyncRequest.Payload));
             }
 
-            var potreroAnterior = (existente as Animal)?.IdPotrero;
+            var previous = existente is Animal animalBefore ? AnimalTraceability.Position.From(animalBefore) : default;
             try
             {
                 ApplyPartialUpdate(existente, payload);
@@ -999,11 +1022,8 @@ public sealed partial class SincronizacionController(
                 return SyncEarTagUnavailable(request.IdOperacion, idRegistro);
             }
 
-            if (existente is Animal cambioUbicacion && potreroAnterior != cambioUbicacion.IdPotrero)
-            {
-                db.MovimientosAnimales.Add(FarmDomainValidationService.PastureMovement(
-                    cambioUbicacion, potreroAnterior, idUsuarioJwt, ahora));
-            }
+            if (existente is Animal updatedAnimal)
+                AnimalTraceability.StageUpdate(db, updatedAnimal, previous, idUsuarioJwt, ahora, request.FechaLocal);
         }
         else
         {
@@ -1023,6 +1043,8 @@ public sealed partial class SincronizacionController(
             }
 
             SetEntityDeletedAt(existente, ahora);
+            if (existente is Animal deactivatedAnimal)
+                AnimalTraceability.StageDeactivation(db, deactivatedAnimal, idUsuarioJwt, ahora);
             if (existente is Rancho ranchoEliminado)
             {
                 ranchoEliminado.Estado = "Inactivo";
@@ -1439,6 +1461,8 @@ public sealed partial class SincronizacionController(
         if (!AllowedUpdateProperties.TryGetValue(type.Name, out var whitelist))
             return;
 
+        var previousFather = (entity as GenealogiaAnimal)?.IdPadre;
+        var previousMother = (entity as GenealogiaAnimal)?.IdMadre;
         var createOnlyProperty = creating ? CreateOnlyProperties.GetValueOrDefault(type.Name) : null;
         var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanWrite && (whitelist.Contains(p.Name) || p.Name == createOnlyProperty))
@@ -1457,9 +1481,11 @@ public sealed partial class SincronizacionController(
 
         if (entity is GenealogiaAnimal gen)
         {
-            gen.Observaciones = string.IsNullOrWhiteSpace(gen.Observaciones)
-                ? null
-                : gen.Observaciones.Trim();
+            gen.Observaciones = GenealogiaService.NormalizeDocumentText(gen.Observaciones);
+            gen.FuentePadre = NormalizeGenealogyField(gen.FuentePadre, nameof(gen.FuentePadre), previousFather == gen.IdPadre);
+            gen.ObservacionesPadre = NormalizeGenealogyField(gen.ObservacionesPadre, nameof(gen.ObservacionesPadre), previousFather == gen.IdPadre);
+            gen.FuenteMadre = NormalizeGenealogyField(gen.FuenteMadre, nameof(gen.FuenteMadre), previousMother == gen.IdMadre);
+            gen.ObservacionesMadre = NormalizeGenealogyField(gen.ObservacionesMadre, nameof(gen.ObservacionesMadre), previousMother == gen.IdMadre);
         }
         else if (entity is EventoReproductivo er)
         {
@@ -1467,6 +1493,9 @@ public sealed partial class SincronizacionController(
             er.Resultado = string.IsNullOrWhiteSpace(er.Resultado) ? null : er.Resultado.Trim();
             er.Observaciones = string.IsNullOrWhiteSpace(er.Observaciones) ? null : er.Observaciones.Trim();
         }
+
+        string? NormalizeGenealogyField(string? value, string field, bool sameParent) =>
+            sameParent || seen.Contains(field) ? GenealogiaService.NormalizeDocumentText(value) : null;
     }
 
     private async Task<IActionResult?> ValidateEntityBelongsToRanchAsync(
@@ -1585,8 +1614,11 @@ public sealed partial class SincronizacionController(
 
             case MovimientoAnimal mov:
             {
-                if (isCreate && string.Equals(mov.Tipo, "CambioPotrero", StringComparison.OrdinalIgnoreCase))
+                mov.Tipo = mov.Tipo?.Trim() ?? string.Empty;
+                if (isCreate && mov.Tipo.Equals("CambioPotrero", StringComparison.OrdinalIgnoreCase))
                     return this.ValidationError("Registra la asignación de potrero en el expediente.", "tipo");
+                if (!FarmDomainValidationService.TiposMovimientoPermitidos.Contains(mov.Tipo))
+                    return this.ValidationError("El tipo de movimiento debe ser Alta, CambioInterno, Traslado, Venta o Baja.", "tipo");
                 mov.Fecha = ApiProblemResults.EnsureUtc(mov.Fecha);
                 if (mov.IdLoteOrigen.HasValue && mov.IdLoteDestino.HasValue &&
                     mov.IdLoteOrigen.Value != Guid.Empty && mov.IdLoteOrigen == mov.IdLoteDestino)
@@ -1963,6 +1995,13 @@ public sealed partial class SincronizacionController(
         gen.Observaciones = string.IsNullOrWhiteSpace(gen.Observaciones) ? null : gen.Observaciones.Trim();
         if (gen.Observaciones is not null && gen.Observaciones.Length > GenealogiaService.MaxObservacionesLength)
             return this.ValidationError($"Las observaciones no pueden exceder {GenealogiaService.MaxObservacionesLength} caracteres.", "observaciones");
+
+        var fatherDocumentError = GenealogiaService.ValidateDocument(gen.IdPadre, gen.FuentePadre, gen.ObservacionesPadre, "padre");
+        if (fatherDocumentError is not null)
+            return this.ValidationError(fatherDocumentError, "documentoPadre");
+        var motherDocumentError = GenealogiaService.ValidateDocument(gen.IdMadre, gen.FuenteMadre, gen.ObservacionesMadre, "madre");
+        if (motherDocumentError is not null)
+            return this.ValidationError(motherDocumentError, "documentoMadre");
 
         if (gen.IdPadre is { } padreId)
         {

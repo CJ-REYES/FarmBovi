@@ -4,7 +4,7 @@ import { DatabaseManager, LocalDatabaseLockedError, db } from '../lib/database/d
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../lib/database/schema';
-import type { AnimalPhotoType, StoredAnimalPhoto } from '../types/media';
+import type { AnimalPhotoType, PhotoDocumentation, StoredAnimalPhoto } from '../types/media';
 import type {
   BoviScaleEstimationStep,
   EstimacionPesoBoviScaleDto,
@@ -16,7 +16,7 @@ import { PhotoCaptureService, validatePhotoBlob } from './photo-capture.service'
 import { MediaSyncEngine } from './sync/media-sync.engine';
 import { WeighingService } from './weighing.service';
 
-export interface RequestBoviScaleEstimationInput {
+export interface RequestBoviScaleEstimationInput extends PhotoDocumentation {
   cattleId: string;
   /** Fotografía recién capturada/seleccionada (opcional si se pasa `existingMediaId`). */
   blob?: Blob;
@@ -24,6 +24,7 @@ export interface RequestBoviScaleEstimationInput {
   existingMediaId?: string;
   tipo?: AnimalPhotoType;
   nombreArchivo?: string;
+  fechaCaptura?: string;
   /** Reutilizar el mismo UUID al reintentar garantiza idempotencia en el backend .NET. */
   idSolicitud?: string;
   anguloCaptura?: string;
@@ -363,7 +364,11 @@ export const BoviScaleAnalysisService = {
           blob: input.blob,
           cattleId,
           tipo: input.tipo ?? 'BoviScaleVision',
-          nombreArchivo: input.nombreArchivo
+          nombreArchivo: input.nombreArchivo,
+          fechaCaptura: input.fechaCaptura,
+          origenFechaCaptura: input.origenFechaCaptura,
+          vistaCaptura: input.vistaCaptura,
+          condicionesCaptura: input.condicionesCaptura
         });
         resolvedMediaId = saved.photo.id;
         resolvedPhoto = saved.photo;

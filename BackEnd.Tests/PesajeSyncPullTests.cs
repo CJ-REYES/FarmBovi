@@ -121,6 +121,39 @@ public sealed class PesajeSyncPullTests
         Datos = data
     };
 
+    [Theory]
+    [InlineData("{\"pesoRealKg\":388.75,\"origenPesaje\":\"boviscale_ia\"}")]
+    [InlineData("{\"pesoRealKg\":388.75,\"OrigenPesaje\":\"historico_sin_verificar\"}")]
+    [InlineData("{\"pesoRealKg\":388.75,\"pesoEstimadoKg\":390}")]
+    [InlineData("{\"peso\":388.75}")]
+    public async Task PushPesaje_OrigenContradictorioNoPersistePesajeCambioNiRecibo(string weightJson)
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString("N"));
+        var (user, _, ranch, _, animal, _) = await SeedTwoRanchesAsync(db);
+        var controller = PushController(db, user);
+        var operation = Guid.NewGuid();
+        var weighing = Guid.NewGuid();
+        var fields = JsonSerializer.Deserialize<Dictionary<string, object?>>(weightJson)!;
+        fields["idAnimal"] = animal;
+        fields["fuenteBascula"] = "Báscula registrada en campo";
+        fields["fecha"] = "2026-11-22T09:00:00Z";
+        var result = await controller.RecibirOperacion(new OperacionSyncRequest
+        {
+            IdOperacion = operation,
+            IdRancho = ranch,
+            IdDispositivo = "device-a",
+            Entidad = "Pesaje",
+            IdRegistro = weighing,
+            Operacion = "Crear",
+            Payload = JsonSerializer.SerializeToElement(fields)
+        }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        Assert.False(await db.Pesajes.AnyAsync(x => x.IdPesaje == weighing));
+        Assert.False(await db.CambiosServidor.AnyAsync(x => x.IdOperacion == operation));
+        Assert.False(await db.RegistrosSyncServidor.AnyAsync(x => x.IdOperacion == operation));
+    }
+
     [Fact]
     public async Task PullPesaje_DosDispositivos_CrearActualizarEliminar_EntregaContratoCompletoYTombstone()
     {

@@ -37,6 +37,7 @@ public sealed class FarmDbContext(
     public DbSet<Rancho> Ranchos => Set<Rancho>();
     public DbSet<Usuario> Usuarios => Set<Usuario>();
     public DbSet<UsuarioRancho> UsuarioRanchos => Set<UsuarioRancho>();
+    public DbSet<InvitacionPersonalRancho> InvitacionesPersonalRancho => Set<InvitacionPersonalRancho>();
     public DbSet<MovimientoAnimal> MovimientosAnimales => Set<MovimientoAnimal>();
     public DbSet<Pesaje> Pesajes => Set<Pesaje>();
     public DbSet<Alimentacion> Alimentaciones => Set<Alimentacion>();
@@ -190,8 +191,9 @@ public sealed class FarmDbContext(
         ChangeTracker.Entries()
             .Where(e => IsSynchronizableEntity(e.Entity)
                      && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
-                     && (push is null || e.Entity is MovimientoAnimal && e.State == EntityState.Added &&
-                         push.Entidad == nameof(Animal)))
+                     && (push is null ||
+                         e.Entity is MovimientoAnimal && e.State == EntityState.Added && push.Entidad == nameof(Animal) ||
+                         e.Entity is Animal && e.State == EntityState.Modified && push.Entidad == nameof(MovimientoAnimal)))
             .ToList();
 
     private void EnqueueApiChangeRecord(EntityEntry entry, Guid idRancho, DateTime ahora)
@@ -414,6 +416,7 @@ public sealed class FarmDbContext(
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.ApplyConfiguration(new InvitacionPersonalRanchoConfiguration());
         modelBuilder.Entity<Usuario>(e =>
         {
             e.ToTable("Usuario", t =>
@@ -756,6 +759,10 @@ public sealed class FarmDbContext(
                     "CK_GenealogiaAnimal_ProgenitoresValidos",
                     "(`IdPadre` IS NOT NULL OR `IdMadre` IS NOT NULL) AND (`IdPadre` IS NULL OR `IdPadre` <> `IdAnimal`) AND (`IdMadre` IS NULL OR `IdMadre` <> `IdAnimal`) AND (`IdPadre` IS NULL OR `IdMadre` IS NULL OR `IdPadre` <> `IdMadre`)");
                 t.HasCheckConstraint("CK_GenealogiaAnimal_VersionRegistro_Positiva", "`VersionRegistro` >= 1");
+                t.HasCheckConstraint("CK_GenealogiaAnimal_DocumentoPadre",
+                    "`IdPadre` IS NOT NULL OR (`FuentePadre` IS NULL AND `ObservacionesPadre` IS NULL)");
+                t.HasCheckConstraint("CK_GenealogiaAnimal_DocumentoMadre",
+                    "`IdMadre` IS NOT NULL OR (`FuenteMadre` IS NULL AND `ObservacionesMadre` IS NULL)");
             });
             e.HasKey(x => x.IdGenealogia);
             e.Property(x => x.IdGenealogia).HasColumnType("char(36)").ValueGeneratedNever();
@@ -763,6 +770,10 @@ public sealed class FarmDbContext(
             e.Property(x => x.IdPadre).HasColumnType("char(36)");
             e.Property(x => x.IdMadre).HasColumnType("char(36)");
             e.Property(x => x.Observaciones).HasMaxLength(500);
+            e.Property(x => x.FuentePadre).HasMaxLength(250);
+            e.Property(x => x.ObservacionesPadre).HasMaxLength(500);
+            e.Property(x => x.FuenteMadre).HasMaxLength(250);
+            e.Property(x => x.ObservacionesMadre).HasMaxLength(500);
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();
             e.Property(x => x.VersionRegistro).IsConcurrencyToken();
@@ -797,6 +808,9 @@ public sealed class FarmDbContext(
             e.Property(x => x.RutaArchivo).HasMaxLength(500).IsRequired();
             e.Property(x => x.Estado).HasMaxLength(30).IsRequired();
             e.Property(x => x.FechaCaptura).IsRequired();
+            e.Property(x => x.OrigenFechaCaptura).HasMaxLength(10);
+            e.Property(x => x.VistaCaptura).HasMaxLength(100);
+            e.Property(x => x.CondicionesCaptura).HasMaxLength(500);
             e.Property(x => x.FechaCarga).IsRequired();
             e.Property(x => x.IdAutor).HasColumnType("char(36)").IsRequired();
             e.Property(x => x.ActualizadoEn).HasPrecision(6).IsRequired();

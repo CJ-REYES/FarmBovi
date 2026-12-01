@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 
 namespace FarmBovi.Api.DTOs;
 
@@ -130,6 +131,14 @@ public sealed class MovimientoAnimalResponseDto
     public long VersionRegistro { get; set; }
     public DateTime? EliminadoEn { get; set; }
 }
+
+public sealed record HechoHistoricoTrasladoDto(
+    Guid IdRancho,
+    string Entidad,
+    Guid IdRegistro,
+    long Version,
+    DateTime OcurrioEn,
+    JsonElement? Datos);
 
 public sealed class TrasladoAnimalRanchoDto
 {

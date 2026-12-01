@@ -25,7 +25,7 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 
 ### Sobre de la clave del navegador
 
-`POST /api/auth/local-storage-key` depende de una sesión activa vinculada a un dispositivo. `{}` crea una clave aleatoria, `{ "envelope": "…" }` reabre un sobre y `{ "dataKey": "…" }` vincula una clave previamente creada offline. El cuerpo exitoso contiene `envelope` y `dataKey` (32 bytes codificados en Base64) bajo `Cache-Control: no-store`. Un sobre de otro usuario o dispositivo devuelve `400`. `POST /api/auth/revalidate` incluye `expiraEn` con la expiración del JWT en UTC.
+`POST /api/auth/local-storage-key` depende de una sesión activa vinculada a un dispositivo. `{}` crea una clave aleatoria, `{ "envelope": "…" }` reabre un sobre y `{ "dataKey": "…" }` protege una clave local que el cliente ya posee. El cuerpo exitoso contiene `envelope` y `dataKey` (32 bytes codificados en Base64) bajo `Cache-Control: no-store`. Un sobre que el servicio no puede abrir devuelve `400 LOCAL_STORAGE_ENVELOPE_UNAVAILABLE` tanto si cambió el material del anillo como si el sobre pertenece a otra cuenta o dispositivo. Si falla la protección de un nuevo sobre, devuelve `503 LOCAL_STORAGE_PROTECTION_UNAVAILABLE`. `POST /api/auth/revalidate` incluye `expiraEn` con la expiración del JWT en UTC.
 
 ## 2. Semántica de Códigos HTTP
 
@@ -83,7 +83,8 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 
   La consulta devuelve `versionRegistro` y el GET individual publica la misma versión entre comillas en `ETag`. La PWA envía esa versión en `If-Match` al modificar o revocar una membresía. La API vuelve a comprobar la autorización y la versión en la transacción. Ante `412 Precondition Failed`, consulta el estado actual y decide si corresponde repetir la acción. Los clientes existentes pueden conservar sus solicitudes sin esta cabecera.
 
-  En Ranchos, el botón **Membresías** permite consultar, cambiar el rol, revocar o reactivar una membresía con sesión online de administrador. El selector de cuentas existentes usa el catálogo que `GET /api/usuarios` autoriza para esa sesión. El servidor aplica la regla de vinculación descrita arriba. Los perfiles de exmiembros fuera del catálogo aparecen por UUID de usuario. La revocación en esta pantalla solo afecta a la membresía en ese rancho.
+  En Ranchos, **Personal del rancho** permite administrar permisos, retirar acceso y restablecerlo con sesión online de administrador. El selector consulta `GET /api/personal-rancho/{idRancho}/elegibles`, que aplica la regla de vinculación al rancho concreto. Los perfiles de exmiembros fuera del catálogo aparecen por UUID. Las mutaciones afectan a la membresía del rancho.
+- **Invitaciones de personal.** El administrador genera un código con `POST /api/personal-rancho/{idRancho}/invitaciones` y el cuerpo `{ correo, rol }`. La respuesta `201` entrega el código una vez para compartirlo por un canal privado. El servidor guarda su hash, el destinatario, el rol y la vigencia de siete días. `GET` en la misma ruta lista las invitaciones pendientes. `DELETE /api/personal-rancho/{idRancho}/invitaciones/{idInvitacion}` cancela el código. La cuenta destinataria consulta y acepta explícitamente con `POST /api/personal-rancho/invitaciones/consultar` y `POST /api/personal-rancho/invitaciones/aceptar`, enviando `{ codigo }`. La aceptación verifica la autoridad vigente del emisor y la versión esperada de la membresía. Repetir una aceptación devuelve el mismo resultado y deja intacto el permiso vigente.
 - Tras una baja, las peticiones al rancho rechazadas por ámbito reciben `403` en listados por rancho, Push, Pull y consulta del recibo propio. Las rutas REST que direccionan un recurso concreto por UUID responden `404`. El JWT previo conserva su sesión y el acceso autorizado a otros ranchos. Una degradación a un rol de lectura conserva las lecturas del rancho y retira los permisos de escritura.
 - **Último administrador efectivo.** Cuenta un rol administrativo reconocido si la cuenta y la membresía están activas y la membresía carece de fecha de baja. Una mutación que retire al último devuelve `409 LAST_ACTIVE_RANCH_ADMIN`. Para un relevo, confirma la promoción del sustituto antes de retirar al administrador saliente. La API no ofrece una operación autorizada de desactivación global de cuentas.
 - Las mutaciones de membresía y el cierre del rancho por REST o Push comparten una transacción `READ COMMITTED` con bloqueos de filas. El orden es cuentas involucradas por UUID y después rancho. Se comprueba la autorización con el bloqueo adquirido. El cierre guarda la baja del rancho y de la membresía del actor en la misma transacción. Ante un deadlock o espera agotada, la transacción se descarta y la API devuelve `503 RANCH_ADMIN_LOCK_CONTENTION` con `Retry-After: 1`. El cliente puede reintentar la solicitud completa.
@@ -93,14 +94,19 @@ La PWA solo envía credenciales al origen de la API configurada por `VITE_API_BA
 - **Lotes ganaderos:** `/api/lotes` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Potreros físicos:** Push en `POST /api/sync/operaciones` con entidad `Potrero` y Pull en `GET /api/sync/cambios?entidad=pastures&idRancho={uuid}`. Cada potrero pertenece a un rancho, con nombre, referencia opcional y estado. `Animal.idPotrero` es una asignación independiente de `Animal.idLote`.
 - **Movimientos:** `/api/movimientos-animales` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`, traslados entre ranchos)
+  Un traslado exige administración efectiva en origen y destino. El origen conserva las consultas de sus propios movimientos. El acceso al expediente vigente y a sus referencias privadas se resuelve por el ámbito actual del animal.
 - **Alimentación:** `/api/alimentacion` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Sanidad:** `/api/eventos-sanitarios` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Tratamientos:** `/api/tratamientos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Recordatorios / Alertas:** `/api/recordatorios` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
+  El listado acepta `idAnimal` junto a `idRancho` e incluye asociaciones directas y asociaciones acreditadas por tratamiento. Conserva el estado, la fecha y las comprobaciones de ámbito de la consulta ordinaria.
 - **Reproducción:** `/api/eventos-reproductivos` (`GET`, `GET /{id:guid}`, `POST`, `PUT /{id:guid}`, `DELETE /{id:guid}`)
 - **Genealogía:** `/api/genealogia` (`GET`, `POST`, `GET /{idGenealogia:guid}`, `PUT /{idGenealogia:guid}`, `DELETE /{idGenealogia:guid}`, consultas de padres/descendientes/árbol)
+  Cada vínculo admite `fuentePadre`, `observacionesPadre`, `fuenteMadre` y `observacionesMadre` para su progenitor correspondiente. `observaciones` conserva el texto general del registro, incluidos los valores históricos.
 - **Multimedia:** `/api/media/archivos` (subida, listado, metadata, contenido protegido con autorización y borrado) + `/api/media/{**ruta}` (únicamente avatares públicos de perfil).
 - **BoviScale:** `POST /api/boviscale/estimaciones` y `GET /api/boviscale/estimaciones/{idSolicitud:guid}`.
+
+La subida y consulta de multimedia conservan `fechaCaptura`, `origenFechaCaptura`, `vistaCaptura` y `condicionesCaptura`. `captura` exige la fecha real de cámara. `registro` identifica la fecha de incorporación del archivo. Los metadatos ausentes quedan sin valor. La asociación con el expediente se valida al subir y al consultar.
 
 Para confirmar la baja de una subida con resultado incierto, `POST /api/media/archivos` admite el formulario multipart `confirmarBaja=true` con `idArchivo` y las referencias originales de rancho, animal y entidad, sin parte `archivo`. La API exige los mismos permisos de escritura de la subida. Devuelve `200` con el mismo UUID, `estado: Eliminado` y `eliminadoEn`. Si la subida ya se guardó, retira su binario. Si sigue en curso, la baja registrada impide que una subida tardía vuelva a publicar la foto. Repetir el formulario conserva la versión de la baja. Una colisión fuera del ámbito autorizado conserva el error genérico del identificador.
 
@@ -113,6 +119,28 @@ Todos los endpoints de sincronización viven en un único controlador unificado 
 ### 4.1 Push Transaccional Idempotente — `POST /api/sync/operaciones`
 
 El cuerpo está limitado a 128 KiB. Crear y actualizar aceptan las propiedades de negocio de sus listas por entidad. Las relaciones de identidad de los registros sanitarios, movimientos, pesajes, genealogía, tratamientos y reproducción se fijan al crear. Claves, ámbito, autor, versiones, timestamps de auditoría, resultado del modelo y origen del pesaje se controlan en el servidor. Los campos fuera de lista se descartan para conservar la compatibilidad con la Outbox previa. Las claves JSON repetidas o los valores incompatibles reciben `400`. Eliminar no modifica campos del payload. Una colisión global devuelve un conflicto genérico sin datos previos.
+
+En `Pesaje`, Push admite `pesoRealKg` para el flujo manual y permite declarar `origenPesaje: "manual"`. Un origen contradictorio, un valor estimado o ambiguo y el alias indeterminado `peso` devuelven `400` antes de guardar un cambio o recibo. La PWA preserva la operación antigua pendiente para resolución y solo convierte un alias si su declaración manual y su valor son compatibles. Pull distingue el resultado manual, la estimación del proveedor y la procedencia histórica sin acreditar. Los indicadores de báscula usan exclusivamente el dato real manual.
+
+Las ediciones de `Animal` pueden incluir el desfase UTC en `fechaLocal`. Esto permite relacionar la fecha civil de salida con el momento registrado incluso cuando sus días UTC difieren. El recibo, el cambio del animal y sus movimientos se guardan juntos.
+
+#### Diagnóstico de trayectorias históricas incompletas
+
+En una copia de lectura autorizada, esta consulta identifica expedientes con recibos de Push y sin movimientos vigentes. Filtra por el UUID del rancho de esa copia.
+
+```sql
+SELECT r.IdRegistro, MIN(r.VersionResultante) AS PrimeraVersion,
+       MAX(r.VersionResultante) AS UltimaVersion, COUNT(*) AS Recibos
+FROM RegistroSyncServidor AS r
+WHERE r.Entidad = 'Animal' AND r.IdRancho = ?
+  AND NOT EXISTS (
+    SELECT 1 FROM MovimientoAnimal AS m
+    WHERE m.IdAnimal = r.IdRegistro AND m.EliminadoEn IS NULL
+  )
+GROUP BY r.IdRegistro;
+```
+
+Para cada candidato, coteja versiones y `IdOperacion` con `CambioServidor` en el mismo rancho. Conserva las instantáneas `Antes` y `Despues`, las referencias verificadas y cualquier movimiento ya existente. Una alta con fecha de ingreso y lote documentados puede acreditar el inicio. Un cambio posterior requiere evidencia del origen, destino y fecha efectiva. `AplicadoEn` acredita el momento de recepción del servidor. Si faltan datos o se contradicen, registra el tramo como desconocido. La PWA muestra esta limitación y excluye del cálculo las dietas de pertenencia indeterminada. Cualquier reconstrucción requiere una autorización posterior y una comparación contra los hechos ya presentes antes de escribir.
 
 **Request canónico (`OperacionSyncRequest`):**
 ```json

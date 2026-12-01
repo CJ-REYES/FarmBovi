@@ -23,7 +23,10 @@ public sealed record ArchivoMultimediaDto(
     DateTime FechaCarga,
     DateTime CreadoEn,
     long VersionRegistro,
-    DateTime? EliminadoEn);
+    DateTime? EliminadoEn,
+    string? OrigenFechaCaptura = null,
+    string? VistaCaptura = null,
+    string? CondicionesCaptura = null);
 
 public sealed class UploadArchivoMultimediaForm
 {
@@ -48,4 +51,13 @@ public sealed class UploadArchivoMultimediaForm
     public string? ChecksumSha256 { get; set; }
 
     public DateTime? FechaCaptura { get; set; }
+
+    [MaxLength(10)]
+    public string? OrigenFechaCaptura { get; set; }
+
+    [MaxLength(100)]
+    public string? VistaCaptura { get; set; }
+
+    [MaxLength(500)]
+    public string? CondicionesCaptura { get; set; }
 }

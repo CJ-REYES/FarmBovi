@@ -118,6 +118,10 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
           { ...member, idUsuarioRancho: otherRanchId, idRancho: otherRanchId, rol: 'Vaquero' }]);
       }
       if (method === 'GET' && path === '/api/usuarios') return Response.json(profiles);
+      if (method === 'GET' && path === `/api/personal-rancho/${ranchId}/elegibles`) {
+        return Response.json(newMembership ? [] : [profiles[2]]);
+      }
+      if (method === 'GET' && path === `/api/personal-rancho/${ranchId}/invitaciones`) return Response.json([]);
       if (path.startsWith('/api/usuario-ranchos')) {
         const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
         writes.push({ method, path, body, version: new Headers(init?.headers).get('If-Match') });
@@ -143,19 +147,19 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
 
     render(<MemoryRouter><CattleProvider><RanchesPage /></CattleProvider></MemoryRouter>);
     expect(await screen.findByText('Valle')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Membresías de Valle' })).not.toBeInTheDocument();
-    await user.click(await screen.findByRole('button', { name: 'Membresías de Monte' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Membresías del rancho' });
+    expect(screen.queryByRole('button', { name: 'Administrar personal de Valle' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Administrar personal de Monte' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Personal del rancho' });
     const operatorRow = (await within(dialog).findByText('Operador de Monte')).closest('li')!;
     expect(within(dialog).queryByText('Activa · Vaquero')).not.toBeInTheDocument();
     await user.selectOptions(within(operatorRow).getByLabelText('Rol'), 'Veterinario');
     await user.click(within(operatorRow).getByRole('button', { name: 'Guardar rol' }));
     expect(await within(operatorRow).findByText('Activa · Veterinario')).toBeInTheDocument();
-    await user.click(within(operatorRow).getByRole('button', { name: 'Revocar' }));
+    await user.click(within(operatorRow).getByRole('button', { name: 'Retirar acceso' }));
     expect(writes).toHaveLength(1);
-    await user.click(within(operatorRow).getByRole('button', { name: 'Confirmar revocación' }));
+    await user.click(within(operatorRow).getByRole('button', { name: 'Confirmar retiro' }));
     expect(await within(operatorRow).findByText('Inactiva · Veterinario')).toBeInTheDocument();
-    await user.click(within(operatorRow).getByRole('button', { name: 'Reactivar' }));
+    await user.click(within(operatorRow).getByRole('button', { name: 'Restablecer acceso' }));
     expect(await within(operatorRow).findByText('Activa · Veterinario')).toBeInTheDocument();
 
     const linkForm = within(dialog).getByRole('heading', { name: 'Vincular una cuenta existente' }).closest('form')!;
@@ -173,8 +177,8 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     expect(await within(dialog).findByText('Inactiva · Veterinario')).toBeInTheDocument();
 
     const ownerRow = within(dialog).getByText('Dueña (tú)').closest('li')!;
-    await user.click(within(ownerRow).getByRole('button', { name: 'Revocar' }));
-    await user.click(within(ownerRow).getByRole('button', { name: 'Confirmar revocación' }));
+    await user.click(within(ownerRow).getByRole('button', { name: 'Retirar acceso' }));
+    await user.click(within(ownerRow).getByRole('button', { name: 'Confirmar retiro' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('El rancho requiere un administrador activo.');
     expect(within(ownerRow).getByText('Activa · Propietario')).toBeInTheDocument();
     expect(writes).toEqual([
@@ -190,6 +194,6 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
       { method: 'DELETE', path: `/api/usuario-ranchos/${ownerId}`, version: '"1"' }
     ]);
     expect(await db.outbox.count()).toBe(0);
-    expect(fetchMock.mock.calls.every(([input]) => /\/api\/(usuario-ranchos|usuarios)/.test(String(input)))).toBe(true);
+    expect(fetchMock.mock.calls.every(([input]) => /\/api\/(usuario-ranchos|usuarios|personal-rancho)/.test(String(input)))).toBe(true);
   });
 });

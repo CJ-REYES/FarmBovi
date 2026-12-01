@@ -268,7 +268,12 @@ public sealed class MySqlIntegrationTests
             Assert.Equal(1, concResults.Count(r => r is ConflictObjectResult));
 
             await using var verifyDb = MySqlTestHelper.CreateContext(connStr);
-            Assert.Equal(2, await verifyDb.CambiosServidor.CountAsync());
+            var publishedChanges = await verifyDb.CambiosServidor.AsNoTracking().ToListAsync();
+            Assert.Equal(3, publishedChanges.Count);
+            Assert.Equal(2, publishedChanges.Count(change => change.Entidad == nameof(Animal) && change.IdRegistro == animalId));
+            var movementChange = Assert.Single(publishedChanges, change => change.Entidad == nameof(MovimientoAnimal));
+            Assert.Equal((await verifyDb.MovimientosAnimales.SingleAsync(move => move.IdAnimal == animalId)).IdMovimiento,
+                movementChange.IdRegistro);
         }
         finally
         {

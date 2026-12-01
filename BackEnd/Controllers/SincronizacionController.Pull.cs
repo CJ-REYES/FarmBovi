@@ -548,7 +548,12 @@ public sealed partial class SincronizacionController
             ["idPadre"] = padreId,
             ["padreId"] = padreId,
             ["idMadre"] = madreId,
-            ["madreId"] = madreId
+            ["madreId"] = madreId,
+            ["fuentePadre"] = padreId is null ? null : PullTryGetStringAny(source, "FuentePadre", "fuentePadre"),
+            ["observacionesPadre"] = padreId is null ? null : PullTryGetStringAny(source, "ObservacionesPadre", "observacionesPadre"),
+            ["fuenteMadre"] = madreId is null ? null : PullTryGetStringAny(source, "FuenteMadre", "fuenteMadre"),
+            ["observacionesMadre"] = madreId is null ? null : PullTryGetStringAny(source, "ObservacionesMadre", "observacionesMadre"),
+            ["idAutor"] = PullTryGetStringAny(source, "IdAutor", "idAutor")
         };
 
         if (PullTryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones"))

@@ -1,6 +1,7 @@
 using System.Data;
 using System.Security.Claims;
 using FarmBovi.Api.Data;
+using FarmBovi.Api.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -192,23 +193,25 @@ public sealed class RanchAccessService(FarmDbContext db)
         if (targetUserId == actorId)
             return true;
 
-        if (!await IsActiveAccountAsync(targetUserId, ct))
-            return false;
+        return await AssignableAccounts(actorId, targetRanchId).AnyAsync(user => user.IdUsuario == targetUserId, ct);
+    }
 
-        var adminRanchIds = await AdminRanchIds(actorId).Distinct().ToListAsync(ct);
-        var targetActiveRanchIds = await MembershipRanchIds(targetUserId).Distinct().ToListAsync(ct);
+    public IQueryable<Usuario> EligibleNewMembershipAccounts(Guid actorId, Guid targetRanchId) =>
+        AssignableAccounts(actorId, targetRanchId).Where(user =>
+            AdminRanchIds(actorId).Contains(targetRanchId) &&
+            !db.UsuarioRanchos.Any(member => member.IdUsuario == user.IdUsuario && member.IdRancho == targetRanchId));
 
-        // Si el usuario objetivo tiene membresía activa en cualquier rancho fuera del control del actor -> denegar.
-        if (targetActiveRanchIds.Any(id => !adminRanchIds.Contains(id)))
-            return false;
-
-        // Si ya pertenece al menos a un rancho administrado por el actor -> permitido.
-        if (targetActiveRanchIds.Count > 0)
-            return true;
-
-        // Si no tiene membresías activas en otros ranchos, solo permitir si fue miembro histórico de ESTE mismo rancho.
-        return await db.UsuarioRanchos.AsNoTracking()
-            .AnyAsync(ur => ur.IdUsuario == targetUserId && ur.IdRancho == targetRanchId, ct);
+    private IQueryable<Usuario> AssignableAccounts(Guid actorId, Guid targetRanchId)
+    {
+        var adminRanches = AdminRanchIds(actorId);
+        var activeMemberships = from member in db.UsuarioRanchos
+                                join ranch in db.Ranchos on member.IdRancho equals ranch.IdRancho
+                                where member.FechaBaja == null && member.Estado.ToLower() == "activo" && ranch.EliminadoEn == null
+                                select member;
+        return db.Usuarios.AsNoTracking().Where(user => user.Estado.ToLower() == "activo" &&
+            !activeMemberships.Any(member => member.IdUsuario == user.IdUsuario && !adminRanches.Contains(member.IdRancho)) &&
+            (activeMemberships.Any(member => member.IdUsuario == user.IdUsuario) ||
+             db.UsuarioRanchos.Any(member => member.IdUsuario == user.IdUsuario && member.IdRancho == targetRanchId)));
     }
 
     /// <summary>Indica si el rancho conserva al menos otro administrador activo distinto de la membresía indicada.</summary>

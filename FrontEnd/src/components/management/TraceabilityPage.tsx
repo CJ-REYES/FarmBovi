@@ -40,6 +40,8 @@ import {
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import { useIsOnline } from '../../hooks/useSyncStatus';
 import { useSharedCattle } from '../../hooks/useCattle';
+import { movementsApi } from '../../lib/api';
+import type { HechoHistoricoTrasladoDto } from '../../types/movement';
 import EmptyState from '../ui/EmptyState';
 import MovementFormModal from './MovementFormModal';
 import RanchTransferModal from './RanchTransferModal';
@@ -54,6 +56,86 @@ function formatDateTimeDisplay(raw: string): string {
     hour: '2-digit',
     minute: '2-digit'
   });
+}
+
+const HISTORY_ENTITY_LABELS: Record<HechoHistoricoTrasladoDto['entidad'], string> = {
+  MovimientoAnimal: 'Movimiento',
+  Pesaje: 'Pesaje',
+  Alimentacion: 'Alimentación',
+  EventoSanitario: 'Evento sanitario',
+  Tratamiento: 'Tratamiento',
+  EventoReproductivo: 'Evento reproductivo'
+};
+
+function describeArchivedFact(fact: HechoHistoricoTrasladoDto): string | null {
+  const data = fact.datos;
+  if (!data) return null;
+
+  if (fact.entidad === 'Pesaje') {
+    if (typeof data.pesoRealKg === 'number') return `${data.pesoRealKg} kg de peso real`;
+    if (typeof data.pesoEstimadoKg === 'number') return `${data.pesoEstimadoKg} kg de peso estimado`;
+    if (typeof data.pesoOrigenNoConfirmadoKg === 'number')
+      return `${data.pesoOrigenNoConfirmadoKg} kg de origen sin confirmar`;
+  }
+  if (fact.entidad === 'Alimentacion' && typeof data.cantidad === 'number')
+    return [data.alimento, data.cantidad, data.unidad].filter(value => value != null).join(' ');
+  if (fact.entidad === 'Tratamiento') return typeof data.producto === 'string' ? data.producto : null;
+  if (fact.entidad === 'MovimientoAnimal' && typeof data.tipo === 'string')
+    return [MOVEMENT_TYPE_LABELS[data.tipo as MovementType] ?? data.tipo, data.motivo]
+      .filter(value => typeof value === 'string' && value).join(' · ');
+
+  return typeof data.tipo === 'string' ? data.tipo : null;
+}
+
+function TransferHistory({ isOnline, ranches }: { isOnline: boolean; ranches: RanchOption[] }) {
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<HechoHistoricoTrasladoDto[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!open || !isOnline) return;
+    const controller = new AbortController();
+    void movementsApi.getTransferHistory(controller.signal).then(
+      items => { if (!controller.signal.aborted) setHistory(items); },
+      () => { if (!controller.signal.aborted) setError(true); }
+    );
+    return () => controller.abort();
+  }, [open, isOnline]);
+
+  return (
+    <details
+      className="rounded-xl border border-border-light bg-surface-white px-4 py-3"
+      onToggle={event => {
+        setHistory(null);
+        setError(false);
+        setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary className="cursor-pointer font-semibold text-brand-forest">
+        Historial de traslados del rancho de origen
+      </summary>
+      {open && (!isOnline ? <p className="mt-2 text-sm">Conéctate para consultar el historial.</p>
+        : error ? <p role="alert" className="mt-2 text-sm">No se pudo consultar el historial.</p>
+        : history === null ? <p role="status" className="mt-2 text-sm">Cargando historial…</p>
+        : history.length === 0 ? <p className="mt-2 text-sm">No hay hechos de traslados registrados.</p>
+        : <ul className="mt-2 divide-y divide-border-light">
+            {history.map(fact => {
+              const ranch = ranches.find(entry => entry.id === fact.idRancho);
+              const eventDate = fact.datos?.fecha ?? fact.datos?.inicio ?? fact.datos?.fechaInicio;
+              const animalId = fact.datos?.idAnimal;
+              return (
+                <li key={`${fact.idRancho}-${fact.idRegistro}-${fact.version}`} className="py-2 text-sm">
+                  <div className="font-semibold text-brand-forest">{HISTORY_ENTITY_LABELS[fact.entidad]}</div>
+                  <div>{ranch?.nombre ?? fact.idRancho} · {formatDateTimeDisplay(
+                    typeof eventDate === 'string' ? eventDate : fact.ocurrioEn
+                  )}</div>
+                  {typeof animalId === 'string' && <div>Bovino {animalId}</div>}
+                  <div>{describeArchivedFact(fact) ?? 'Detalle histórico sin evidencia disponible.'}</div>
+                </li>
+              );
+            })}
+          </ul>)}
+    </details>
+  );
 }
 
 function renderSyncBadge(syncStatus: Movement['syncStatus']) {
@@ -453,6 +535,8 @@ export default function TraceabilityPage() {
           </button>
         </div>
       </header>
+
+      <TransferHistory isOnline={isOnline} ranches={ranches} />
 
       {apiWarning && isOnline && (
         <div

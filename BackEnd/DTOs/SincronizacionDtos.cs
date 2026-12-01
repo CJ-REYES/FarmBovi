@@ -37,7 +37,7 @@ public sealed class OperacionSyncRequest
 
     public long? VersionBase { get; set; }
 
-    public DateTime? FechaLocal { get; set; }
+    public DateTimeOffset? FechaLocal { get; set; }
 
     public JsonElement Payload { get; set; }
 }

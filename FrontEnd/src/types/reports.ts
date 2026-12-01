@@ -120,6 +120,8 @@ export interface FeedingReportSummary {
   porLote: number;
   porAnimal: number;
   totalCantidadKg: number;
+  cantidadesPorUnidad: { unidad: string | null; cantidad: number }[];
+  registrosSinPertenenciaDemostrada: number;
   porAlimento: DistributionItem[];
 }
 

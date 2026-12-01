@@ -10,6 +10,7 @@ import {
   PHOTO_CAPTURE_LIMITS,
   type AnimalPhotoType,
   type PhotoStorageSummary,
+  type PhotoDocumentation,
   type StoredAnimalPhoto
 } from '../types/media';
 import { CattleService } from './cattle.service';
@@ -21,11 +22,12 @@ export interface PhotoValidationResult {
   error?: string;
 }
 
-export interface SaveAnimalPhotoInput {
+export interface SaveAnimalPhotoInput extends PhotoDocumentation {
   blob: Blob;
   cattleId: string;
   tipo: AnimalPhotoType;
   nombreArchivo?: string;
+  fechaCaptura?: string;
 }
 
 export interface SaveAnimalPhotoResult {
@@ -265,6 +267,9 @@ export const PhotoCaptureService = {
       proximoIntentoSubida: local.proximoIntentoSubida ?? null,
       errorSubidaPermanente: Boolean(local.errorSubidaPermanente),
       fechaCaptura: local.fechaCaptura,
+      origenFechaCaptura: local.origenFechaCaptura,
+      vistaCaptura: local.vistaCaptura,
+      condicionesCaptura: local.condicionesCaptura,
       syncStatus: local.syncStatus,
       deletedAt: local.deletedAt ?? null
     };
@@ -371,6 +376,10 @@ export const PhotoCaptureService = {
       cattleId: animal.id,
       ranchId: animal.idRancho,
       nombreArchivo: input.nombreArchivo || defaultName,
+      fechaCaptura: input.fechaCaptura,
+      origenFechaCaptura: input.origenFechaCaptura,
+      vistaCaptura: input.vistaCaptura,
+      condicionesCaptura: input.condicionesCaptura,
       crearTrabajoPesaje: false
     });
     if (!isCurrent()) throw new LocalDatabaseLockedError();

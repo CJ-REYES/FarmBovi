@@ -354,6 +354,9 @@ async function uploadLocalMediaItem(
     appendMediaIdentity(formData, item, resolvedRanchId);
     formData.append('nombreArchivo', fileName);
     if (item.fechaCaptura) formData.append('fechaCaptura', item.fechaCaptura);
+    if (item.origenFechaCaptura) formData.append('origenFechaCaptura', item.origenFechaCaptura);
+    if (item.vistaCaptura) formData.append('vistaCaptura', item.vistaCaptura);
+    if (item.condicionesCaptura) formData.append('condicionesCaptura', item.condicionesCaptura);
 
     if (!isCurrent()) return 'duplicate_skipped';
     try {
@@ -385,6 +388,10 @@ async function uploadLocalMediaItem(
           extension: uploaded.extension ?? item.extension ?? null,
           estadoRemoto: uploaded.estado ?? 'Disponible',
           fechaCarga: uploaded.fechaCarga ?? uploaded.creadoEn ?? confirmedAt,
+          fechaCaptura: uploaded.fechaCaptura || item.fechaCaptura,
+          origenFechaCaptura: uploaded.origenFechaCaptura ?? item.origenFechaCaptura,
+          vistaCaptura: uploaded.vistaCaptura ?? item.vistaCaptura,
+          condicionesCaptura: uploaded.condicionesCaptura ?? item.condicionesCaptura,
           checksumSha256: uploaded.checksumSha256 ?? item.checksumSha256 ?? null,
           tamanoBytes: uploaded.tamanoBytes || item.tamanoBytes,
           estadoArchivo: 'subido',
@@ -750,6 +757,9 @@ export const MediaSyncEngine = {
             proximoIntentoSubida: null,
             errorSubidaPermanente: false,
             fechaCaptura: remote.fechaCaptura || existing?.fechaCaptura || now,
+            origenFechaCaptura: remote.origenFechaCaptura ?? existing?.origenFechaCaptura,
+            vistaCaptura: remote.vistaCaptura ?? existing?.vistaCaptura,
+            condicionesCaptura: remote.condicionesCaptura ?? existing?.condicionesCaptura,
             createdAt: remote.creadoEn || existing?.createdAt || now,
             updatedAt: now,
             syncStatus: 'synced',

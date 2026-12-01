@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
@@ -12,6 +13,13 @@ namespace FarmBovi.Api.Controllers;
 [RanchScope(RanchResource.MovimientoAnimal)]
 public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValidationService validator) : ControllerBase
 {
+    private static readonly JsonSerializerOptions HistoryJson = new(JsonSerializerDefaults.Web);
+    private static readonly string[] ArchivedEntities =
+    [
+        nameof(MovimientoAnimal), nameof(Pesaje), nameof(Alimentacion), nameof(EventoSanitario),
+        nameof(Tratamiento), nameof(EventoReproductivo)
+    ];
+
     [HttpGet]
     [ProducesResponseType(typeof(List<MovimientoAnimalResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -33,6 +41,53 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
 
         var items = await query.OrderBy(m => m.Fecha).ToListAsync(ct);
         return Ok(items.Select(ToResponseDto).ToList());
+    }
+
+    [HttpGet("historial-traslados")]
+    [ProducesResponseType(typeof(List<HechoHistoricoTrasladoDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<List<HechoHistoricoTrasladoDto>>> GetTransferHistory(
+        [FromServices] RanchAccessService access,
+        [FromQuery] Guid? idRancho = null,
+        CancellationToken ct = default)
+    {
+        var changes = db.CambiosServidor.AsNoTracking();
+        var activeRanches = access.ActiveRanchIds(RanchAccessService.GetUserId(User) ?? Guid.Empty);
+        var retired = changes.Where(x => x.Operacion == "RetirarAmbito" && ArchivedEntities.Contains(x.Entidad) &&
+            activeRanches.Contains(x.IdRancho));
+        if (idRancho is { } ranchId && ranchId != Guid.Empty)
+            retired = retired.Where(x => x.IdRancho == ranchId);
+        var items = await retired.OrderByDescending(x => x.OcurrioEn).ThenBy(x => x.IdCambio)
+            .Select(x => new
+            {
+                x.IdRancho, x.Entidad, x.IdRegistro, x.Version, x.OcurrioEn,
+                Snapshot = x.Antes ?? changes.Where(prior => prior.IdRancho == x.IdRancho &&
+                        prior.Entidad == x.Entidad && prior.IdRegistro == x.IdRegistro && prior.Version < x.Version &&
+                        prior.Operacion != "RetirarAmbito")
+                    .OrderByDescending(prior => prior.Version)
+                    .Select(prior => prior.Datos ?? prior.Despues).FirstOrDefault()
+            }).ToListAsync(ct);
+
+        return Ok(items.Select(x => new HechoHistoricoTrasladoDto(
+            x.IdRancho, x.Entidad, x.IdRegistro, x.Version,
+            DateTime.SpecifyKind(x.OcurrioEn, DateTimeKind.Utc), ReadArchivedSnapshot(x.Snapshot))).ToList());
+    }
+
+    private static JsonElement? ReadArchivedSnapshot(string? snapshot)
+    {
+        if (snapshot is null) return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(snapshot);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                ? document.RootElement.Clone()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     [HttpGet("{id:guid}")]
@@ -97,26 +152,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
 
-        // Regla 06 y 08: Actualizar ubicación/estado del expediente atómicamente con el movimiento.
-        var tipoNorm = movimiento.Tipo;
-        if (movimiento.IdLoteDestino.HasValue &&
-            (tipoNorm.Equals("Alta", StringComparison.OrdinalIgnoreCase) ||
-             tipoNorm.Equals("CambioInterno", StringComparison.OrdinalIgnoreCase) ||
-             tipoNorm.Equals("Cambio interno", StringComparison.OrdinalIgnoreCase)))
-        {
-            animal.IdLote = movimiento.IdLoteDestino;
-            animal.VersionRegistro++;
-        }
-        else if (tipoNorm.Equals("Venta", StringComparison.OrdinalIgnoreCase) ||
-                 tipoNorm.Equals("Baja", StringComparison.OrdinalIgnoreCase))
-        {
-            animal.IdLote = null;
-            movimiento.IdPotreroOrigen = animal.IdPotrero;
-            animal.IdPotrero = null;
-            animal.Estado = tipoNorm.Equals("Venta", StringComparison.OrdinalIgnoreCase) ? "Vendido" : "Baja";
-            animal.FechaSalida = ApiProblemResults.EnsureUtcDate(movimiento.Fecha);
-            animal.VersionRegistro++;
-        }
+        AnimalTraceability.ApplyDeclaredMovement(animal, movimiento);
 
         db.MovimientosAnimales.Add(movimiento);
 
@@ -360,6 +396,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         };
 
         db.MovimientosAnimales.Add(movimiento);
+        RegistrarRetiroDeRancho(nameof(MovimientoAnimal), movimiento.IdMovimiento, movimiento.VersionRegistro,
+            ranchoOrigen.IdRancho, authorId, ahora, JsonSerializer.Serialize(movimiento, HistoryJson));
 
         try
         {
@@ -567,6 +605,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 VersionRegistro = 1
             };
             db.MovimientosAnimales.Add(mov);
+            RegistrarRetiroDeRancho(nameof(MovimientoAnimal), mov.IdMovimiento, mov.VersionRegistro,
+                ranchoOrigen.IdRancho, authorId, ahora, JsonSerializer.Serialize(mov, HistoryJson));
             movimientosCreados.Add(mov);
         }
 
@@ -600,7 +640,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
     }
 
     private void RegistrarRetiroDeRancho(
-        string entity, Guid recordId, long version, Guid previousRanch, Guid authorId, DateTime now)
+        string entity, Guid recordId, long version, Guid previousRanch, Guid authorId, DateTime now,
+        string? historicalSnapshot = null)
     {
         db.CambiosServidor.Add(new CambioServidor
         {
@@ -612,7 +653,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             Version = version,
             OcurrioEn = now,
             IdUsuario = authorId,
-            Origen = "API"
+            Origen = "API",
+            Antes = historicalSnapshot
         });
     }
 
@@ -631,9 +673,10 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 var primaryKey = entry.Metadata.FindPrimaryKey()!.Properties[0].Name;
                 var recordId = entry.Property<Guid>(primaryKey).CurrentValue;
                 var version = entry.Property<long>("VersionRegistro");
+                var sourceSnapshot = JsonSerializer.Serialize(record, HistoryJson);
                 version.CurrentValue++;
                 RegistrarRetiroDeRancho(entry.Metadata.ClrType.Name, recordId, version.CurrentValue,
-                    previousRanch, authorId, now);
+                    previousRanch, authorId, now, sourceSnapshot);
             }
         }
 
@@ -648,6 +691,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 h.IdEventoSanitario == t.IdEventoSanitario && animalIds.Contains(h.IdAnimal))).ToListAsync(ct));
         RecordTransfer(await db.EventosSanitarios
             .Where(h => animalIds.Contains(h.IdAnimal) && h.EliminadoEn == null).ToListAsync(ct));
+        RecordTransfer(await db.EventosReproductivos
+            .Where(h => animalIds.Contains(h.IdAnimal) && h.EliminadoEn == null).ToListAsync(ct));
     }
 
     private async Task<ActionResult?> ValidateDestinationPastureAsync(Guid? pastureId, Guid ranchId, CancellationToken ct)
@@ -658,7 +703,9 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
 
     private static bool MatchesMovimiento(MovimientoAnimal existing, MovimientoAnimalCreateDto dto) =>
         existing.IdAnimal == dto.IdAnimal &&
-        existing.IdLoteOrigen == dto.IdLoteOrigen &&
+        (existing.IdLoteOrigen == dto.IdLoteOrigen || dto.IdLoteOrigen is null &&
+            (existing.Tipo.Equals("Venta", StringComparison.OrdinalIgnoreCase) ||
+             existing.Tipo.Equals("Baja", StringComparison.OrdinalIgnoreCase))) &&
         existing.IdLoteDestino == dto.IdLoteDestino &&
         ApiProblemResults.SameText(existing.Tipo, dto.Tipo) &&
         ApiProblemResults.SameUtcInstant(existing.Fecha, dto.Fecha) &&

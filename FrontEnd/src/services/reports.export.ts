@@ -84,6 +84,13 @@ export function buildReportCsv(
         reports.kpis.actividadesAlimentacion,
         `Por lote: ${reports.alimentacion.porLote} | Por animal: ${reports.alimentacion.porAnimal}`
       ]),
+      ...reports.alimentacion.porAlimento.map((item) =>
+        toCsvLine(['Alimentación por alimento', item.label, item.count, item.detail])
+      ),
+      ...(reports.alimentacion.registrosSinPertenenciaDemostrada ? [toCsvLine([
+        'Alimentación', 'Registros sin pertenencia demostrada',
+        reports.alimentacion.registrosSinPertenenciaDemostrada, 'No atribuidos al animal o grupo seleccionado'
+      ])] : []),
       toCsvLine(['KPI', 'Eventos reproductivos', reports.kpis.eventosReproductivos, '']),
       toCsvLine(['KPI', 'Movimientos registrados', reports.kpis.movimientosRegistrados, '']),
       ...reports.porCategoria.map((item) =>
@@ -353,6 +360,10 @@ export function buildReportJson(
     cargadoEn: meta.loadedAt,
     filtrosAplicados: filters,
     indicadores: reports.kpis,
+    alimentacion: {
+      cantidadesPorUnidad: reports.alimentacion.cantidadesPorUnidad,
+      registrosSinPertenenciaDemostrada: reports.alimentacion.registrosSinPertenenciaDemostrada
+    },
     distribuciones: {
       porCategoria: reports.porCategoria,
       porLote: reports.porLote,

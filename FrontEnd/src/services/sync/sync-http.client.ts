@@ -7,6 +7,7 @@ import {
 } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
 import { normalizeEarTag } from '../../lib/ear-tag';
+import { GENEALOGY_DOCUMENT_FIELDS } from '../../types/genealogy';
 import { OfflineUnlockService } from '../offline-unlock.service';
 import type { LocalOutboxQueue, OutboxOperationType, SyncEntityName } from '../../lib/database/schema';
 import type {
@@ -480,12 +481,21 @@ function normalizeWeighingPayloadForBackend(
     }
   }
 
-  const rawPeso = rawPayload.pesoRealKg ?? rawPayload.peso;
+  const origenPesaje = rawPayload.origenPesaje;
+  const manualLegacy = typeof origenPesaje === 'string' && origenPesaje.trim().toLowerCase() === 'manual';
+  const alias = rawPayload.peso;
+  const canonical = rawPayload.pesoRealKg;
+  const ambiguousAlias = alias != null && (!manualLegacy || (canonical != null && Number(alias) !== Number(canonical)));
+  const rawPeso = canonical ?? (manualLegacy && !ambiguousAlias ? alias : undefined);
   if (typeof rawPeso === 'number' && Number.isFinite(rawPeso)) {
     backendPayload.pesoRealKg = rawPeso;
   } else if (typeof rawPeso === 'string' && rawPeso.trim().length > 0) {
     const parsed = Number(rawPeso);
     if (Number.isFinite(parsed)) backendPayload.pesoRealKg = parsed;
+  }
+  if (ambiguousAlias) backendPayload.peso = alias;
+  for (const key of ['pesoEstimadoKg', 'pesoOrigenNoConfirmadoKg'] as const) {
+    if (rawPayload[key] != null) backendPayload[key] = rawPayload[key];
   }
 
   const fecha = readTextOrNull(['fecha']);
@@ -494,7 +504,7 @@ function normalizeWeighingPayloadForBackend(
   const fuenteBascula = readTextOrNull(['fuenteBascula']);
   if (typeof fuenteBascula === 'string') {
     backendPayload.fuenteBascula = fuenteBascula;
-  } else if (tipoOperacion === 'CREATE') {
+  } else if (tipoOperacion === 'CREATE' && !ambiguousAlias) {
     backendPayload.fuenteBascula = 'Báscula registrada en campo';
   }
 
@@ -508,10 +518,7 @@ function normalizeWeighingPayloadForBackend(
   const observaciones = readTextOrNull(['observaciones']);
   if (observaciones !== undefined) backendPayload.observaciones = observaciones;
 
-  const origenPesaje = readTextOrNull(['origenPesaje']);
-  if (typeof origenPesaje === 'string') {
-    backendPayload.origenPesaje = origenPesaje;
-  }
+  if (origenPesaje !== undefined) backendPayload.origenPesaje = origenPesaje;
 
   return backendPayload;
 }
@@ -795,6 +802,11 @@ function normalizeGenealogyPayloadForBackend(
   const observaciones = readTextOrNull(['observaciones']);
   if (observaciones !== undefined) backendPayload.observaciones = observaciones;
 
+  for (const key of GENEALOGY_DOCUMENT_FIELDS) {
+    const value = readTextOrNull([key]);
+    if (value !== undefined) backendPayload[key] = value;
+  }
+
   return backendPayload;
 }
 
@@ -1015,6 +1027,19 @@ let configuredEndpoints: SyncEndpointsConfig = {
     BACKEND_ROUTES.SYNC_PULL
 };
 
+function operationLocalTimestamp(op: LocalOutboxQueue): string {
+  const offset = op.desfaseFechaCreacionMinutos;
+  const timestamp = Date.parse(op.fechaCreacion);
+  if (offset === undefined || !Number.isInteger(offset) || Math.abs(offset) > 840 || !Number.isFinite(timestamp)) {
+    return op.fechaCreacion;
+  }
+  const localTime = new Date(timestamp + offset * 60_000).toISOString().slice(0, -1);
+  const absoluteOffset = Math.abs(offset);
+  const hours = String(Math.floor(absoluteOffset / 60)).padStart(2, '0');
+  const minutes = String(absoluteOffset % 60).padStart(2, '0');
+  return `${localTime}${offset < 0 ? '-' : '+'}${hours}:${minutes}`;
+}
+
 function mapHttpErrorToOperationResult(
   dto: SyncOperationRequestDto,
   err: unknown
@@ -1213,7 +1238,7 @@ export const SyncHttpClient = {
       tipoOperacion: op.tipoOperacion,
       versionBase: op.versionBase,
       payload: op.payload,
-      fechaCreacionCliente: op.fechaCreacion
+      fechaCreacionCliente: operationLocalTimestamp(op)
     };
   },
 

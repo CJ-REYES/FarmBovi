@@ -103,6 +103,50 @@ public sealed class GenealogiaSyncPushPullTests
         return new WorldSeed(userA, userADeviceB, userB, ranchA, ranchB, grandpaA, fatherA, motherA, calfA, animalB, fatherB);
     }
 
+    [MySqlIntegrationFact]
+    public async Task DocumentacionPorVinculo_SeConservaEnSqlYPullDesdeOtraCuenta()
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("genealogia_docs");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            var w = await SeedWorldAsync(db);
+            var id = Guid.NewGuid();
+            var push = PushController(db, w.UserA);
+            var created = await push.RecibirOperacion(new OperacionSyncRequest
+            {
+                IdOperacion = Guid.NewGuid(), IdRancho = w.RanchA, IdDispositivo = "gene-docs-a",
+                Entidad = "GenealogiaAnimal", IdRegistro = id, Operacion = "Crear",
+                Payload = JsonSerializer.SerializeToElement(new
+                {
+                    idAnimal = w.CalfA, idPadre = w.FatherA, idMadre = w.MotherA,
+                    observaciones = "Nota general histórica",
+                    fuentePadre = " Acta paterna 01 ", observacionesPadre = "Identificador paterno",
+                    fuenteMadre = "Acta materna 02", observacionesMadre = "Identificador materno"
+                })
+            }, CancellationToken.None);
+            Assert.IsType<CreatedAtActionResult>(created);
+
+            await using var separateSession = MySqlTestHelper.CreateContext(connection);
+            var item = Assert.Single(await separateSession.GenealogiasAnimales.AsNoTracking().ToListAsync());
+            var stored = JsonSerializer.SerializeToElement(item, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.True(stored.TryGetProperty("fuentePadre", out var fatherSource), "Falta la fuente individual en SQL.");
+            Assert.Equal("Acta paterna 01", fatherSource.GetString());
+            Assert.Equal("Acta materna 02", stored.GetProperty("fuenteMadre").GetString());
+            Assert.Equal("Nota general histórica", stored.GetProperty("observaciones").GetString());
+
+            var pull = PullController(separateSession, w.UserADeviceB);
+            var change = Assert.Single(OkPull(await pull.GetCambios("genealogy", w.RanchA, null, 10)).Cambios);
+            Assert.Equal("Identificador paterno", change.Datos!.Value.GetProperty("observacionesPadre").GetString());
+            Assert.Equal("Identificador materno", change.Datos.Value.GetProperty("observacionesMadre").GetString());
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+        }
+    }
+
     [Fact]
     public async Task PushIdempotenteYActualizacionYEliminacion_PullPaginadoEnOtroDispositivo()
     {

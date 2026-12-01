@@ -24,6 +24,8 @@ import { isRanchAdminRole } from '../../types/auth';
 import EmptyState from '../ui/EmptyState';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 import RanchMembersPanel from './RanchMembersPanel';
+import RanchInvitationAcceptance from './RanchInvitationAcceptance';
+import { AuthService } from '../../services/auth.service';
 
 export default function RanchesPage() {
   const { session, isOnlineAuthenticated } = useAuth();
@@ -180,6 +182,14 @@ export default function RanchesPage() {
           <span>Actualizar</span>
         </button>
       </header>
+
+      {isOnline && isOnlineAuthenticated && session && (
+        <RanchInvitationAcceptance key={session.idUsuario} onAccepted={async () => {
+          await AuthService.bootstrapSession();
+          handleRefresh();
+          await refreshCattleContext();
+        }} />
+      )}
 
       {!isOnline && (
         <div
@@ -484,10 +494,10 @@ export default function RanchesPage() {
                         <button
                           type="button"
                           onClick={() => setMemberRanchId(ranch.id)}
-                          aria-label={`Membresías de ${ranch.nombre}`}
+                          aria-label={`Administrar personal de ${ranch.nombre}`}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-border-light bg-surface-white px-3 py-2 text-xs font-semibold text-brand-slate hover:border-brand-primary hover:text-brand-primary"
                         >
-                          <Users size={14} aria-hidden="true" /> Membresías
+                          <Users size={14} aria-hidden="true" /> Administrar permisos
                         </button>
                       )}
                     </div>

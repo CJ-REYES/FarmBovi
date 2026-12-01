@@ -26,6 +26,7 @@ import type { LocalMedia } from '../../lib/database/schema';
 import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import { calculateAnimalAge } from '../../services/cattle.validation';
 import { loadAnimalHistory } from '../../services/cattle-history.service';
+import { AlertService } from '../../services/alert.service';
 import { GenealogyService } from '../../services/genealogy.service';
 import { ReproductionService } from '../../services/reproduction.service';
 import { PhotoCaptureService, formatBytesHuman } from '../../services/photo-capture.service';
@@ -63,7 +64,8 @@ export default function CattleDetailPage() {
     events: [],
     genealogy: undefined,
     descendantsCount: 0,
-    photos: []
+    photos: [],
+    lotHistoryIncomplete: false
   });
   const [visibleEvents, setVisibleEvents] = useState(10);
   const [inspectPhoto, setInspectPhoto] = useState<LocalMedia | null>(null);
@@ -120,7 +122,8 @@ export default function CattleDetailPage() {
           await Promise.all([
             GenealogyService.getAnimalTree(record.id, { profundidad: 1 }).catch(() => undefined),
             ReproductionService.getAll({ cattleId: record.id }).catch(() => undefined),
-            MediaSyncEngine.pullRemoteMedia({ cattleId: record.id, ranchId: record.idRancho }).catch(() => undefined)
+            MediaSyncEngine.pullRemoteMedia({ cattleId: record.id, ranchId: record.idRancho }).catch(() => undefined),
+            AlertService.hydrateAnimalReminders(record.id, record.idRancho).catch(() => undefined)
           ]);
           if (!active) return;
         }
@@ -143,7 +146,7 @@ export default function CattleDetailPage() {
 
     const unsubscribe = SyncScheduler.subscribeToDataUpdates(
       ['cattle', 'pastures', 'weighings', 'healthRecords', 'treatments', 'feedingRecords',
-        'movements', 'reproductionRecords', 'genealogy', 'media'],
+        'movements', 'reproductionRecords', 'genealogy', 'media', 'alerts'],
       () => { void loadDetail(); }
     );
 
@@ -700,6 +703,11 @@ export default function CattleDetailPage() {
               </h3>
             </header>
             <div className="p-4">
+              {history.lotHistoryIncomplete && (
+                <p className="mb-2 text-[12px] text-brand-slate/80">
+                  La cronología solo incluye alimentación del lote cuando hay evidencia de pertenencia para esa fecha.
+                </p>
+              )}
               {history.events.length === 0 ? (
                 <EmptyState
                   title="Sin antecedentes registrados"
@@ -761,6 +769,8 @@ export default function CattleDetailPage() {
                         {cattle.find((c) => c.id === history.genealogy?.padreId)?.arete ||
                           history.genealogy.padreId}
                       </Link>
+                      {history.genealogy.fuentePadre && <span className="block break-words">Fuente: {history.genealogy.fuentePadre}</span>}
+                      {history.genealogy.observacionesPadre && <span className="block break-words">{history.genealogy.observacionesPadre}</span>}
                     </p>
                   )}
                   {history.genealogy?.madreId && (
@@ -773,6 +783,8 @@ export default function CattleDetailPage() {
                         {cattle.find((c) => c.id === history.genealogy?.madreId)?.arete ||
                           history.genealogy.madreId}
                       </Link>
+                      {history.genealogy.fuenteMadre && <span className="block break-words">Fuente: {history.genealogy.fuenteMadre}</span>}
+                      {history.genealogy.observacionesMadre && <span className="block break-words">{history.genealogy.observacionesMadre}</span>}
                     </p>
                   )}
                   {history.descendantsCount > 0 && (
@@ -812,8 +824,10 @@ export default function CattleDetailPage() {
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}
-                  {formatDateDisplay(inspectPhoto.fechaCaptura)}
+                  {inspectPhoto.origenFechaCaptura === 'captura' ? 'Capturada' : 'Registrada'} {formatDateDisplay(inspectPhoto.fechaCaptura)}
                 </p>
+                {inspectPhoto.vistaCaptura && <p className="break-words text-sm">Vista · {inspectPhoto.vistaCaptura}</p>}
+                {inspectPhoto.condicionesCaptura && <p className="break-words text-sm">Condiciones · {inspectPhoto.condicionesCaptura}</p>}
               </div>
               <button
                 type="button"

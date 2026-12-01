@@ -104,22 +104,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             : null;
         db.Animales.Add(item);
 
-        // Regla 06: Registrar el alta inicial en MovimientoAnimal para mantener trazabilidad completa.
-        db.MovimientosAnimales.Add(new MovimientoAnimal
-        {
-            IdMovimiento = Guid.NewGuid(),
-            IdAnimal = item.IdAnimal,
-            IdLoteOrigen = null,
-            IdLoteDestino = item.IdLote,
-            IdPotreroDestino = item.IdPotrero,
-            Tipo = "Alta",
-            Fecha = item.FechaIngreso,
-            OrigenExterno = ProcedenciaAnimalCatalog.BuildMovementOriginSummary(item.Procedencia, item.ProcedenciaDetalle),
-            Motivo = "Registro inicial del animal",
-            IdAutor = authorId,
-            CreadoEn = DateTime.UtcNow,
-            VersionRegistro = 1
-        });
+        AnimalTraceability.StageEntry(db, item, authorId, item.CreadoEn);
 
         try
         {
@@ -207,9 +192,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
 
-        var loteAnterior = item.IdLote;
-        var potreroAnterior = item.IdPotrero;
-        var estadoAnterior = item.Estado;
+        var previous = AnimalTraceability.Position.From(item);
 
         item.IdLote = candidate.IdLote;
         item.IdPotrero = candidate.IdPotrero;
@@ -226,51 +209,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         item.IdAutor = authorId;
         item.VersionRegistro++;
 
-        var esSalida = !string.Equals(estadoAnterior, item.Estado, StringComparison.OrdinalIgnoreCase) &&
-                       (item.Estado.Equals("Vendido", StringComparison.OrdinalIgnoreCase) ||
-                        item.Estado.Equals("Venta", StringComparison.OrdinalIgnoreCase) ||
-                        item.Estado.Equals("Baja", StringComparison.OrdinalIgnoreCase));
-
-        // Regla 06 y 08: Registrar cambio de lote o salida en MovimientoAnimal sin perder historial.
-        if (esSalida)
-        {
-            item.FechaSalida ??= ApiProblemResults.EnsureUtcDate(DateTime.UtcNow);
-            db.MovimientosAnimales.Add(new MovimientoAnimal
-            {
-                IdMovimiento = Guid.NewGuid(),
-                IdAnimal = item.IdAnimal,
-                IdLoteOrigen = loteAnterior,
-                IdLoteDestino = null,
-                Tipo = item.Estado.StartsWith("Ven", StringComparison.OrdinalIgnoreCase) ? "Venta" : "Baja",
-                Fecha = item.FechaSalida.Value,
-                Motivo = "Salida registrada en expediente",
-                IdAutor = authorId,
-                CreadoEn = DateTime.UtcNow,
-                VersionRegistro = 1
-            });
-        }
-        else if (loteAnterior != item.IdLote)
-        {
-            db.MovimientosAnimales.Add(new MovimientoAnimal
-            {
-                IdMovimiento = Guid.NewGuid(),
-                IdAnimal = item.IdAnimal,
-                IdLoteOrigen = loteAnterior,
-                IdLoteDestino = item.IdLote,
-                Tipo = "CambioInterno",
-                Fecha = DateTime.UtcNow,
-                Motivo = "Actualización de lote en expediente",
-                IdAutor = authorId,
-                CreadoEn = DateTime.UtcNow,
-                VersionRegistro = 1
-            });
-        }
-
-        if (potreroAnterior != item.IdPotrero)
-        {
-            db.MovimientosAnimales.Add(FarmDomainValidationService.PastureMovement(
-                item, potreroAnterior, authorId, DateTime.UtcNow));
-        }
+        AnimalTraceability.StageUpdate(db, item, previous, authorId, DateTime.UtcNow);
 
         try
         {
@@ -300,8 +239,10 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
 
         if (item.EliminadoEn is null)
         {
-            item.EliminadoEn = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            item.EliminadoEn = now;
             item.VersionRegistro++;
+            AnimalTraceability.StageDeactivation(db, item, RanchAccessService.GetUserId(User) ?? item.IdAutor, now);
             await db.SaveChangesAsync(ct);
         }
 

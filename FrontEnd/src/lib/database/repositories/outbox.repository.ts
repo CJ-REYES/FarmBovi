@@ -188,6 +188,7 @@ export const OutboxRepository = {
   createOperationRecord(input: CreateOutboxOperationInput): LocalOutboxQueue {
     const permanentOperationId =
       input.idOperacion && isValidUuid(input.idOperacion) ? input.idOperacion : generateUuid();
+    const createdAt = new Date();
     return {
       id: permanentOperationId,
       idOperacion: permanentOperationId,
@@ -200,7 +201,10 @@ export const OutboxRepository = {
       idUsuario: input.idUsuario !== undefined ? input.idUsuario : resolveOutboxOwnerUserId(),
       idRancho: input.idRancho ?? extractRanchIdFromPayload(input.payload),
       estado: 'pending',
-      fechaCreacion: new Date().toISOString(),
+      fechaCreacion: createdAt.toISOString(),
+      ...(input.entidad === 'cattle' && input.tipoOperacion === 'UPDATE'
+        ? { desfaseFechaCreacionMinutos: -createdAt.getTimezoneOffset() }
+        : {}),
       intentos: 0,
       ultimoError: null,
       proximoIntento: null,
