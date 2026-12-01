@@ -170,6 +170,10 @@ public sealed partial class SincronizacionController(
         var operacionEstandar = NormalizeOperation(request.ResolverOperacionBruta());
         if (operacionEstandar is null)
             return BadRequest($"La operación '{request.ResolverOperacionBruta()}' no es válida. Usa Crear, Actualizar o Eliminar.");
+        if (entidadNormalizada == nameof(Rancho) && (operacionEstandar is "Actualizar" or "Eliminar") &&
+            !await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
+            return Forbid();
+
         var payload = request.ResolverPayload();
         var hashSolicitud = ComputeRequestHash(
             idUsuarioJwt,

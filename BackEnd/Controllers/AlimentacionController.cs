@@ -126,7 +126,7 @@ public sealed class AlimentacionController(
             item.Inicio,
             item.Fin,
             ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         if (item.IdAlimentacion == Guid.Empty)
             item.IdAlimentacion = Guid.NewGuid();

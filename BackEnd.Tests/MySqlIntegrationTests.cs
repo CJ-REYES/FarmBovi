@@ -131,6 +131,13 @@ public sealed class MySqlIntegrationTests
         };
     }
 
+    private static Guid ReadGuid(System.Data.Common.DbDataReader reader, int ordinal) => reader.GetValue(ordinal) switch
+    {
+        Guid guid => guid,
+        string text => Guid.Parse(text),
+        var value => Guid.Parse(Convert.ToString(value)!)
+    };
+
     [MySqlIntegrationFact]
     public async Task MigracionIncremental_BaseNuevaVacia_AplicaLimpiaYEjecutaPushConcurrenteYConcurrenciaOptimista()
     {
@@ -462,10 +469,10 @@ public sealed class MySqlIntegrationTests
                 verifyDown.Parameters.Add(new MySqlParameter("@email", "guid-legacy@farmbovi.local"));
                 await using var reader = await verifyDown.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
-                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(0)));
+                Assert.Equal(originalUserId, ReadGuid(reader, 0));
                 Assert.Equal(createdAt, reader.GetDateTime(1));
-                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(2)));
-                Assert.Equal(originalUserId, Guid.Parse(reader.GetString(3)));
+                Assert.Equal(originalUserId, ReadGuid(reader, 2));
+                Assert.Equal(originalUserId, ReadGuid(reader, 3));
             }
         }
         finally

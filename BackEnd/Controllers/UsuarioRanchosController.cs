@@ -86,6 +86,23 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
         if (item.IdRancho == Guid.Empty || item.IdUsuario <= 0)
             return BadRequest("IdRancho e IdUsuario son obligatorios.");
 
+        if (item.IdUsuarioRancho != Guid.Empty)
+        {
+            var existingById = await db.UsuarioRanchos.AsNoTracking()
+                .FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == item.IdUsuarioRancho, ct);
+            if (existingById is not null)
+            {
+                if (!await access.CanAccessAsync(userId.Value, existingById.IdRancho, ct) ||
+                    !await access.IsAdminAsync(userId.Value, existingById.IdRancho, ct))
+                    return Forbid();
+
+                if (existingById.IdUsuario != item.IdUsuario || existingById.IdRancho != item.IdRancho)
+                    return Conflict("El identificador de membresía ya está asociado a otro usuario o rancho.");
+
+                return Ok(existingById);
+            }
+        }
+
         if (!await access.IsAdminAsync(userId.Value, item.IdRancho, ct))
             return Forbid();
 
