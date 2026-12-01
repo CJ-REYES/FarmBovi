@@ -66,3 +66,16 @@ Medido mediante la suite reproducible [`FrontEnd/src/perf/mobile-performance.tes
    - `BlobImage`: carga diferida por viewport (`IntersectionObserver` con `rootMargin: 200px`) para fotos remotas privadas, caché LRU acotada (48 entradas) con deduplicación en vuelo y eliminación de timers `setTimeout(0)` por miniatura.
    - Ahorro de batería: pausa de intervalos en segundo plano (`document.visibilityState === 'hidden'`) en `InactivityLockService`, `useConnectivity`, `useBoviScaleJobs` (que además omite polling sin trabajos activos), `useUnreadAlerts`, `SyncStatusPanel` y `SyncConflictsPanel`.
    - GPU móvil: eliminación de `backdrop-blur` en overlays/barra inferior móvil y desactivación de animaciones decorativas infinitas (`fb-anim-float`, `fb-anim-pulse-ring`) en teléfonos táctiles (`@media (max-width: 767px) and (pointer: coarse)`).
+
+## 3. Ensayo del hato en Chromium y MariaDB
+
+Compila el frontend desde el lockfile y publica el backend en Release. El ensayo inicia la API, MariaDB y el navegador en un entorno desechable, genera bovinos, pesajes y cambios de Sync, y verifica los datos anunciados por la interfaz. Usa un directorio temporal exclusivo y corto para cada ejecución.
+
+```bash
+mkdir -p node_modules/.perf
+TMPDIR="$PWD/node_modules/.perf" \
+E2E_BACKEND_DLL="$PWD/artifacts/publish/FarmBovi.Api.dll" \
+node FrontEnd/e2e/support/measure-herd.mjs 100 1000 5000
+```
+
+El JSON incluye tiempos de las rutas y operaciones, llamadas instrumentadas de IndexedDB y Web Crypto, y memoria JS del proceso de la página. Los tiempos acumulados de operaciones asíncronas pueden solaparse. Repite con la misma versión de Chromium, los mismos volúmenes y la compilación de cada SHA. Estas mediciones corresponden a un laboratorio local. El rendimiento físico de campo requiere una ejecución separada.
