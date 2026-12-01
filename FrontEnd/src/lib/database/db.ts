@@ -227,10 +227,9 @@ export const DatabaseManager = {
     databaseLocked = true;
   },
 
-  /**
-   * Restaura la base de datos por defecto `FarmBoviLocalDB` (usada en Web/PWA y pruebas aisladas).
-   */
+  /** Activa la base compartida exclusivamente para pruebas aisladas. */
   resetToDefaultDatabase(): FarmBoviLocalDB {
+    if (import.meta.env.MODE !== 'test') throw new LocalDatabaseLockedError();
     cancelAccountRequests();
     if (activeDbInstance !== defaultDbInstance) {
       activeDbInstance.clearDataKey();

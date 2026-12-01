@@ -47,7 +47,14 @@ Este documento consolida la auditoría y endurecimiento de la autenticación off
 
 El arranque inspecciona la base compartida `FarmBoviLocalDB`. Importa operaciones con titular explícito y coherente en todo el historial de la entidad, junto con la fila pendiente y los conflictos vinculados. Conserva UUID, `idOperacion`, payloads y estados. La importación y su marcador se confirman en la misma transacción. Ante una colisión, el registro operativo más reciente de la cuenta conserva prioridad.
 
-El historial comprobado se copia al almacén `historicalArchive` de la cuenta con cifrado autenticado. Solo después de confirmar la copia puede retirarse el original que coincida byte por byte a nivel de contenido y archivo. La reejecución durante una interrupción usa un identificador basado en el contenido de cada grupo. Los grupos ambiguos y los cursores antiguos siguen en la base compartida y quedan fuera de las consultas operativas. La caché compartida histórica necesita recuperación autorizada con identificación de titulares. Conserva el perfil del navegador para ese trabajo.
+El historial comprobado se copia al almacén `historicalArchive` de la cuenta con cifrado autenticado. Tras confirmar la copia, la migración compara la huella de los registros y bytes de la fotografía con el original antes de retirarlo. Un conflicto huérfano, una identidad discordante o un vínculo contradictorio con la operación impiden atribuir todo el grupo. Ninguna ruta de la PWA activa la base compartida como base de trabajo.
+
+#### Resguardo y recuperación autorizada
+
+1. Conserva el perfil original y registra el origen HTTPS exacto, navegador, versión y equipo. Con el navegador y la PWA cerrados, guarda una copia del perfil o contenedor de datos del sitio en un volumen cifrado y de acceso restringido. Registra la huella SHA-256 del respaldo y guarda su clave fuera de la cuenta de la PWA.
+2. Con autorización específica del propietario, verifica la huella y abre una copia en un perfil de prueba aislado, con el mismo navegador y origen, sin sincronizar con la API. Comprueba el catálogo de almacenes, los conteos, los UUID y las huellas de las fotografías. Guarda en la evidencia únicamente identificadores autorizados, conteos y huellas.
+3. Contrasta los datos de dominio disponibles en el servidor antes de considerar una importación. Para Outbox, conflictos y fotografías locales, coteja cada UUID y relación con evidencia de identidad, del rancho y de los recibos. Registra qué titular y qué operación autoriza el propietario antes de hacer cualquier cambio.
+4. Conserva los grupos cuya titularidad siga incierta. Incluyen filas de caché sin operaciones, Outbox, conflictos, fotografías con sus bytes y cursores antiguos. La base compartida guarda esos contenidos en texto plano dentro del perfil. El cifrado del respaldo depende del custodio que designe el propietario. Una clave de una cuenta ordinaria vincularía el archivo a esa cuenta.
 
 ### Recuperación transaccional de Outbox
 

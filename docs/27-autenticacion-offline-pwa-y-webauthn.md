@@ -12,7 +12,7 @@
 | **Credencial** | Correo + contraseña (`POST /api/auth/login`) | Passkey/WebAuthn registrada o PIN local (6–12 dígitos) |
 | **Token resultante** | JWT real (Bearer / Cookie HttpOnly) | **Ningún JWT** (`authMode: 'offline-local'`, `token: ''`) |
 | **Alcance** | Solicitudes protegidas a `/api/*`, sincronización Push/Pull | Lectura/escritura local en `FarmBoviLocalDB_<userId>` y encolado en Outbox |
-| **Caducidad** | Expiración del JWT en servidor | Ventana configurable (24 h – 30 días, por defecto 7 días) + reloj monotónico |
+| **Caducidad** | Expiración del JWT en servidor | Ventana configurable de 1 hora a 30 días, con 7 días por defecto y detección de retrocesos del reloj |
 
 **Invariante de seguridad:** El desbloqueo local **jamás** genera, firma ni simula un JWT, ni sustituye la verificación del backend. Al recuperar conectividad, la sincronización exige una sesión online válida contra el servidor.
 
@@ -27,7 +27,7 @@
    - **PIN local** (6–12 dígitos, rechazando secuencias triviales como `123456` o dígitos repetidos).
    - **Passkey / WebAuthn** cuando el navegador y el contexto seguro (`HTTPS` o `localhost`) lo soportan.
 5. Se genera un identificador estable de dispositivo (`pwa_device_id`, UUIDv4) en `GanaBiviSecurityVault` — usado solo como identificador de trazabilidad, **nunca** como credencial.
-6. Se genera una clave **DEK AES-256-GCM** exclusiva para esa cuenta, se cifra el payload privado del perfil/ranchos/configuración y se registra `lastOnlineAuthAtUtc` y `offlineExpiresAtUtc`.
+6. Se genera una clave **DEK AES-256-GCM** para la bóveda de esa cuenta y se cifra el perfil privado. La clave del dominio offline se conserva en un sobre separado. Se registra `lastOnlineAuthAtUtc` y `offlineExpiresAtUtc`.
 
 ---
 
@@ -47,15 +47,11 @@
 4. Valida `clientDataJSON` (`type === 'webauthn.get'`, `challenge`, `origin`), `authenticatorData` (`rpIdHash`, `UP`, `UV` cuando aplica y progresión monotónica de `signCount`).
 5. Verifica criptográficamente la firma sobre `authenticatorData || SHA-256(clientDataJSON)` mediante `crypto.subtle.verify` (convirtiendo firmas ECDSA ASN.1 DER a IEEE P1363 para P-256).
 
-### Diferencias reales de WebAuthn offline por plataforma y navegador
+### Requisitos de compatibilidad WebAuthn
 
-| Plataforma / Navegador | Autenticador de plataforma offline | Extensión `prf` | Respaldo obligatorio |
-|---|---|---|---|
-| **Windows 10/11 (Chrome / Edge)** | Windows Hello (PIN / rostro / huella) funciona offline | Soportada en Chromium moderno con llaves/autenticadores compatibles | PIN local PBKDF2 |
-| **Android (Chrome / Edge / Samsung)** | Biometría del dispositivo / gestor de credenciales (las Passkeys locales funcionan offline; Passkeys sincronizadas en nube pueden requerir caché previa) | Parcial según proveedor | PIN local PBKDF2 |
-| **macOS / iOS / iPadOS (Safari 16+)** | Touch ID / Face ID funcionan offline para credenciales locales en llavero | Soportada en Safari 18+ en hardware compatible | PIN local PBKDF2 |
-| **Linux (Chrome / Firefox)** | Sin autenticador biométrico integrado por defecto; admite llaves FIDO2 USB/NFC o Passkeys del gestor | Parcial | PIN local PBKDF2 |
-| **HTTP por IP local (no seguro)** | **Bloqueado por especificación WebAuthn** | No disponible | Acceso por HTTPS + PIN local |
+- En Windows, Linux, macOS, Android, iPhone y iPad, verifica la combinación específica de navegador, versión y autenticador. El desbloqueo con Passkey necesita una credencial disponible sin conexión y la salida `prf`. El PIN ofrece el acceso local cuando el autenticador carece de PRF.
+- En una IP de la LAN con HTTP, abre la PWA mediante un origen HTTPS con certificado confiable para acceder al cifrado local y a WebAuthn. `localhost` sirve para desarrollo en el mismo equipo.
+- Las pruebas automatizadas ejercitan autenticadores virtuales con PRF y sin PRF. La validación de hardware sigue pendiente. Registra el dispositivo, navegador, versión, SHA y modo de instalación. Configura el PIN y la Passkey online, cierra la aplicación y reábrela sin conexión. Verifica el desbloqueo con PRF o la alternativa por PIN, además del bloqueo y la caducidad.
 
 ---
 
@@ -63,7 +59,7 @@
 
 ### Evaluación Argon2id vs. PBKDF2 (Web Crypto)
 - **Argon2id** ofrece superior resistencia a hardware especializado (ASIC/GPU), pero los navegadores aún no exponen Argon2id de forma nativa en Web Crypto API; incorporarlo en una PWA exige empaquetar un binario WASM de terceros y añadir peso al precache.
-- **Decisión técnica:** Utilizar **`PBKDF2-HMAC-SHA256` nativo de Web Crypto API con 310,000 iteraciones** (recomendación OWASP vigente para PBKDF2-HMAC-SHA256) y **salt criptográfico único de 128 bits (16 bytes)** por cuenta y por rotación.
+- Las envolturas nuevas usan **`PBKDF2-HMAC-SHA256` con 600 000 iteraciones** mediante Web Crypto API y un **salt aleatorio de 128 bits (16 bytes)** por envoltura. Al abrir un sobre anterior, el código utiliza las iteraciones registradas en ese sobre. Al cambiar el PIN se crea un nuevo sobre con la configuración vigente.
 - **Jamás** se usa SHA-256 simple ni se guarda el PIN en texto plano.
 
 ### Protección contra fuerza bruta persistida en IndexedDB
@@ -77,10 +73,10 @@
 
 - **Algoritmo:** `AES-256-GCM` con clave **DEK** de 256 bits independiente por cuenta (`userId`), nonce (IV) aleatorio único de 12 bytes por operación y AAD (`ganabivi:v1:<userId>:k<version>:<purpose>`).
 - **Sin secretos en `localStorage`:** Ni el PIN, ni la DEK, ni el JWT se guardan jamás en `localStorage`.
-- **Rotación de claves:** Disponible desde *Configuración → Acceso Offline* y *Perfil* (`OfflineUnlockService.rotateDataKey`), incrementa `keyVersion`, genera una nueva DEK, re-cifra los datos privados con nuevo nonce y re-envuelve la clave con nuevo salt PBKDF2.
-- **Recuperación ante pérdida de PIN o Passkey:** El usuario pulsa *"Iniciar sesión con Internet / Recuperar acceso"*, se autentica contra el backend ASP.NET Core con correo y contraseña, restablece su PIN/Passkey desde *Configuración → Acceso Offline* y resincroniza su padrón vía Pull sin perder los datos maestros del servidor.
+- **Rotación de la bóveda.** `OfflineUnlockService.rotateDataKey` incrementa `keyVersion`, genera una nueva DEK y vuelve a cifrar el perfil privado. Vuelve a envolver la misma clave de los datos de dominio si existe un sobre local, de modo que se conserva el acceso a la base y al Outbox. La operación retira la envoltura PRF de la versión anterior.
+- **Recuperación ante pérdida de PIN o Passkey.** Inicia sesión por HTTPS en el mismo perfil y origen de la PWA. La API puede abrir el sobre de datos online cuando conserva el anillo de ASP.NET Core Data Protection y la cuenta y el dispositivo coinciden. Configura de nuevo el PIN desde Perfil. El acceso por Pull repone el padrón del servidor y los cambios pendientes permanecen en la base del navegador mientras se conserve ese perfil y su clave. [Recuperación y resguardo de las claves](12-seguridad-autenticacion-offline.md#cifrado-de-indexeddb).
 
 ### Limitaciones honestas del modelo de amenazas en navegador web
 IndexedDB **no** es un almacén seguro aislado por hardware (a diferencia de Secure Enclave / StrongBox):
 - **Sí protege contra:** acceso casual al equipo bloqueado, lectura directa en texto plano del perfil/ranchos privados sin el PIN, reutilización de registros entre cuentas distintas y ataques automatizados simples de fuerza bruta en la UI.
-- **NO protege contra:** un ataque **XSS activo** ejecutándose mientras la cuenta ya está desbloqueada (cuando la DEK vive en RAM), malware/extensiones maliciosas con acceso total al perfil del navegador, o un atacante con acceso root/físico que capture memoria en tiempo de ejecución o realice fuerza bruta offline ilimitada sobre un PIN corto extraído de IndexedDB (por ello el mínimo es 6 dígitos con 310,000 iteraciones PBKDF2 y se recomienda combinar con Passkey/bloqueo del sistema operativo).
+- Un XSS activo mientras la clave está en memoria, el malware con acceso al perfil y un atacante que captura la memoria del dispositivo pueden acceder a los datos. Quien copia una envoltura puede probar un PIN corto fuera de la aplicación y eludir el contador de intentos de la PWA. El PIN tiene un mínimo de seis dígitos. Usa el bloqueo del sistema operativo y una Passkey compatible para complementar el PIN.

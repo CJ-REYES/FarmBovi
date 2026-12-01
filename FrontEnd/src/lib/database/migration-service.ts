@@ -1,6 +1,6 @@
 import Dexie from 'dexie';
 import { bytesToBase64Url, sha256Bytes, utf8ToBytes } from '../security/local-crypto';
-import { DEFAULT_LOCAL_DB_NAME, type FarmBoviLocalDB } from './db';
+import { DatabaseManager, DEFAULT_LOCAL_DB_NAME, LocalDatabaseLockedError, type FarmBoviLocalDB } from './db';
 import { readLocalBlobBytes } from './private-rows';
 import type { LocalOutboxQueue, LocalSyncConflict } from './schema';
 
@@ -28,6 +28,12 @@ async function openSharedHistory(): Promise<Dexie | null> {
   return await new Dexie(DEFAULT_LOCAL_DB_NAME).open();
 }
 
+function assertAccountTarget(target: FarmBoviLocalDB, userId: string): void {
+  if (target.name !== DatabaseManager.getDatabaseNameForUser(userId)) {
+    throw new LocalDatabaseLockedError('El historial debe abrirse en la base de datos de su cuenta.');
+  }
+}
+
 async function readOwnedHistory(source: Dexie, userId: string, archive = false): Promise<OwnedHistory[]> {
   const tables = new Set(source.tables.map((table) => table.name));
   if (!tables.has('outbox')) return [];
@@ -45,11 +51,16 @@ async function readOwnedHistory(source: Dexie, userId: string, archive = false):
   const owned: OwnedHistory[] = [];
   for (const history of groups.values()) {
     if (history.some((op) => op.idUsuario !== userId || !op.idOperacion || op.id !== op.idOperacion)) continue;
-    const ids = new Set(history.map((op) => op.idOperacion));
-    const relatedConflicts = conflicts.filter((conflict) => ids.has(conflict.idOperacion));
-    if (relatedConflicts.some((conflict) => conflict.operacionLocal?.idUsuario !== userId)) continue;
-
     const [{ entidad, idEntidad }] = history;
+    const ids = new Set(history.map((op) => op.idOperacion));
+    const relatedConflicts = conflicts.filter((conflict) =>
+      ids.has(conflict.idOperacion) || (conflict.entidad === entidad && conflict.idEntidad === idEntidad)
+    );
+    if (relatedConflicts.some((conflict) =>
+      conflict.entidad !== entidad || conflict.idEntidad !== idEntidad || !ids.has(conflict.idOperacion) ||
+      conflict.operacionLocal?.idUsuario !== userId || conflict.operacionLocal.idOperacion !== conflict.idOperacion ||
+      conflict.operacionLocal.entidad !== entidad || conflict.operacionLocal.idEntidad !== idEntidad
+    )) continue;
     const pending = history.some((op) => op.estado !== 'confirmed');
     const entity = (pending || archive) && tables.has(entidad)
       ? await source.table<Record<string, unknown>>(entidad).get(idEntidad) : undefined;
@@ -72,6 +83,7 @@ async function archiveRecord(history: OwnedHistory): Promise<ArchivedAccountHist
 
 export const MigrationService = {
   async importOwnedHistory(target: FarmBoviLocalDB, userId: string): Promise<void> {
+    assertAccountTarget(target, userId);
     if (await target.localMigrations.get(SHARED_DB_MIGRATION)) return;
     const source = await openSharedHistory();
     let owned: OwnedHistory[] = [];
@@ -100,6 +112,8 @@ export const MigrationService = {
   },
 
   async protectOwnedArchive(target: FarmBoviLocalDB, userId: string): Promise<void> {
+    assertAccountTarget(target, userId);
+    if (!target.hasDataKey()) return;
     const source = await openSharedHistory();
     if (!source) return;
     try {

@@ -1,11 +1,14 @@
+/// <reference types="node" />
 import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
+import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetchBlob, apiRequest, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../api';
 import { DatabaseManager, DEFAULT_LOCAL_DB_NAME, FarmBoviLocalDB, LocalDatabaseLockedError, db } from './db';
 import { MigrationService } from './migration-service';
 import { MediaRepository } from './repositories/media.repository';
 import { OutboxRepository } from './repositories/outbox.repository';
-import type { LocalOutboxQueue } from './schema';
+import { readLocalBlobBytes } from './private-rows';
+import type { LocalMedia, LocalOutboxQueue, LocalSyncConflict } from './schema';
 import { PushSyncEngine } from '../../services/sync/push-sync.engine';
 import { SyncPullEngine } from '../../services/sync/sync-pull.engine';
 import { AuthService } from '../../services/auth.service';
@@ -128,6 +131,82 @@ describe('Almacenamiento por cuenta', () => {
     expect(rows[0]).not.toHaveProperty('operations');
     raw.close();
     legacy.close();
+  });
+
+  it('preserva fotos, conflictos huérfanos, caché y checkpoints cuyo titular no puede demostrar', async () => {
+    // fake-indexeddb clones with Node structuredClone, which recognizes Node's Blob.
+    vi.stubGlobal('Blob', NodeBlob);
+    const legacy = new FarmBoviLocalDB();
+    try {
+      const uncertain = await createHistoricalLot(legacy, A, 'Titularidad contradictoria');
+      const orphan = await createHistoricalLot(legacy, null, 'Caché de servidor');
+      await legacy.outbox.delete(orphan.operation.id);
+      const orphanOperation = crypto.randomUUID();
+      const conflict: LocalSyncConflict = {
+        idConflicto: crypto.randomUUID(), idOperacion: orphanOperation, entidad: 'lots',
+        idEntidad: uncertain.lot.id, operacionLocal: {
+          ...uncertain.operation, id: orphanOperation, idOperacion: orphanOperation, idUsuario: B
+        },
+        datosLocales: { nombre: uncertain.lot.nombre }, estadoServidor: null, versionBase: 1,
+        tipoConflicto: 'VERSION_MISMATCH', estadoResolucion: 'pendiente', fechaDeteccion: at
+      };
+      await legacy.syncConflicts.add(conflict);
+      const photoBytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+      const photo: LocalMedia = {
+        id: crypto.randomUUID(), ranchId: RANCH, cattleId: crypto.randomUUID(), entidadRelacionada: 'cattle',
+        tipo: 'FotoPerfil', nombreArchivo: 'sintetica.jpg', mimeType: 'image/jpeg', tamanoBytes: photoBytes.length,
+        blobData: new Blob([photoBytes], { type: 'image/jpeg' }), estadoArchivo: 'pendiente_subida',
+        intentosSubida: 0, fechaCaptura: at, createdAt: at, updatedAt: at, syncStatus: 'pending'
+      };
+      await legacy.media.add(photo);
+      const photoOperationId = crypto.randomUUID();
+      const photoOperation: LocalOutboxQueue = {
+        ...orphan.operation, id: photoOperationId, idOperacion: photoOperationId,
+        entidad: 'media', idEntidad: photo.id, payload: { nombreArchivo: photo.nombreArchivo }
+      };
+      await legacy.outbox.add(photoOperation);
+      await legacy.syncCheckpoints.add({ entidad: 'lots', cursorOpaco: 'cursor-compartido', actualizadoEn: at });
+
+      for (const userId of [A, B]) {
+        const target = DatabaseManager.activateForUser(userId, await generateAccountDataKey());
+        await target.protectExistingRows();
+        await MigrationService.importOwnedHistory(target, userId);
+        await MigrationService.protectOwnedArchive(target, userId);
+        expect(await target.lots.count()).toBe(0);
+        expect(await target.media.count()).toBe(0);
+        expect(await target.outbox.count()).toBe(0);
+        expect(await target.syncConflicts.count()).toBe(0);
+        expect(await target.syncCheckpoints.count()).toBe(0);
+        expect(await target.historicalArchive.count()).toBe(0);
+      }
+
+      expect(await legacy.outbox.get(uncertain.operation.id)).toEqual(uncertain.operation);
+      expect(await legacy.outbox.get(photoOperation.id)).toEqual(photoOperation);
+      expect(await legacy.syncConflicts.get(conflict.idConflicto)).toEqual(conflict);
+      expect(await legacy.lots.bulkGet([uncertain.lot.id, orphan.lot.id])).toEqual([uncertain.lot, orphan.lot]);
+      expect(await legacy.syncCheckpoints.get('lots')).toHaveProperty('cursorOpaco', 'cursor-compartido');
+      const storedPhoto = await legacy.media.get(photo.id);
+      expect(storedPhoto).toMatchObject({ nombreArchivo: photo.nombreArchivo, mimeType: photo.mimeType });
+      expect(new Uint8Array(await readLocalBlobBytes(storedPhoto!.blobData!))).toEqual(photoBytes);
+    } finally {
+      legacy.close();
+    }
+  });
+
+  it('impide migrar el historial a la base compartida o a otra cuenta', async () => {
+    const legacy = new FarmBoviLocalDB();
+    try {
+      const owned = await createHistoricalLot(legacy, A, 'Historial de A');
+      const target = DatabaseManager.activateForUser(B, await generateAccountDataKey());
+      await expect(MigrationService.importOwnedHistory(legacy, A)).rejects.toBeInstanceOf(LocalDatabaseLockedError);
+      await expect(MigrationService.importOwnedHistory(target, A)).rejects.toBeInstanceOf(LocalDatabaseLockedError);
+      await expect(MigrationService.protectOwnedArchive(target, A)).rejects.toBeInstanceOf(LocalDatabaseLockedError);
+      expect(await target.outbox.count()).toBe(0);
+      expect(await target.historicalArchive.count()).toBe(0);
+      expect(await legacy.outbox.get(owned.operation.id)).toEqual(owned.operation);
+    } finally {
+      legacy.close();
+    }
   });
 
   it('cancela respuestas HTTP y archivos demorados de la cuenta anterior', async () => {
