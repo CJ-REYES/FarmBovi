@@ -7,6 +7,7 @@ using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
 using FarmBovi.Api.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +17,15 @@ using Swashbuckle.AspNetCore.SwaggerGen;
 
 var migrationCommand = DatabaseMigrationCommand.IsRequested(args);
 var builder = WebApplication.CreateBuilder(migrationCommand ? [] : args);
-var connectionString = builder.Configuration.GetConnectionString("GanaBivi")
+var railway = builder.Configuration["Railway:Ingress"] is not null && !migrationCommand
+    ? new RailwayHosting(builder.Configuration)
+    : null;
+if (railway is not null)
+{
+    builder.WebHost.UseUrls($"http://0.0.0.0:{railway.Port}");
+    builder.Services.AddHsts(options => options.MaxAge = TimeSpan.FromDays(365));
+}
+var connectionString = railway?.RuntimeConnection ?? builder.Configuration.GetConnectionString("GanaBivi")
     ?? builder.Configuration.GetConnectionString("FarmBovi");
 if (string.IsNullOrWhiteSpace(connectionString))
 {
@@ -157,7 +166,22 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
 
 var app = builder.Build();
 
-app.UseForwardedHeaders();
+if (railway is null)
+{
+    app.UseForwardedHeaders();
+}
+else
+{
+    app.Use(async (context, next) =>
+    {
+        if (!railway.IsProbe(context.Request) && !railway.TryApplyIngress(context))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+        await next();
+    });
+}
 
 if (app.Environment.IsDevelopment())
 {
@@ -179,7 +203,8 @@ else
     else
     {
         app.UseHsts();
-        app.UseHttpsRedirection();
+        if (railway is null)
+            app.UseHttpsRedirection();
     }
 }
 
@@ -187,6 +212,11 @@ app.Use(async (context, next) =>
 {
     context.Response.OnStarting(() =>
     {
+        if (railway is not null)
+        {
+            context.Response.Headers.TryAdd("Content-Security-Policy", RailwayHosting.ContentSecurityPolicy);
+            context.Response.Headers.TryAdd("Cache-Control", "no-store");
+        }
         context.Response.Headers.TryAdd("X-Content-Type-Options", "nosniff");
         context.Response.Headers.TryAdd("X-Frame-Options", "DENY");
         context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -235,12 +265,31 @@ app.UseExpectedAccount();
 app.UseCookieCsrfOriginProtection();
 app.UseAuthorization();
 app.UseRateLimiter();
+if (railway is not null)
+{
+    app.Use(async (context, next) =>
+    {
+        var maxBodyBytes = context.GetEndpoint()?.Metadata.GetMetadata<IRequestSizeLimitMetadata>()?.MaxRequestBodySize;
+        if (context.Request.ContentLength is long length && maxBodyBytes is long limit && length > limit)
+        {
+            await Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge,
+                title: "La solicitud supera el tamaño permitido.").ExecuteAsync(context);
+            return;
+        }
+        await next();
+    });
+}
 app.MapControllers().RequireAuthorization();
 // Excepción pública: sonda de salud para despliegue/monitoreo (no expone datos de negocio).
 app.MapHealthChecks("/health").AllowAnonymous();
 
 if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
 {
+    if (railway is not null)
+    {
+        foreach (var prefix in new[] { "api", "uploads", "private", "app_data", "datasets", "admin", "provisioning" })
+            app.MapFallback($"/{prefix}/{{**path}}", () => Results.NotFound()).AllowAnonymous();
+    }
     app.MapFallbackToFile("index.html").AllowAnonymous();
 }
 

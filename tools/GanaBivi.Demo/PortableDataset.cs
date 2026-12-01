@@ -29,6 +29,7 @@ internal static class PortableDataset
     private static readonly byte[] Fixture = DemoMedia.ReadFixture();
     private static readonly string FixtureDigest = Sha(Fixture);
     private static readonly byte[] Newline = [(byte)'\n'];
+    internal const string PublishedDigest = "6d2906d9c0d634716cd47ff6081ecedc4ff4f7ee57370e448dbd0ac1454ad2cc";
     internal const string ManifestName = "manifest.json";
     internal const string ImageName = "ilustracion-demostracion.png";
     internal static readonly string[] Exclusions =
@@ -87,6 +88,18 @@ internal static class PortableDataset
         await using var stream = File.OpenRead(path);
         return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
     }
+
+    internal static async Task<DatasetManifest> VerifyPublished(string path, CancellationToken ct)
+    {
+        var manifestPath = Path.Combine(path, ManifestName);
+        RequirePublishedDigest(await ShaFile(manifestPath, ct));
+        var manifest = await Verify(path, ct);
+        RequirePublishedDigest(await ShaFile(manifestPath, ct));
+        return manifest;
+    }
+
+    private static void RequirePublishedDigest(string digest) =>
+        DemoConfig.Require(digest == PublishedDigest, "El manifiesto no corresponde a la publicación autorizada de GanaBivi.");
 
     internal static async Task<DatasetManifest> Verify(string path, CancellationToken ct)
     {

@@ -14,20 +14,23 @@ from urllib.request import Request, urlopen
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] != '--nginx-probe':
+    if len(sys.argv) != 4 or sys.argv[1] not in ('--nginx-probe', '--railway-probe'):
         raise SystemExit('La sonda se ejecuta mediante test-nginx-ganabivi-pwa.sh.')
     origin, ca = sys.argv[2:]
     if not origin.startswith('https://127.0.0.1:'):
         raise SystemExit('La sonda escribe exclusivamente en QA HTTPS de loopback.')
     workspace = Path(os.environ['GANABIVI_PRESENTATION_QA_DIR'])
-    config = json.loads((workspace / 'secrets.json').read_text())
-    assert config['database'] == 'ganabivi_presentacion_qa'
+    railway = sys.argv[1] == '--railway-probe'
+    if not railway:
+        config = json.loads((workspace / 'secrets.json').read_text())
+        assert config['database'] == 'ganabivi_presentacion_qa'
     state_path = workspace / 'probe-state.json'
     tls = ssl.create_default_context(cafile=ca)
     image = Path(os.environ['GANABIVI_PRESENTATION_QA_IMAGE']).read_bytes()
 
-    def request(route, status, data=None, token=None, mime='application/json'):
+    def request(route, status, data=None, token=None, mime='application/json', extra_headers=None):
         headers = {'Origin': origin}
+        headers.update(extra_headers or {})
         if token:
             headers['Authorization'] = f'Bearer {token}'
         if data is not None:
@@ -60,6 +63,8 @@ def main():
         assert animal['versionRegistro'] >= 2
         assert api(f'/api/media/archivos/{state["file"]}/contenido', token=token) == image
         assert api(f'/api/media/archivos/{state["baselineFile"]}/contenido', token=token) == image
+        if railway:
+            request('/api/ranchos', 200, extra_headers={'Cookie': state['authCookie']})
         api('/api/boviscale/estimaciones', 503, dict(idSolicitud=str(uuid.uuid4()), idAnimal=state['animal'],
             idRancho=state['ranch'], idArchivo=state['file']), token)
         response = api('/api/auth/local-storage-key', data={'envelope': state['envelope']}, token=token)
@@ -88,6 +93,14 @@ def main():
         login, headers = request('/api/auth/login', 200, dict(credential, idDispositivo=f'presentacion-qa-{index:02d}'))
         cookies = headers.get_all('Set-Cookie', [])
         assert any('secure' in cookie.lower() and 'httponly' in cookie.lower() for cookie in cookies)
+        if railway and index == 0:
+            assert cookies and all('secure' in cookie.lower() and 'httponly' in cookie.lower()
+                                   and 'samesite=lax' in cookie.lower() for cookie in cookies)
+            auth_cookie = '; '.join(cookie.split(';', 1)[0] for cookie in cookies)
+            request('/api/ranchos', 200, extra_headers={'Cookie': auth_cookie})
+            request('/api/auth/local-storage-key', 403, {}, extra_headers={
+                'Cookie': auth_cookie, 'Origin': 'https://elsewhere.example'})
+            request('/api/auth/local-storage-key', 200, {}, extra_headers={'Cookie': auth_cookie})
         ranches = login['ranchos']
         assert len(ranches) == 2 and all(ranch['rol'] == 'Admin' for ranch in ranches)
         inventory = api('/api/animales', token=login['token'])
@@ -108,6 +121,10 @@ def main():
     assert len(photos) == 1
     baseline_file = photos[0]['idArchivo']
     assert api(f'/api/media/archivos/{baseline_file}/contenido', token=token) == image
+    if railway:
+        api(f'/api/media/archivos/{baseline_file}/contenido', 401)
+        request('/api/media/archivos', 413, b'x' * (12 * 1024 * 1024 + 1), token,
+                'multipart/form-data; boundary=qa-size-check')
     lots = api(f'/api/lotes?idRancho={ranch}', token=token)
     before, destination = (lot['idLote'] for lot in lots[:2])
 
@@ -141,6 +158,8 @@ def main():
                  baselineFile=baseline_file, envelope=protected['envelope'], dataKeySha256=key_hash(protected))
     fd = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, 'w') as file:
+        if railway:
+            state['authCookie'] = auth_cookie
         json.dump(state, file)
     print('15 cuentas, permisos y conteos aprobados. Alta, pesaje por Push, imagen privada y movimiento confirmados.')
 

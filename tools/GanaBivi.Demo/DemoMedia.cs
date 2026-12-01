@@ -15,9 +15,9 @@ internal sealed class DemoMedia
     private readonly byte[] fixture = ReadFixture();
     internal string Checksum { get; }
 
-    internal DemoMedia(string workspace)
+    internal DemoMedia(string workspace, string? mediaRoot = null)
     {
-        root = Path.Combine(workspace, "media");
+        root = mediaRoot ?? Path.Combine(workspace, "media");
         staging = Path.Combine(workspace, "media-staging");
         storage = new LocalFileMediaStorageProvider(workspace, new MediaStorageOptions { PrivateRootPath = root });
         stagingStorage = new LocalFileMediaStorageProvider(workspace, new MediaStorageOptions { PrivateRootPath = staging });

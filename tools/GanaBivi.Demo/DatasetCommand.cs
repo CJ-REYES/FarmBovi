@@ -16,6 +16,13 @@ internal static class DatasetCommand
             return 0;
         }
 
+        if (args is ["verify-published-dataset", "--dataset", var published])
+        {
+            var verified = await PortableDataset.VerifyPublished(Path.GetFullPath(published), ct);
+            Console.WriteLine($"Dataset v{verified.FormatVersion} publicado: {verified.Entities.Count} entidades y {verified.Entities.Values.Sum(file => file.Rows)} filas.");
+            return 0;
+        }
+
         if (args is ["export", "--local-demo", var source, "--dataset", var output, "--source-sha", var sha])
         {
             DemoConfig.Require(sha.Length == 40 && sha.All(Uri.IsHexDigit),
@@ -125,15 +132,15 @@ internal static class DatasetCommand
         }
     }
 
-    private static async Task<int> Import(DemoConfig config, FarmDbContext db, DemoDatabase target, string path,
-        DatasetManifest dataset, string digest, CancellationToken ct)
+    internal static async Task<int> Import(DemoConfig config, FarmDbContext db, DemoDatabase target, string path,
+        DatasetManifest dataset, string digest, CancellationToken ct, string? volumeSignature = null)
     {
         var currentSchema = db.Database.GetMigrations().ToArray();
         DemoConfig.Require(dataset.SchemaMigrations.SequenceEqual(currentSchema),
             "El dataset v1 requiere importar con el SHA que ofrece el esquema inicial documentado.");
         var plan = new DemoPlan(config);
-        var media = new DemoMedia(config.Directory);
-        var signature = plan.Signature(media.Checksum);
+        var media = new DemoMedia(config.Directory, config.MediaRoot);
+        var signature = volumeSignature ?? plan.Signature(media.Checksum);
         var existing = await target.ReadManifest(ct);
         if (existing is not null)
         {

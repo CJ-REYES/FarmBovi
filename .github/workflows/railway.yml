@@ -1,0 +1,39 @@
+name: GanaBivi Railway
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop, "codex/ganabivi-railway"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  railway-image-and-persistence:
+    name: Railway Image & Persistent Startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: FrontEnd/package-lock.json
+      - name: Build the Railway image
+        run: docker build --tag ganabivi-railway:ci .
+      - name: Install Chromium for the HTTPS PWA checks
+        working-directory: FrontEnd
+        env:
+          CI: "true"
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Exercise isolated MySQL and persistent application volumes
+        env:
+          CI: "true"
+        run: deploy/test-railway.sh ganabivi-railway:ci
