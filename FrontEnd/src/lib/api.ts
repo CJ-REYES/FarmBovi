@@ -7,6 +7,7 @@ import type {
 import type { BackendLotePayload } from '../types/lot';
 import type {
   BackendMovimientoAnimalDto,
+  HechoHistoricoTrasladoDto,
   BackendMovimientoAnimalPayload,
   TrasladoAnimalRanchoPayload,
   TrasladoLoteRanchoPayload,
@@ -46,7 +47,6 @@ import type {
   BackendRanchoPayload,
   ChangePasswordRequestDto,
   CreateUsuarioRanchoPayload,
-  CreateUsuarioRequestDto,
   DeviceSessionSummaryDto,
   LoginRequestDto,
   LoginResponseDto,
@@ -55,6 +55,7 @@ import type {
   SessionInfoResponseDto,
   UpdateProfileRequestDto,
   UserConfig,
+  UsuarioRanchoDto,
   UsuarioResponseDto
 } from '../types/auth';
 
@@ -63,6 +64,8 @@ import {
   getApiCredentialsMode,
   isTokenOrExpiryExpired
 } from './auth-storage';
+
+import { DatabaseManager } from './database/db';
 
 export const API_BASE_URL = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
@@ -77,6 +80,7 @@ export const BACKEND_ROUTES = {
   AUTH_LOGIN: '/auth/login',
   AUTH_REGISTER: '/auth/register',
   AUTH_SESSION: '/auth/session',
+  AUTH_LOCAL_STORAGE_KEY: '/auth/local-storage-key',
   AUTH_REFRESH: '/auth/refresh',
   AUTH_REVALIDATE: '/auth/revalidate',
   AUTH_SESSIONS: '/auth/sessions',
@@ -106,6 +110,9 @@ export type ApiErrorCategory =
   | 'authentication'
   | 'authorization'
   | 'connectivity'
+  | 'timeout'
+  | 'not_found'
+  | 'rate_limit'
   | 'validation'
   | 'conflict'
   | 'server'
@@ -113,10 +120,13 @@ export type ApiErrorCategory =
 
 export type UnauthorizedReason = 'expired' | 'unauthorized';
 
-export function classifyHttpError(status: number): ApiErrorCategory {
+export function classifyHttpError(status: number, errorCode?: string | null): ApiErrorCategory {
+  if (errorCode === 'NET_TIMEOUT' || status === 408) return 'timeout';
   if (status === 0) return 'connectivity';
   if (status === 401) return 'authentication';
   if (status === 403) return 'authorization';
+  if (status === 404) return 'not_found';
+  if (status === 429) return 'rate_limit';
   if (status === 400 || status === 422) return 'validation';
   if (status === 409) return 'conflict';
   if (status >= 500) return 'server';
@@ -156,8 +166,8 @@ export class ApiError extends Error {
     this.status = status;
     this.data = data;
     this.retryAfterMs = retryAfterMs;
-    this.category = classifyHttpError(status);
     this.errorCode = errorCode !== undefined ? errorCode : extractErrorCode(data);
+    this.category = classifyHttpError(status, this.errorCode);
   }
 
   get isAuthError(): boolean {
@@ -170,6 +180,14 @@ export class ApiError extends Error {
 
   get isConnectivityError(): boolean {
     return this.category === 'connectivity';
+  }
+
+  get isTimeoutError(): boolean {
+    return this.category === 'timeout';
+  }
+
+  get isRateLimitError(): boolean {
+    return this.category === 'rate_limit';
   }
 
   get isValidationError(): boolean {
@@ -191,7 +209,10 @@ function parseRetryAfterHeader(headerValue: string | null): number | null {
 }
 
 type UnauthorizedHandler = (reason: UnauthorizedReason) => void;
+type TokenRefreshHandler = () => Promise<boolean>;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
+let tokenRefreshHandler: TokenRefreshHandler | null = null;
+let refreshInFlightPromise: Promise<boolean> | null = null;
 let authEpoch = 1;
 let lastHandledUnauthorizedEpoch = 0;
 
@@ -202,6 +223,36 @@ let lastHandledUnauthorizedEpoch = 0;
  */
 export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
+}
+
+/**
+ * Registra un renovador single-flight de JWT (p. ej. `POST /api/auth/refresh`) que
+ * se intenta automáticamente una sola vez antes de declarar expirada la sesión.
+ */
+export function registerTokenRefreshHandler(handler: TokenRefreshHandler | null): void {
+  tokenRefreshHandler = handler;
+}
+
+async function attemptSingleFlightTokenRefresh(): Promise<boolean> {
+  if (!tokenRefreshHandler) {
+    return false;
+  }
+  if (refreshInFlightPromise) {
+    return await refreshInFlightPromise;
+  }
+  refreshInFlightPromise = (async () => {
+    try {
+      return await tokenRefreshHandler();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        throw err;
+      }
+      return false;
+    } finally {
+      refreshInFlightPromise = null;
+    }
+  })();
+  return await refreshInFlightPromise;
 }
 
 /**
@@ -283,6 +334,26 @@ export function buildApiUrl(path: string): string {
   return `${API_BASE_URL}${normalizedPath}`;
 }
 
+function isConfiguredApiOrigin(url: string): boolean {
+  const appOrigin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin;
+  try {
+    const target = new URL(url, appOrigin);
+    const api = new URL(API_BASE_URL, appOrigin);
+    return (target.protocol === 'https:' || target.protocol === 'http:') &&
+      !target.username && !target.password && target.origin === api.origin;
+  } catch {
+    return false;
+  }
+}
+
+function requireConfiguredApiUrl(path: string): string {
+  const url = buildApiUrl(path);
+  if (!isConfiguredApiOrigin(url)) {
+    throw new TypeError('El origen de la solicitud difiere del origen configurado para la API de GanaBivi.');
+  }
+  return url;
+}
+
 /**
  * Resuelve la URL pública de una imagen devuelta por el Backend (ej. `/api/media/uploads/...`)
  * para renderizarla directamente en etiquetas `<img src="..." />` tanto con proxy local como con
@@ -309,7 +380,7 @@ export function resolveMediaUrl(urlOrPath?: string | null): string | null {
 
 export function buildSafeHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
-    Accept: 'application/json',
+    Accept: 'application/json, application/problem+json',
     ...extraHeaders
   };
 
@@ -328,12 +399,7 @@ function extractErrorMessage(parsedBody: unknown, rawText: string, status: numbe
 
   if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
     const bodyRecord = parsedBody as Record<string, unknown>;
-    if (typeof bodyRecord.mensaje === 'string' && bodyRecord.mensaje.trim().length > 0) {
-      return bodyRecord.mensaje.trim();
-    }
-    if (typeof bodyRecord.message === 'string' && bodyRecord.message.trim().length > 0) {
-      return bodyRecord.message.trim();
-    }
+    // Prioridad 1: RFC 7807 ProblemDetails / ValidationProblemDetails (`detail` y `errors`).
     if (typeof bodyRecord.detail === 'string' && bodyRecord.detail.trim().length > 0) {
       return bodyRecord.detail.trim();
     }
@@ -344,6 +410,13 @@ function extractErrorMessage(parsedBody: unknown, rawText: string, status: numbe
       if (messages.length > 0) {
         return messages.join(' ');
       }
+    }
+    // Prioridad 2: Contratos estructurados de dominio (ej. ConflictoSyncResponse / PullErrorResponse).
+    if (typeof bodyRecord.mensaje === 'string' && bodyRecord.mensaje.trim().length > 0) {
+      return bodyRecord.mensaje.trim();
+    }
+    if (typeof bodyRecord.message === 'string' && bodyRecord.message.trim().length > 0) {
+      return bodyRecord.message.trim();
     }
     if (typeof bodyRecord.title === 'string' && bodyRecord.title.trim().length > 0) {
       return bodyRecord.title.trim();
@@ -364,6 +437,8 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   allowEmptyResponse?: boolean;
   signal?: AbortSignal;
+  /** Interno: evita reintentar renovación de JWT más de una vez por petición. */
+  _skipAuthRefresh?: boolean;
 }
 
 export interface ApiBlobRequestOptions {
@@ -373,7 +448,16 @@ export interface ApiBlobRequestOptions {
   triggerUnauthorizedOn401?: boolean;
 }
 
-function buildAbortSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+function buildAbortSignal(
+  timeoutMs: number, externalSignal?: AbortSignal, accountSignal?: AbortSignal
+): AbortSignal {
+  if (accountSignal) {
+    if (!externalSignal || typeof AbortSignal.any !== 'function') {
+      externalSignal = accountSignal;
+    } else {
+      externalSignal = AbortSignal.any([externalSignal, accountSignal]);
+    }
+  }
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   if (!externalSignal) {
     return timeoutSignal;
@@ -398,23 +482,31 @@ export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<{ status: number; data: T; headers: Headers }> {
-  const url = buildApiUrl(path);
+  const url = requireConfiguredApiUrl(path);
+  const account = isPublicAuthPath(path) ? null : DatabaseManager.getAccountRequestContext();
   const method = options.method || 'GET';
   const hasJsonBody = options.body !== undefined && !(options.body instanceof FormData);
 
-  // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401
+  // Detectar localmente un JWT ya expirado antes de disparar una petición condenada a 401:
+  // si existe renovador registrado (refresh token), renovar en single-flight antes de abortar.
   if (!isPublicAuthPath(path)) {
-    const activeToken = AuthTokenStore.getAccessToken();
+    const activeToken = options.headers?.Authorization?.replace(/^Bearer /i, '') ?? AuthTokenStore.getAccessToken();
     if (activeToken && isTokenOrExpiryExpired(activeToken)) {
-      triggerUnauthorizedOnce('expired');
-      throw new ApiError(
-        'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
-        401,
-        null,
-        null,
-        undefined,
-        'AUTH_TOKEN_EXPIRED'
-      );
+      const refreshed = !options._skipAuthRefresh
+        ? await attemptSingleFlightTokenRefresh()
+        : false;
+      account?.signal.throwIfAborted();
+      if (!refreshed) {
+        triggerUnauthorizedOnce('expired');
+        throw new ApiError(
+          'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+          401,
+          null,
+          null,
+          undefined,
+          'AUTH_TOKEN_EXPIRED'
+        );
+      }
     }
   }
 
@@ -424,6 +516,8 @@ export async function apiRequest<T>(
       : options.headers
   );
 
+  if (account) headers['X-Expected-User-Id'] = account.userId;
+  account?.signal.throwIfAborted();
   let response: Response;
   try {
     response = await fetch(url, {
@@ -431,13 +525,14 @@ export async function apiRequest<T>(
       headers,
       credentials: getApiCredentialsMode(),
       cache: 'no-store',
+      redirect: 'error',
       body:
         options.body === undefined
           ? undefined
           : options.body instanceof FormData
             ? options.body
             : JSON.stringify(options.body),
-      signal: buildAbortSignal(options.timeoutMs ?? 12000, options.signal)
+      signal: buildAbortSignal(options.timeoutMs ?? 12000, options.signal, account?.signal)
     });
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'TimeoutError';
@@ -456,6 +551,7 @@ export async function apiRequest<T>(
   const retryAfterMs = parseRetryAfterHeader(response.headers.get('Retry-After'));
   const contentType = response.headers.get('Content-Type') || '';
   const rawText = await response.text();
+  account?.signal.throwIfAborted();
 
   // Detecta respuestas HTML (ej. fallback index.html de SPA cuando una ruta API no existe)
   if (contentType.includes('text/html') || rawText.trimStart().toLowerCase().startsWith('<!doctype html')) {
@@ -479,6 +575,29 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     const errorCode = extractErrorCode(parsedBody);
+    if (
+      response.status === 401 &&
+      errorCode !== 'AUTH_ACCOUNT_CHANGED' &&
+      !isPublicAuthPath(path) &&
+      !options._skipAuthRefresh &&
+      tokenRefreshHandler !== null &&
+      (Boolean(headers.Authorization) || hasActiveAuthSession() || Boolean(AuthTokenStore.getRefreshToken()))
+    ) {
+      const refreshed = await attemptSingleFlightTokenRefresh();
+      account?.signal.throwIfAborted();
+      if (refreshed) {
+        const sanitizedHeaders = options.headers ? { ...options.headers } : undefined;
+        if (sanitizedHeaders && 'Authorization' in sanitizedHeaders) {
+          delete sanitizedHeaders.Authorization;
+        }
+        return await apiRequest<T>(path, {
+          ...options,
+          headers: sanitizedHeaders,
+          _skipAuthRefresh: true
+        });
+      }
+    }
+
     if (
       response.status === 401 &&
       (Boolean(headers.Authorization) || hasActiveAuthSession()) &&
@@ -528,61 +647,72 @@ export async function apiRequest<T>(
 }
 
 /**
- * Cliente unificado para descargar contenido binario protegido (fotos privadas de animales,
- * imágenes incrustadas en reportes PDF, etc.) adjuntando siempre `Authorization: Bearer`
- * y respetando el modo de credenciales de la PWA (`credentials: 'include'`).
+ * Descarga binarios protegidos del backend configurado o recursos públicos externos.
+ * Solo el backend recibe credenciales de la PWA.
  */
 export async function apiFetchBlob(
   urlOrPath: string,
   options: ApiBlobRequestOptions = {}
 ): Promise<Blob> {
   const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
-  const activeToken = AuthTokenStore.getAccessToken();
+  const isApiResource = isConfiguredApiOrigin(targetUrl);
+  const account = isApiResource ? DatabaseManager.getAccountRequestContext() : null;
+  const activeToken = isApiResource ? AuthTokenStore.getAccessToken() : null;
   if (activeToken && isTokenOrExpiryExpired(activeToken)) {
-    if (options.triggerUnauthorizedOn401 !== false) {
-      triggerUnauthorizedOnce('expired');
+    const refreshed = await attemptSingleFlightTokenRefresh();
+    account?.signal.throwIfAborted();
+    if (!refreshed) {
+      if (options.triggerUnauthorizedOn401 !== false) triggerUnauthorizedOnce('expired');
+      throw new ApiError(
+        'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
+        401, null, null, undefined, 'AUTH_TOKEN_EXPIRED'
+      );
     }
-    throw new ApiError(
-      'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.',
-      401,
-      null,
-      null,
-      undefined,
-      'AUTH_TOKEN_EXPIRED'
-    );
   }
 
-  const headers = buildSafeHeaders({
-    Accept: 'image/*, application/octet-stream',
-    ...options.headers
-  });
+  const accept = 'image/*, application/octet-stream';
+  const headers = isApiResource
+    ? buildSafeHeaders({ Accept: accept, ...options.headers })
+    : { Accept: new Headers(options.headers).get('Accept') ?? accept };
 
-  let response: Response;
-  try {
-    response = await fetch(targetUrl, {
-      method: 'GET',
-      headers,
-      credentials: getApiCredentialsMode(),
-      cache: 'no-store',
-      signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal)
-    });
-  } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-    throw new ApiError(
-      isTimeout
-        ? 'Tiempo de espera agotado al descargar el recurso.'
-        : 'No fue posible establecer conexión con el servidor.',
-      0,
-      null,
-      null,
-      err,
-      isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
-    );
+  if (account) headers['X-Expected-User-Id'] = account.userId;
+  const download = async (requestHeaders: HeadersInit): Promise<Response> => {
+    account?.signal.throwIfAborted();
+    try {
+      return await fetch(targetUrl, {
+        method: 'GET',
+        headers: requestHeaders,
+        credentials: isApiResource ? getApiCredentialsMode() : 'omit',
+        cache: 'no-store',
+        redirect: isApiResource ? 'error' : 'follow',
+        signal: buildAbortSignal(options.timeoutMs ?? 15000, options.signal, account?.signal)
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      throw new ApiError(
+        isTimeout
+          ? 'Tiempo de espera agotado al descargar el recurso.'
+          : 'No fue posible establecer conexión con el servidor.',
+        0, null, null, err, isTimeout ? 'NET_TIMEOUT' : 'NET_OFFLINE'
+      );
+    }
+  };
+
+  let response = await download(headers);
+  account?.signal.throwIfAborted();
+  if (isApiResource && response.status === 401 && AuthTokenStore.getRefreshToken() &&
+      await attemptSingleFlightTokenRefresh()) {
+    const renewedHeaders = new Headers(headers);
+    renewedHeaders.delete('Authorization');
+    const token = AuthTokenStore.getAccessToken();
+    if (token) renewedHeaders.set('Authorization', `Bearer ${token}`);
+    response = await download(renewedHeaders);
+    account?.signal.throwIfAborted();
   }
 
   if (!response.ok) {
     if (
-      response.status === 401 &&
+      isApiResource && response.status === 401 &&
       options.triggerUnauthorizedOn401 !== false &&
       (Boolean(headers.Authorization) || hasActiveAuthSession())
     ) {
@@ -590,10 +720,17 @@ export async function apiFetchBlob(
         detectUnauthorizedReason(null, response.headers.get('WWW-Authenticate'))
       );
     }
-    throw new ApiError(`Error HTTP ${response.status} al descargar el recurso.`, response.status);
+    throw new ApiError(
+      `Error HTTP ${response.status} al descargar el recurso.`,
+      response.status,
+      null,
+      parseRetryAfterHeader(response.headers.get('Retry-After'))
+    );
   }
 
-  return await response.blob();
+  const blob = await response.blob();
+  account?.signal.throwIfAborted();
+  return blob;
 }
 
 /**
@@ -604,14 +741,20 @@ export async function apiProbeEndpoint(
   urlOrPath: string,
   timeoutMs = 5000
 ): Promise<Response> {
-  const targetUrl = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : buildApiUrl(urlOrPath);
-  return await fetch(targetUrl, {
+  const targetUrl = requireConfiguredApiUrl(urlOrPath);
+  const account = DatabaseManager.getAccountRequestContext();
+  const headers = buildSafeHeaders();
+  if (account) headers['X-Expected-User-Id'] = account.userId;
+  const response = await fetch(targetUrl, {
     method: 'GET',
-    headers: buildSafeHeaders(),
+    headers,
     credentials: getApiCredentialsMode(),
     cache: 'no-store',
-    signal: AbortSignal.timeout(timeoutMs)
+    redirect: 'error',
+    signal: buildAbortSignal(timeoutMs, undefined, account?.signal)
   });
+  account?.signal.throwIfAborted();
+  return response;
 }
 
 export const cattleApi = {
@@ -731,6 +874,19 @@ export const authApi = {
     return res.data;
   },
 
+  async openLocalStorageKey(
+    userId: string, input: { envelope?: string; dataKey?: string }, token?: string, signal?: AbortSignal
+  ): Promise<{ envelope: string; dataKey: string }> {
+    const response = await apiRequest<{ envelope: string; dataKey: string }>(BACKEND_ROUTES.AUTH_LOCAL_STORAGE_KEY, {
+      method: 'POST',
+      body: input,
+      headers: { 'X-Expected-User-Id': userId, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal,
+      _skipAuthRefresh: true
+    });
+    return response.data;
+  },
+
   async refresh(refreshToken: string, idDispositivo?: string | null): Promise<LoginResponseDto> {
     const res = await apiRequest<LoginResponseDto>(BACKEND_ROUTES.AUTH_REFRESH, {
       method: 'POST',
@@ -801,6 +957,11 @@ export const authApi = {
 };
 
 export const usuariosApi = {
+  async list(signal?: AbortSignal): Promise<UsuarioResponseDto[]> {
+    const res = await apiRequest<UsuarioResponseDto[]>(BACKEND_ROUTES.USUARIOS, { signal });
+    return res.data;
+  },
+
   async getMe(): Promise<UsuarioResponseDto> {
     const res = await apiRequest<UsuarioResponseDto>(`${BACKEND_ROUTES.USUARIOS}/me`, {
       method: 'GET'
@@ -861,20 +1022,6 @@ export const usuariosApi = {
     return res.data;
   },
 
-  async create(input: CreateUsuarioRequestDto): Promise<UsuarioResponseDto> {
-    const res = await apiRequest<UsuarioResponseDto>(BACKEND_ROUTES.USUARIOS, {
-      method: 'POST',
-      body: {
-        idUsuario: input.idUsuario,
-        nombre: input.nombre.trim(),
-        correo: input.correo.trim().toLowerCase(),
-        contrasena: input.contrasena,
-        estado: input.estado.trim() || 'Activo'
-      }
-    });
-    return res.data;
-  },
-
   async getById(id: string): Promise<UsuarioResponseDto> {
     const res = await apiRequest<UsuarioResponseDto>(`${BACKEND_ROUTES.USUARIOS}/${id}`, {
       method: 'GET'
@@ -884,10 +1031,88 @@ export const usuariosApi = {
 };
 
 export const usuarioRanchosApi = {
-  async create(input: CreateUsuarioRanchoPayload): Promise<unknown> {
-    const res = await apiRequest<unknown>(BACKEND_ROUTES.USUARIO_RANCHOS, {
+  async list(signal?: AbortSignal): Promise<UsuarioRanchoDto[]> {
+    const res = await apiRequest<UsuarioRanchoDto[]>(BACKEND_ROUTES.USUARIO_RANCHOS, { signal });
+    return res.data;
+  },
+
+  async create(input: CreateUsuarioRanchoPayload): Promise<UsuarioRanchoDto> {
+    const res = await apiRequest<UsuarioRanchoDto>(BACKEND_ROUTES.USUARIO_RANCHOS, {
       method: 'POST',
       body: input
+    });
+    return res.data;
+  },
+
+  async update(id: string, input: Omit<CreateUsuarioRanchoPayload, 'idUsuarioRancho'>, version: number): Promise<void> {
+    await apiRequest(`${BACKEND_ROUTES.USUARIO_RANCHOS}/${id}`, {
+      method: 'PUT',
+      headers: { 'If-Match': `"${version}"` },
+      body: input,
+      allowEmptyResponse: true
+    });
+  },
+
+  async revoke(id: string, version: number): Promise<void> {
+    await apiRequest(`${BACKEND_ROUTES.USUARIO_RANCHOS}/${id}`, {
+      method: 'DELETE',
+      headers: { 'If-Match': `"${version}"` },
+      allowEmptyResponse: true
+    });
+  }
+};
+
+export interface RanchInvitation {
+  idInvitacion: string;
+  idDestinatario: string | null;
+  correo: string | null;
+  rol: string;
+  expiraEn: string;
+}
+
+export interface RanchInvitationPreview {
+  idRancho: string;
+  nombreRancho: string;
+  rol: string;
+  expiraEn: string;
+}
+
+const RANCH_PERSONNEL = '/api/personal-rancho';
+
+export const ranchPersonnelApi = {
+  async eligible(ranchId: string, signal?: AbortSignal) {
+    const res = await apiRequest<Pick<UsuarioResponseDto, 'idUsuario' | 'nombre' | 'correo'>[]>(
+      `${RANCH_PERSONNEL}/${ranchId}/elegibles`, { signal });
+    return res.data;
+  },
+
+  async invitations(ranchId: string, signal?: AbortSignal) {
+    const res = await apiRequest<RanchInvitation[]>(`${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { signal });
+    return res.data;
+  },
+
+  async invite(ranchId: string, idDestinatario: string, rol: string) {
+    const res = await apiRequest<{ invitacion: RanchInvitation; codigo: string }>(
+      `${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { method: 'POST', body: { idDestinatario, rol } });
+    return res.data;
+  },
+
+  async cancel(ranchId: string, inviteId: string) {
+    await apiRequest(`${RANCH_PERSONNEL}/${ranchId}/invitaciones/${inviteId}`, {
+      method: 'DELETE', allowEmptyResponse: true
+    });
+  },
+
+  async preview(codigo: string) {
+    const res = await apiRequest<RanchInvitationPreview>(`${RANCH_PERSONNEL}/invitaciones/consultar`, {
+      method: 'POST', body: { codigo }
+    });
+    return res.data;
+  },
+
+  async accept(codigo: string) {
+    const res = await apiRequest<{ idRancho: string; yaAceptada: boolean }>(`${RANCH_PERSONNEL}/invitaciones/aceptar`, {
+      method: 'POST', body: { codigo }
     });
     return res.data;
   }
@@ -930,6 +1155,14 @@ export const ranchesApi = {
 };
 
 export const movementsApi = {
+  async getTransferHistory(signal?: AbortSignal): Promise<HechoHistoricoTrasladoDto[]> {
+    const res = await apiRequest<HechoHistoricoTrasladoDto[]>(
+      `${BACKEND_ROUTES.MOVIMIENTOS}/historial-traslados`,
+      { method: 'GET', signal }
+    );
+    return Array.isArray(res.data) ? res.data : [];
+  },
+
   async list(incluirEliminados = false): Promise<BackendMovimientoAnimalDto[]> {
     const query = incluirEliminados ? '?incluirEliminados=true' : '';
     const res = await apiRequest<BackendMovimientoAnimalDto[]>(
@@ -1124,8 +1357,14 @@ export const treatmentsApi = {
 };
 
 export const remindersApi = {
-  async list(incluirEliminados = false): Promise<BackendRecordatorioDto[]> {
-    const query = incluirEliminados ? '?incluirEliminados=true' : '';
+  async list(incluirEliminados = false, filter?: { idAnimal: string; idRancho: string }): Promise<BackendRecordatorioDto[]> {
+    const parameters = new URLSearchParams();
+    if (incluirEliminados) parameters.set('incluirEliminados', 'true');
+    if (filter) {
+      parameters.set('idAnimal', filter.idAnimal);
+      parameters.set('idRancho', filter.idRancho);
+    }
+    const query = parameters.size ? `?${parameters}` : '';
     const res = await apiRequest<BackendRecordatorioDto[]>(
       `${BACKEND_ROUTES.RECORDATORIOS}${query}`,
       { method: 'GET' }

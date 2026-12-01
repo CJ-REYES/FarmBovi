@@ -22,6 +22,7 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { resolveMediaUrl } from '../../lib/api';
@@ -36,7 +37,8 @@ import {
 
 export default function ProfilePage() {
   const navigate = useNavigate();
-  const { session, isAuthenticated, logout } = useAuth();
+  const { session, activeRanch, isAuthenticated, logout } = useAuth();
+  const { totalBadgeCount, isOnline } = useSyncStatus();
   const { ranches } = useSharedCattle();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -153,8 +155,8 @@ export default function ProfilePage() {
     setErrorMsg(null);
     setFeedback(null);
 
-    if (confirmNewPassword && newPassword !== confirmNewPassword) {
-      setErrorMsg('La confirmación de la nueva contraseña no coincide.');
+    if (!confirmNewPassword.trim() || newPassword !== confirmNewPassword) {
+      setErrorMsg('La confirmación de la nueva contraseña es obligatoria y debe coincidir.');
       return;
     }
 
@@ -222,6 +224,36 @@ export default function ProfilePage() {
           </button>
         )}
       </header>
+
+      {isAuthenticated && session && !isOnline && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-amber-500/30 text-amber-900 text-[12px] flex items-start gap-2"
+        >
+          <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+          <span>
+            Estás sin conexión: puedes consultar tu perfil y administrar tu acceso offline local,
+            pero actualizar datos de cuenta, contraseña, foto o preferencias en el servidor requiere
+            conexión a Internet.
+          </span>
+        </div>
+      )}
+
+      {isAuthenticated && session && totalBadgeCount > 0 && (
+        <div
+          role="status"
+          data-testid="profile-pending-logout-notice"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-amber-500/30 text-amber-900 text-[12px] flex items-start gap-2"
+        >
+          <Clock size={15} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+          <span>
+            Tienes <strong>{totalBadgeCount} operación(es) local(es)</strong> sin confirmar
+            {!isOnline ? ' (modo sin conexión)' : ''}. Si cierras sesión ahora, tus datos no se
+            eliminarán: permanecerán resguardados en tu base local hasta que vuelvas a iniciar
+            sesión con esta misma cuenta.
+          </span>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -309,10 +341,15 @@ export default function ProfilePage() {
                   <Mail size={14} className="text-brand-primary" />
                   <span>{session.correo}</span>
                 </p>
+                <label className="mt-2 grid gap-1 text-[13px] text-brand-slate">
+                  Identificador de mi cuenta
+                  <input readOnly value={session.idUsuario} onFocus={(event) => event.currentTarget.select()}
+                    className="w-full max-w-xs rounded-md border border-border-light bg-surface-white px-2 py-1 font-mono text-xs" />
+                </label>
                 <div className="flex flex-wrap items-center gap-3 mt-2 text-[12px] text-brand-slate/65">
                   <span className="inline-flex items-center gap-1">
                     <Shield size={13} className="text-brand-primary" />
-                    Rol: {session.ranchos[0]?.rol || 'Productor'}
+                    Rol: {activeRanch?.rol || session.ranchos[0]?.rol || 'Productor'}
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <Clock size={13} className="text-brand-primary" />
@@ -332,7 +369,7 @@ export default function ProfilePage() {
                 />
                 <button
                   type="button"
-                  disabled={uploadingPhoto}
+                  disabled={uploadingPhoto || !isOnline}
                   onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-3.5 h-[38px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                 >
@@ -349,7 +386,7 @@ export default function ProfilePage() {
                 {session.fotoPerfilUrl && (
                   <button
                     type="button"
-                    disabled={uploadingPhoto}
+                    disabled={uploadingPhoto || !isOnline}
                     onClick={() => void handleDeletePhoto()}
                     className="inline-flex items-center gap-1.5 px-3 h-[38px] rounded-lg border border-status-danger/30 text-status-danger hover:bg-status-danger/10 text-[13px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                   >
@@ -419,7 +456,7 @@ export default function ProfilePage() {
 
                 <button
                   type="submit"
-                  disabled={savingProfile}
+                  disabled={savingProfile || !isOnline}
                   className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {savingProfile ? (
@@ -511,7 +548,7 @@ export default function ProfilePage() {
 
                 <button
                   type="submit"
-                  disabled={savingPassword}
+                  disabled={savingPassword || !isOnline}
                   className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-forest hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {savingPassword ? (
@@ -656,7 +693,7 @@ export default function ProfilePage() {
 
               <button
                 type="submit"
-                disabled={savingConfig}
+                disabled={savingConfig || !isOnline}
                 className="inline-flex items-center justify-center gap-2 px-5 h-[42px] rounded-lg bg-brand-primary hover:bg-brand-dark text-white text-[13px] font-semibold shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {savingConfig ? (

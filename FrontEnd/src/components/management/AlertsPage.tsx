@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -43,6 +44,7 @@ import {
   formatAlertRelativeTiming,
   isAlertPendingEstado
 } from '../../services/alert.validation';
+import { isTreatmentPending } from '../../services/health.validation';
 import {
   SystemNotificationsService,
   type SystemAlertItem
@@ -72,8 +74,8 @@ function formatDateTimeDisplay(iso: string | null | undefined): string {
   });
 }
 
-function renderTimingBadge(alert: AlertRecord) {
-  const timing = classifyAlertTiming(alert);
+function renderTimingBadge(alert: AlertRecord, upcomingWindowDays?: number) {
+  const timing = classifyAlertTiming(alert, new Date(), upcomingWindowDays);
   const label = formatAlertRelativeTiming(alert);
 
   const styles: Record<AlertTimingStatus, string> = {
@@ -135,7 +137,9 @@ export default function AlertsPage() {
 
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [pendingTreatments, setPendingTreatments] = useState<Treatment[]>([]);
+  const [allTreatments, setAllTreatments] = useState<Treatment[]>([]);
   const [ranches, setRanches] = useState<RanchOption[]>([]);
+  const alertWindowDays = session?.configuracion?.diasAvisoAlertas ?? 7;
   const [animals, setAnimals] = useState<Cattle[]>([]);
   const [lots, setLots] = useState<Lot[]>([]);
   const [systemHistory, setSystemHistory] = useState<SystemAlertItem[]>(() =>
@@ -199,6 +203,7 @@ export default function AlertsPage() {
       });
       setAlerts(result.alerts);
       setPendingTreatments(result.pendingTreatments);
+      setAllTreatments(result.treatments ?? result.pendingTreatments);
       setRanches(result.ranches);
       setAnimals(result.animals);
       setLots(result.lots);
@@ -223,6 +228,7 @@ export default function AlertsPage() {
         if (!active) return;
         setAlerts(result.alerts);
         setPendingTreatments(result.pendingTreatments);
+        setAllTreatments(result.treatments ?? result.pendingTreatments);
         setRanches(result.ranches);
         setAnimals(result.animals);
         setLots(result.lots);
@@ -259,8 +265,8 @@ export default function AlertsPage() {
   const lotById = useMemo(() => new Map(lots.map((l) => [l.id, l])), [lots]);
   const ranchById = useMemo(() => new Map(ranches.map((r) => [r.id, r])), [ranches]);
   const treatmentById = useMemo(
-    () => new Map(pendingTreatments.map((t) => [t.id, t])),
-    [pendingTreatments]
+    () => new Map((allTreatments.length > 0 ? allTreatments : pendingTreatments).map((t) => [t.id, t])),
+    [allTreatments, pendingTreatments]
   );
 
   const availableTypes = useMemo(() => {
@@ -278,8 +284,9 @@ export default function AlertsPage() {
     let pendientes = 0;
     let pendingSync = 0;
 
+    const now = new Date();
     for (const a of active) {
-      const timing = classifyAlertTiming(a);
+      const timing = classifyAlertTiming(a, now, alertWindowDays);
       if (timing === 'vencida') vencidas++;
       else if (timing === 'proxima') proximas++;
       if (isAlertPendingEstado(a.estado)) pendientes++;
@@ -293,7 +300,7 @@ export default function AlertsPage() {
       tratamientosPendientes: pendingTreatments.length,
       pendingSync
     };
-  }, [alerts, pendingTreatments.length]);
+  }, [alerts, pendingTreatments.length, alertWindowDays]);
 
   const hasActiveFilters = Boolean(
     timingFilter !== 'todas' ||
@@ -362,10 +369,11 @@ export default function AlertsPage() {
     const fromMs = dateFrom ? Date.parse(`${dateFrom}T00:00:00`) : null;
     const toMs = dateTo ? Date.parse(`${dateTo}T23:59:59.999`) : null;
 
+    const now = new Date();
     return alerts.filter((a) => {
       if (!includeDeleted && a.deletedAt) return false;
 
-      if (timingFilter !== 'todas' && classifyAlertTiming(a) !== timingFilter) {
+      if (timingFilter !== 'todas' && classifyAlertTiming(a, now, alertWindowDays) !== timingFilter) {
         return false;
       }
 
@@ -412,7 +420,8 @@ export default function AlertsPage() {
     animalById,
     lotById,
     ranchById,
-    treatmentById
+    treatmentById,
+    alertWindowDays
   ]);
 
   const handleSave = async (input: AlertInput): Promise<AlertMutationResult> => {
@@ -999,10 +1008,18 @@ export default function AlertsPage() {
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-brand-forest text-[15px]">{a.tipo}</span>
-                      {renderTimingBadge(a)}
+                      {a.deletedAt && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                          Desactivado
+                        </span>
+                      )}
+                      {renderTimingBadge(a, alertWindowDays)}
                       {renderSyncBadge(a.syncStatus)}
                     </div>
                     <p className="text-[13px] text-brand-slate">{a.descripcion}</p>
+                    <p className="text-[11px] text-brand-slate/65">
+                      Rancho: {ranchById.get(a.idRancho)?.nombre || a.idRancho}
+                    </p>
                   </div>
                 )}
                 renderCardActions={renderAlertActions}
@@ -1090,7 +1107,7 @@ export default function AlertsPage() {
                 Tratamientos Pendientes ({pendingTreatments.length})
               </h2>
               <Link
-                to="/health"
+                to="/sanidad"
                 className="text-[12px] font-semibold text-brand-primary hover:underline"
               >
                 Ver Salud
@@ -1185,7 +1202,14 @@ export default function AlertsPage() {
           ranches={ranches}
           animals={animals}
           lots={lots}
-          treatments={pendingTreatments}
+          treatments={
+            modalState.mode === 'edit' && modalState.alert.idTratamiento
+              ? allTreatments.filter(
+                  (t) =>
+                    isTreatmentPending(t.estado) || t.id === modalState.alert.idTratamiento
+                )
+              : pendingTreatments
+          }
           isOnline={isOnline}
           onClose={() => setModalState({ open: false })}
           onSubmit={handleSave}
@@ -1194,12 +1218,9 @@ export default function AlertsPage() {
 
       {/* Modal de confirmación de desactivación */}
       {confirmDeactivate && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-deactivate-alert-title"
-          onClick={() => !isDeactivating && setConfirmDeactivate(null)}
+        <ModalOverlay
+          labelledBy="confirm-deactivate-alert-title"
+          onDismiss={() => !isDeactivating && setConfirmDeactivate(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1235,7 +1256,7 @@ export default function AlertsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

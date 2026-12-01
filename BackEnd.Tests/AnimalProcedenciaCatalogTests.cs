@@ -319,7 +319,7 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
             entidad = "Animal",
             idRegistro = animalId,
             operacion = "Crear",
-            datos = new
+            payload = new
             {
                 idAnimal = animalId,
                 idRancho = _ranchA,
@@ -342,7 +342,7 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
 
         // Pull devuelve procedencia + procedenciaDetalle
         var pullRes = await client.GetFromJsonAsync<JsonElement>(
-            $"/api/sync/cambios?ranchId={_ranchA}&entidad=cattle");
+            $"/api/sync/cambios?idRancho={_ranchA}&entidad=cattle");
         var cambios = pullRes.GetProperty("cambios").EnumerateArray().ToList();
         var createdChange = cambios.Single(c => c.GetProperty("remoteId").GetGuid() == animalId);
         var datos = createdChange.GetProperty("datos");
@@ -360,7 +360,7 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
             idRegistro = animalId,
             operacion = "Actualizar",
             versionBase = 1,
-            datos = new
+            payload = new
             {
                 procedencia = "OTRO",
                 procedenciaDetalle = new { descripcionOtro = "Convenio ganadero" }
@@ -378,7 +378,7 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
             idRegistro = animalId,
             operacion = "Actualizar",
             versionBase = 1,
-            datos = new
+            payload = new
             {
                 procedencia = "PROPIO"
             }

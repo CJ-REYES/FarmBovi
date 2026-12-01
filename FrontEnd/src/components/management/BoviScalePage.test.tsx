@@ -111,6 +111,37 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     expect(await screen.findByText(/No se detectó ninguna cámara física/i)).toBeInTheDocument();
   });
 
+  it('abre el selector de archivos sin forzar la cámara ni solicitar permisos', async () => {
+    const media = { getUserMedia: vi.fn() };
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: media });
+    const { container } = renderPage();
+    const input = container.querySelector<HTMLInputElement>('#boviscale-file-input');
+    expect(input).not.toBeNull();
+    expect(input).not.toHaveAttribute('capture');
+    const chooseFile = vi.spyOn(input!, 'click');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Seleccionar Fotografía' }));
+
+    expect(chooseFile).toHaveBeenCalledOnce();
+    expect(media.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('orienta al usuario hacia HTTPS confiable sin pedir la cámara desde un contexto inseguro', async () => {
+    vi.stubGlobal('isSecureContext', false);
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    try {
+      renderPage();
+      await userEvent.click(screen.getByRole('button', { name: /Iniciar Cámara/i }));
+
+      expect(await screen.findByText(/HTTPS con un certificado de confianza/i)).toBeInTheDocument();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Seleccionar Fotografía' })).toBeEnabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('captura fotografía desde la cámara, libera los tracks, permite descartar y revoca el ObjectURL', async () => {
     const user = userEvent.setup();
     const stopSpy = vi.fn();
@@ -199,7 +230,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
 
     const outboxOps = await OutboxRepository.getByEntity('media', stored.id);
     expect(outboxOps).toHaveLength(1);
-    expect(outboxOps[0].estado).toBe('pendiente');
+    expect(outboxOps[0].estado).toBe('pending');
 
     // 4. Simular cierre y reapertura (desmontar y volver a montar) -> fotografía recuperada
     unmount();
@@ -262,6 +293,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     window.sessionStorage.setItem('farmbovi_access_token', 'jwt-ui-boviscale');
 
     const pesajeId = crypto.randomUUID();
+    let estimateRequest: { idSolicitud: string; idArchivo: string } | undefined;
     let resolveEstimate!: (res: Response) => void;
     const estimatePromise = new Promise<Response>((resolve) => {
       resolveEstimate = resolve;
@@ -302,6 +334,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       }
 
       if (url.includes('/api/boviscale/estimaciones') && init?.method === 'POST') {
+        estimateRequest = JSON.parse(String(init.body)) as typeof estimateRequest;
         return await estimatePromise;
       }
 
@@ -339,6 +372,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     await user.click(screen.getByRole('button', { name: /^Estimar Peso$/i }));
     expect(await within(statusBox).findByText(/Procesando estimación/i)).toBeInTheDocument();
     expect(screen.queryByTestId('boviscale-estimation-result')).not.toBeInTheDocument();
+    await waitFor(() => expect(estimateRequest).toBeDefined());
 
     // Backend .NET devuelve respuesta confirmada desde Python + MySQL
     const now = new Date().toISOString();
@@ -346,10 +380,10 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       new Response(
         JSON.stringify({
           idPesaje: pesajeId,
-          idSolicitud: crypto.randomUUID(),
+          idSolicitud: estimateRequest?.idSolicitud,
           idRancho: RANCH_ID,
           idAnimal: ANIMAL_ID,
-          idArchivoMultimedia: null,
+          idArchivoMultimedia: estimateRequest?.idArchivo,
           pesoEstimadoKg: 482.5,
           unidadPeso: 'kg',
           confianzaModelo: 0.89,
@@ -378,7 +412,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       name: /Historial de pesajes del bovino/i
     });
     expect(await within(historySection).findByText(/482\.5 kg/i)).toBeInTheDocument();
-    expect(within(historySection).getByText(/^BoviScale IA$/i)).toBeInTheDocument();
+    expect(within(historySection).getByText(/^Estimación BoviScale$/i)).toBeInTheDocument();
   });
 
   it('flujo de error en UI: si Python no responde (503) muestra Error de procesamiento, no registra pesaje y permite reintentar; si JWT expira (401) activa manejador de sesión', async () => {
@@ -465,16 +499,18 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     await user.click(screen.getByRole('button', { name: /^Estimar Peso$/i }));
     const statusBox = screen.getByTestId('boviscale-estimation-status');
     expect(await within(statusBox).findByText(/Error de procesamiento/i)).toBeInTheDocument();
-    expect(within(statusBox).getByText(/no pudo completarse/i)).toBeInTheDocument();
+    expect(within(statusBox).getByRole('alert')).toHaveTextContent(/no pudo completarse/i);
     expect(screen.queryByTestId('boviscale-estimation-result')).not.toBeInTheDocument();
     expect(await db.weighings.count()).toBe(0);
 
     // Intento 2: Reintentar -> Backend devuelve 401 JWT expirado -> dispara unauthorizedHandler
-    await user.click(within(statusBox).getByRole('button', { name: /Reintentar estimación/i }));
+    const retry = within(statusBox).getByRole('button', { name: /Reintentar estimación/i });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await user.click(retry);
     await waitFor(() => {
       expect(unauthorizedSpy).toHaveBeenCalledTimes(1);
     });
-    expect(within(statusBox).getByText(/sesión JWT expiró/i)).toBeInTheDocument();
+    await waitFor(() => expect(within(statusBox).getByRole('alert')).toHaveTextContent(/sesión JWT expiró/i));
     expect(await db.weighings.count()).toBe(0);
   });
 

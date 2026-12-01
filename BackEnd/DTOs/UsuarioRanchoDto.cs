@@ -79,4 +79,5 @@ public sealed class UsuarioRanchoResponseDto
     public string Estado { get; set; } = string.Empty;
     public DateTime FechaAlta { get; set; }
     public DateTime? FechaBaja { get; set; }
+    public long VersionRegistro { get; set; }
 }

@@ -1,6 +1,7 @@
 import type {
   SyncBatchPushResponseDto,
   SyncOperationOutcome,
+  SyncOperationReconciliationResultDto,
   SyncOperationResultDto,
   SyncPullResponseDto,
   SyncRemoteChangeItemDto
@@ -16,7 +17,8 @@ const VALID_OUTCOMES = new Set<SyncOperationOutcome>([
   'ALREADY_PROCESSED',
   'CONFLICT',
   'VALIDATION_ERROR',
-  'TRANSIENT_ERROR'
+  'TRANSIENT_ERROR',
+  'UNKNOWN_RESULT'
 ]);
 
 const VALID_ENTITIES = new Set<SyncEntityName>([
@@ -28,6 +30,7 @@ const VALID_ENTITIES = new Set<SyncEntityName>([
   'feedingRecords',
   'reproductionRecords',
   'lots',
+  'pastures',
   'movements',
   'genealogy',
   'alerts',
@@ -45,6 +48,9 @@ const SERVER_ENTITY_TO_CLIENT: Record<string, SyncEntityName> = {
   lote: 'lots',
   lotes: 'lots',
   lots: 'lots',
+  potrero: 'pastures',
+  potreros: 'pastures',
+  pastures: 'pastures',
   pesaje: 'weighings',
   pesajes: 'weighings',
   weighings: 'weighings',
@@ -118,13 +124,13 @@ export function validateSyncOperationResult(
     return { valid: false, reason: 'La respuesta contiene una entidad desconocida o ausente.' };
   }
 
-  // Formato real del Backend (`OperacionSyncResponse` en SincronizacionDtos.cs)
+  // Formato canónico oficial del Backend (`OperacionSyncResponse` en SincronizacionDtos.cs)
   if (typeof raw.duplicadoIgnorado === 'boolean') {
-    const version = raw.versionResultante ?? raw.version;
+    const version = raw.version;
     if (!isValidVersion(version)) {
       return {
         valid: false,
-        reason: 'La respuesta OperacionSyncResponse del servidor omite version/versionResultante.'
+        reason: 'La respuesta OperacionSyncResponse del servidor omite el campo canónico version.'
       };
     }
 
@@ -137,11 +143,7 @@ export function validateSyncOperationResult(
       return { valid: false, reason: 'La respuesta OperacionSyncResponse omite idRegistro.' };
     }
 
-    const serverState = isRecord(raw.datos)
-      ? raw.datos
-      : isRecord(raw.estadoServidor)
-        ? raw.estadoServidor
-        : null;
+    const serverState = isRecord(raw.datos) ? raw.datos : null;
 
     return {
       valid: true,
@@ -154,11 +156,7 @@ export function validateSyncOperationResult(
         versionServidor: version,
         estadoServidor: serverState,
         procesadoEnServidor:
-          typeof raw.aplicadoEn === 'string'
-            ? raw.aplicadoEn
-            : typeof raw.ocurrioEn === 'string'
-              ? raw.ocurrioEn
-              : undefined
+          typeof raw.ocurrioEn === 'string' ? raw.ocurrioEn : undefined
       }
     };
   }
@@ -334,6 +332,10 @@ export function validateSyncPullResponse<TData = Record<string, unknown>>(
     if (typeof rawItem.eliminado !== 'boolean') {
       return { valid: false, reason: 'Un cambio remoto omite el indicador eliminado.' };
     }
+    if (rawItem.retiradoDelRancho === true &&
+        (rawItem.operacion !== 'DELETE' || rawItem.eliminado || rawItem.datos !== null)) {
+      return { valid: false, reason: 'El retiro de rancho debe carecer de contenido y de baja global.' };
+    }
 
     if (!rawItem.eliminado && rawItem.operacion === 'UPSERT' && !isRecord(rawItem.datos)) {
       return {
@@ -352,10 +354,15 @@ export function validateSyncPullResponse<TData = Record<string, unknown>>(
     validatedChanges.push({
       remoteId: rawItem.remoteId,
       clientUuid: typeof rawItem.clientUuid === 'string' ? rawItem.clientUuid : null,
+      idOperacion:
+        typeof rawItem.idOperacion === 'string' && rawItem.idOperacion.trim().length > 0
+          ? rawItem.idOperacion.trim()
+          : null,
       operacion: rawItem.operacion,
       versionServidor: rawItem.versionServidor,
       datos: isRecord(rawItem.datos) ? (rawItem.datos as TData) : null,
       eliminado: rawItem.eliminado,
+      ...(rawItem.retiradoDelRancho === true ? { retiradoDelRancho: true } : {}),
       actualizadoEnServidor: rawItem.actualizadoEnServidor
     });
   }
@@ -368,6 +375,105 @@ export function validateSyncPullResponse<TData = Record<string, unknown>>(
       siguienteCursorOpaco: raw.siguienteCursorOpaco,
       hayMasPaginas: raw.hayMasPaginas,
       fechaServidor: typeof raw.fechaServidor === 'string' ? raw.fechaServidor : undefined
+    }
+  };
+}
+
+/**
+ * Valida estrictamente la respuesta del endpoint `GET /api/sync/operaciones/{idOperacion}`.
+ * Nunca asume que una respuesta malformada o un 404 genérico de proxy confirma un estado.
+ */
+export function validateOperationStatusResponse(
+  raw: unknown,
+  expectedOperationId: string,
+  fallbackEntityId?: string
+): ResponseValidationResult<SyncOperationReconciliationResultDto> {
+  if (!isRecord(raw)) {
+    return {
+      valid: false,
+      reason: 'La respuesta de consulta de operación no es un objeto JSON válido.'
+    };
+  }
+
+  if (typeof raw.idOperacion !== 'string' || raw.idOperacion.trim() !== expectedOperationId) {
+    return {
+      valid: false,
+      reason: `El idOperacion devuelto (${String(raw.idOperacion)}) no coincide con el consultado (${expectedOperationId}).`
+    };
+  }
+
+  const rawEstado = typeof raw.estado === 'string' ? raw.estado.trim().toLowerCase() : '';
+  const aplicadaFlag = typeof raw.aplicada === 'boolean' ? raw.aplicada : null;
+
+  // Caso explícito: servidor confirma que la operación NO fue aplicada
+  if (rawEstado === 'not_found' && aplicadaFlag === false) {
+    return {
+      valid: true,
+      value: {
+        idOperacion: expectedOperationId,
+        status: 'NOT_FOUND',
+        consultadoEn: typeof raw.consultadoEn === 'string' ? raw.consultadoEn : null
+      }
+    };
+  }
+
+  // Caso explícito: servidor confirma que la operación FUE aplicada (contrato oficial EstadoOperacionSyncResponse)
+  const isApplied =
+    rawEstado === 'applied' ||
+    aplicadaFlag === true;
+
+  if (!isApplied) {
+    return {
+      valid: false,
+      reason: `Estado de reconciliación no reconocido: '${rawEstado || 'vacío'}'.`
+    };
+  }
+
+  const resolvedEntity = resolveClientEntityName(raw.entidad);
+  if (!resolvedEntity) {
+    return {
+      valid: false,
+      reason: 'La respuesta de reconciliación aplicada omite o invalida entidad.'
+    };
+  }
+
+  const version = raw.version;
+  if (!isValidVersion(version)) {
+    return {
+      valid: false,
+      reason: 'La respuesta de reconciliación aplicada omite el campo canónico version.'
+    };
+  }
+
+  const idRegistro =
+    typeof raw.idRegistro === 'string' && raw.idRegistro.trim().length > 0
+      ? raw.idRegistro.trim()
+      : fallbackEntityId ?? null;
+
+  if (!idRegistro) {
+    return {
+      valid: false,
+      reason: 'La respuesta de reconciliación aplicada omite idRegistro.'
+    };
+  }
+
+  const parsedDatos: Record<string, unknown> | null = isRecord(raw.datos) ? raw.datos : null;
+
+  return {
+    valid: true,
+    value: {
+      idOperacion: expectedOperationId,
+      status: 'APPLIED',
+      entidad: resolvedEntity,
+      idRegistro,
+      operacion: typeof raw.operacion === 'string' ? raw.operacion : null,
+      versionServidor: version,
+      idCambio: typeof raw.idCambio === 'string' ? raw.idCambio : null,
+      idRancho: typeof raw.idRancho === 'string' ? raw.idRancho : null,
+      eliminado: raw.eliminado === true,
+      estadoServidor: parsedDatos,
+      aplicadoEn: typeof raw.aplicadoEn === 'string' ? raw.aplicadoEn : null,
+      consultadoEn: typeof raw.consultadoEn === 'string' ? raw.consultadoEn : null
     }
   };
 }

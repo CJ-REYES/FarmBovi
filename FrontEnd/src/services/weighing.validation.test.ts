@@ -155,7 +155,23 @@ describe('weighing.validation y analítica real de crecimiento', () => {
       deletedAt: '2026-03-02T00:00:00Z'
     };
 
-    const analytics = computeWeightAnalytics([w2, w1, wDeleted], ANIMALS, ANIMAL_1);
+    const estimation: Weighing = {
+      ...w2,
+      id: 'w-boviscale',
+      origenPesaje: 'boviscale_ia',
+      pesoRealKg: null,
+      pesoEstimadoKg: 470,
+      fecha: '2026-03-11T08:00:00'
+    };
+    const unverified: Weighing = {
+      ...w2,
+      id: 'w-unverified',
+      origenPesaje: 'historico_sin_verificar',
+      pesoRealKg: null,
+      pesoOrigenNoConfirmadoKg: 535,
+      fecha: '2026-03-12T08:00:00'
+    };
+    const analytics = computeWeightAnalytics([w2, w1, wDeleted, estimation, unverified], ANIMALS, ANIMAL_1);
     expect(analytics.latestWeighing?.id).toBe('w-2');
     expect(analytics.latestWeighing?.pesoRealKg).toBe(320);
     // +20 kg en 20 días exactos = 1.0 kg/día

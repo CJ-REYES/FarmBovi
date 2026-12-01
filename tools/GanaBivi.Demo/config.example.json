@@ -1,0 +1,9 @@
+{
+  "database": "ganabivi_demo",
+  "port": 3369,
+  "hostname": "hostname-de-la-instancia-local",
+  "account": "ganabivi_demo",
+  "password": "",
+  "seed": 20261201,
+  "referenceDate": "2026-12-01"
+}

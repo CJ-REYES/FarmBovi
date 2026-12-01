@@ -146,7 +146,7 @@ describe('FeedingPage — Flujo CRUD completo, XOR lote/animal, validaciones y r
     const d1 = await screen.findByRole('dialog');
 
     await user.selectOptions(
-      within(d1).getByRole('combobox', { name: /Potrero \/ Lote/i }),
+      within(d1).getByRole('combobox', { name: /Lote/i }),
       LOT_ENGORDA
     );
     await user.type(within(d1).getByLabelText(/^Alimento/i), 'Silo de Maíz');

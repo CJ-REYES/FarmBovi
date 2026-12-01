@@ -1,4 +1,7 @@
+using System.Net;
+using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
@@ -11,7 +14,32 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.OpenApi.Models;
 using Swashbuckle.AspNetCore.SwaggerGen;
 
-var builder = WebApplication.CreateBuilder(args);
+var migrationCommand = DatabaseMigrationCommand.IsRequested(args);
+var builder = WebApplication.CreateBuilder(migrationCommand ? [] : args);
+var connectionString = builder.Configuration.GetConnectionString("GanaBivi")
+    ?? builder.Configuration.GetConnectionString("FarmBovi");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    const string configurationError = "Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.";
+    if (!migrationCommand)
+        throw new InvalidOperationException(configurationError);
+
+    await Console.Error.WriteLineAsync(configurationError);
+    Environment.ExitCode = 1;
+    return;
+}
+
+void ConfigureDatabase(DbContextOptionsBuilder options) => options.UseMySQL(connectionString)
+    .ReplaceService<IHistoryRepository, MariaDbCompatibleHistoryRepository>();
+
+if (migrationCommand)
+{
+    var options = new DbContextOptionsBuilder<FarmDbContext>();
+    ConfigureDatabase(options);
+    await using var db = new FarmDbContext(options.Options);
+    Environment.ExitCode = await DatabaseMigrationCommand.RunAsync(db, args, Console.Out, Console.Error);
+    return;
+}
 
 builder.Services.AddControllers(options =>
     {
@@ -19,6 +47,8 @@ builder.Services.AddControllers(options =>
     })
     .AddJsonOptions(options =>
     {
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.CamelCase;
         options.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
         options.JsonSerializerOptions.Converters.Add(new NullableUtcDateTimeJsonConverter());
     })
@@ -33,10 +63,17 @@ builder.Services.AddSwaggerGen(options =>
 {
     options.SwaggerDoc("v1", new OpenApiInfo
     {
-        Title = "GanaBivi API",
+        Title = "FarmBovi API",
         Version = "v1",
-        Description = "API oficial de GanaBivi para gestión ganadera offline-first, autenticación JWT, sesiones por dispositivo, Pull, Push y Auditoría."
+        Description = "Contrato oficial unificado v1 de FarmBovi para gestión ganadera offline-first: autenticación JWT, sesiones por dispositivo, CRUD multi-rancho, Media, BoviScale y sincronización transaccional (Push, Reconciliación, Pull y Auditoría con cursorOpaco)."
     });
+
+    var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
+    var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
+    if (File.Exists(xmlPath))
+    {
+        options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
+    }
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
@@ -53,13 +90,25 @@ builder.Services.AddSwaggerGen(options =>
 builder.Services.AddProblemDetails();
 builder.Services.AddHttpContextAccessor();
 
-builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration);
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
+var secureDeployment = !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing");
+builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration, secureDeployment);
+builder.Services.AddFarmBoviRateLimits();
+builder.Services.AddGanaBiviDataProtection(builder.Configuration, secureDeployment);
+var trustedProxyAddresses = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+builder.Services.PostConfigure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    // Permite leer X-Forwarded-Proto detrás de reverse proxies / balanceadores TLS.
+    options.ForwardLimit = 1;
     options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
+    options.KnownProxies.Add(IPAddress.Loopback);
+    options.KnownProxies.Add(IPAddress.IPv6Loopback);
+    foreach (var configuredAddress in trustedProxyAddresses)
+    {
+        if (!IPAddress.TryParse(configuredAddress, out var address))
+            throw new InvalidOperationException("ForwardedHeaders:KnownProxies requiere direcciones IP de proxies.");
+        options.KnownProxies.Add(address);
+    }
 });
 
 builder.Services.AddScoped<FarmDomainValidationService>();
@@ -76,24 +125,16 @@ builder.Services.AddHttpClient<IBoviScalePythonClient, BoviScalePythonClient>(cl
     // El timeout efectivo se controla por solicitud con CancellationTokenSource vinculado;
     // InfiniteTimeSpan evita colisiones con cambios dinámicos de BoviScalePythonOptions.
     client.Timeout = Timeout.InfiniteTimeSpan;
-});
+    client.MaxResponseContentBufferSize = 64 * 1024;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<BoviScaleEstimationService>();
 
-var connectionString =
-    builder.Configuration.GetConnectionString("GanaBivi")
-    ?? builder.Configuration.GetConnectionString("FarmBovi");
-if (string.IsNullOrWhiteSpace(connectionString))
-    throw new InvalidOperationException("Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.");
-
-builder.Services.AddDbContext<FarmDbContext>(options => options
-    .UseMySQL(connectionString)
-    .ReplaceService<IHistoryRepository, MariaDbCompatibleHistoryRepository>());
+builder.Services.AddDbContext<FarmDbContext>(ConfigureDatabase);
 builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-var allowLocalNetworkOrigins = builder.Configuration.GetValue(
-    "Cors:AllowLocalNetworkOrigins",
-    builder.Environment.IsDevelopment());
+var allowLocalNetworkOrigins = builder.Environment.IsDevelopment() &&
+    builder.Configuration.GetValue("Cors:AllowLocalNetworkOrigins", true);
 
 var corsOriginEvaluator = new CorsOriginEvaluator(
     allowedOrigins,
@@ -105,10 +146,12 @@ builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
     if (corsOriginEvaluator.HasAnyRule)
     {
         policy.SetIsOriginAllowed(corsOriginEvaluator.IsOriginAllowed)
-            .AllowAnyHeader()
-            .AllowAnyMethod()
+            .WithHeaders(
+                "Accept", "Authorization", "Content-Type", "If-Match", "X-Device-Id",
+                "X-Idempotency-Key", "X-Batch-Idempotency-Keys", "X-Expected-User-Id")
+            .WithMethods(HttpMethods.Get, HttpMethods.Head, HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch, HttpMethods.Delete)
             .AllowCredentials()
-            .WithExposedHeaders("WWW-Authenticate", "Retry-After");
+            .WithExposedHeaders("WWW-Authenticate", "Retry-After", "X-Api-Contract-Version");
     }
 }));
 
@@ -148,6 +191,7 @@ app.Use(async (context, next) =>
         context.Response.Headers.TryAdd("X-Frame-Options", "DENY");
         context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
         context.Response.Headers.TryAdd("Permissions-Policy", "camera=(self), geolocation=(), microphone=()");
+        context.Response.Headers.TryAdd("X-Api-Contract-Version", "1.0");
         return Task.CompletedTask;
     });
     await next();
@@ -184,10 +228,13 @@ if (Directory.Exists(wwwrootPath))
     });
 }
 
+app.UseRouting();
 app.UseCors("Frontend");
 app.UseAuthentication();
+app.UseExpectedAccount();
 app.UseCookieCsrfOriginProtection();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers().RequireAuthorization();
 // Excepción pública: sonda de salud para despliegue/monitoreo (no expone datos de negocio).
 app.MapHealthChecks("/health").AllowAnonymous();

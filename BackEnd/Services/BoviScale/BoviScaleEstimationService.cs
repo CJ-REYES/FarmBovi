@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Data.Common;
 using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
@@ -16,28 +15,56 @@ namespace FarmBovi.Api.Services.BoviScale;
 /// </summary>
 public sealed class BoviScaleIdempotencyCoordinator
 {
-    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
+    private readonly Dictionary<Guid, PendingRequest> _requests = new();
+    private readonly Lock _gate = new();
 
     public async Task<IDisposable> AcquireAsync(Guid requestId, CancellationToken ct)
     {
-        var semaphore = _locks.GetOrAdd(requestId, _ => new SemaphoreSlim(1, 1));
-        await semaphore.WaitAsync(ct);
-        return new Releaser(this, requestId, semaphore);
+        PendingRequest request;
+        lock (_gate)
+        {
+            if (!_requests.TryGetValue(requestId, out request!))
+            {
+                request = new PendingRequest();
+                _requests.Add(requestId, request);
+            }
+            request.Participants++;
+        }
+
+        try
+        {
+            await request.Semaphore.WaitAsync(ct);
+            return new Releaser(this, requestId, request);
+        }
+        catch (OperationCanceledException)
+        {
+            ReleaseReference(requestId, request);
+            throw;
+        }
     }
 
-    private void Release(Guid requestId, SemaphoreSlim semaphore)
+    private void ReleaseReference(Guid requestId, PendingRequest request)
     {
-        semaphore.Release();
-        if (semaphore.CurrentCount == 1)
+        lock (_gate)
         {
-            _locks.TryRemove(new KeyValuePair<Guid, SemaphoreSlim>(requestId, semaphore));
+            if (--request.Participants == 0)
+            {
+                _requests.Remove(requestId);
+                request.Semaphore.Dispose();
+            }
         }
+    }
+
+    private sealed class PendingRequest
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int Participants { get; set; }
     }
 
     private sealed class Releaser(
         BoviScaleIdempotencyCoordinator owner,
         Guid requestId,
-        SemaphoreSlim semaphore) : IDisposable
+        PendingRequest request) : IDisposable
     {
         private int _disposed;
 
@@ -45,7 +72,8 @@ public sealed class BoviScaleIdempotencyCoordinator
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                owner.Release(requestId, semaphore);
+                request.Semaphore.Release();
+                owner.ReleaseReference(requestId, request);
             }
         }
     }
@@ -77,8 +105,6 @@ public sealed class BoviScaleEstimationService(
     IOptions<BoviScalePythonOptions> optionsAccessor,
     ILogger<BoviScaleEstimationService> logger)
 {
-    private const string OrigenBoviScaleIa = "boviscale_ia";
-
     public async Task<BoviScaleServiceOutcome> GetBySolicitudAsync(
         Guid userId,
         Guid idSolicitud,
@@ -93,9 +119,13 @@ public sealed class BoviScaleEstimationService(
                 ValidationField: "idSolicitud");
         }
 
+        var activeRanches = access.ActiveRanchIds(userId);
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
-                              where p.IdSolicitud == idSolicitud
+                              where p.IdSolicitud == idSolicitud && p.IdAutor == userId &&
+                                    p.EliminadoEn == null && a.EliminadoEn == null &&
+                                    p.OrigenPesaje == Pesaje.OrigenBoviScale &&
+                                    activeRanches.Contains(a.IdRancho)
                               select new { Pesaje = p, a.IdRancho })
             .FirstOrDefaultAsync(ct);
 
@@ -105,14 +135,6 @@ public sealed class BoviScaleEstimationService(
                 StatusCodes.Status404NotFound,
                 ErrorTitle: "Recurso no encontrado.",
                 ErrorDetail: "No existe una estimación registrada para el identificador de solicitud indicado.");
-        }
-
-        if (!await access.CanAccessAsync(userId, existing.IdRancho, ct))
-        {
-            return new BoviScaleServiceOutcome(
-                StatusCodes.Status403Forbidden,
-                ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho de esta estimación.");
         }
 
         return new BoviScaleServiceOutcome(
@@ -148,8 +170,10 @@ public sealed class BoviScaleEstimationService(
             return duplicateAfterLock;
 
         // 3. Validar existencia del animal y pertenencia al rancho autorizado
+        var activeRanches = access.ActiveRanchIds(userId);
         var animal = await db.Animales.AsNoTracking()
-            .FirstOrDefaultAsync(a => a.IdAnimal == request.IdAnimal && a.EliminadoEn == null, ct);
+            .FirstOrDefaultAsync(a => a.IdAnimal == request.IdAnimal && a.EliminadoEn == null &&
+                activeRanches.Contains(a.IdRancho), ct);
         if (animal is null)
         {
             return new BoviScaleServiceOutcome(
@@ -158,22 +182,22 @@ public sealed class BoviScaleEstimationService(
                 ErrorDetail: "El bovino indicado no existe o está eliminado.");
         }
 
-        if (!await access.CanAccessAsync(userId, animal.IdRancho, ct))
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct))
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status403Forbidden,
                 ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes membresía activa en el rancho al que pertenece este bovino.");
+                ErrorDetail: "Tu rol en el rancho no tiene permisos de escritura para registrar estimaciones de peso.");
         }
 
         if (request.IdRancho.HasValue && request.IdRancho.Value != animal.IdRancho)
         {
-            if (!await access.CanAccessAsync(userId, request.IdRancho.Value, ct))
+            if (!await access.CanWriteAsync(userId, request.IdRancho.Value, ct))
             {
                 return new BoviScaleServiceOutcome(
                     StatusCodes.Status403Forbidden,
                     ErrorTitle: "Acceso denegado.",
-                    ErrorDetail: "No tienes permisos sobre el rancho especificado.");
+                    ErrorDetail: "Tu rol en el rancho especificado no tiene permisos de escritura.");
             }
 
             return ValidationFail(
@@ -183,7 +207,8 @@ public sealed class BoviScaleEstimationService(
 
         // 4. Validar fotografía privada asociada al mismo rancho y animal
         var media = await db.ArchivosMultimedia.AsNoTracking()
-            .FirstOrDefaultAsync(m => m.IdArchivo == request.IdArchivo, ct);
+            .FirstOrDefaultAsync(m => m.IdArchivo == request.IdArchivo &&
+                activeRanches.Contains(m.IdRancho), ct);
         if (media is null)
         {
             return new BoviScaleServiceOutcome(
@@ -192,12 +217,12 @@ public sealed class BoviScaleEstimationService(
                 ErrorDetail: "La fotografía indicada no existe.");
         }
 
-        if (!await access.CanAccessAsync(userId, media.IdRancho, ct))
+        if (!await access.CanWriteAsync(userId, media.IdRancho, ct))
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status403Forbidden,
                 ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho propietario de la fotografía.");
+                ErrorDetail: "Tu rol no tiene permisos de escritura sobre el rancho propietario de la fotografía.");
         }
 
         if (media.EliminadoEn is not null ||
@@ -215,12 +240,15 @@ public sealed class BoviScaleEstimationService(
                 nameof(request.IdArchivo));
         }
 
-        if (media.IdAnimal.HasValue && media.IdAnimal.Value != animal.IdAnimal)
+        if (media.IdAnimal != animal.IdAnimal)
         {
             return ValidationFail(
-                "La fotografía seleccionada está asociada a otro bovino.",
+                "La fotografía seleccionada debe estar asociada al bovino indicado.",
                 nameof(request.IdArchivo));
         }
+
+        if (media.MimeType is not ("image/jpeg" or "image/png" or "image/webp"))
+            return ValidationFail("Selecciona una fotografía en formato JPEG, PNG o WebP.", nameof(request.IdArchivo));
 
         // 5. Leer binario privado desde IMediaStorageProvider y codificar según formato acordado
         var mediaStreamResult = await mediaStorage.OpenReadAsync(media.RutaArchivo, media.MimeType, ct);
@@ -252,10 +280,6 @@ public sealed class BoviScaleEstimationService(
         }
 
         var opts = optionsAccessor.Value;
-        var transportFormat = string.IsNullOrWhiteSpace(opts.ImageTransportFormat)
-            ? "base64"
-            : opts.ImageTransportFormat.Trim().ToLowerInvariant();
-
         var pythonRequest = new PythonEstimateWeightRequestDto(
             RequestId: request.IdSolicitud,
             RanchId: animal.IdRancho,
@@ -266,7 +290,7 @@ public sealed class BoviScaleEstimationService(
                 Sex: animal.Sexo,
                 AgeMonths: CalculateAgeMonths(animal.FechaNacimiento)),
             Image: new PythonImagePayloadDto(
-                Format: transportFormat,
+                Format: "base64",
                 MimeType: media.MimeType,
                 Data: encodedImageBase64),
             ImageMetadata: new PythonImageMetadataDto(
@@ -285,16 +309,38 @@ public sealed class BoviScaleEstimationService(
 
         var estimated = pythonResult.Data;
 
-        // Doble validación de dominio antes de persistir Pesaje (Regla 14)
-        var domainWeightError = FarmDomainValidationService.ValidatePesaje(estimated.EstimatedWeightKg);
-        if (domainWeightError is not null ||
-            estimated.EstimatedWeightKg < opts.EffectiveMinWeightKg ||
+        if (estimated.EstimatedWeightKg < opts.EffectiveMinWeightKg ||
             estimated.EstimatedWeightKg > opts.EffectiveMaxWeightKg)
         {
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status502BadGateway,
                 ErrorTitle: "Respuesta inválida del modelo de estimación.",
-                ErrorDetail: domainWeightError ?? "El peso devuelto por el modelo está fuera del rango permitido.");
+                ErrorDetail: "El peso devuelto por el modelo está fuera del rango permitido.");
+        }
+
+        // Una inferencia lenta puede terminar después de una revocación, un traslado o una baja.
+        await using var persistence = await access.BeginRanchAdministrationAsync(
+            animal.IdRancho, userId, userId, ct);
+        if (persistence is not null)
+        {
+            await db.Database.SqlQuery<Guid>(
+                    $"SELECT `IdAnimal` AS `Value` FROM `Animal` WHERE `IdAnimal` = {animal.IdAnimal.ToString("D")} FOR UPDATE")
+                .ToListAsync(ct);
+            await db.Database.SqlQuery<Guid>(
+                    $"SELECT `IdArchivo` AS `Value` FROM `ArchivoMultimedia` WHERE `IdArchivo` = {media.IdArchivo.ToString("D")} FOR UPDATE")
+                .ToListAsync(ct);
+        }
+        if (!await access.CanWriteAsync(userId, animal.IdRancho, ct) ||
+            !await db.Animales.AsNoTracking().AnyAsync(a =>
+                a.IdAnimal == animal.IdAnimal && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct) ||
+            !await db.ArchivosMultimedia.AsNoTracking().AnyAsync(m =>
+                m.IdArchivo == media.IdArchivo && m.IdAnimal == animal.IdAnimal &&
+                m.IdRancho == animal.IdRancho && m.EliminadoEn == null &&
+                m.Estado == EstadosArchivoMultimedia.Disponible, ct))
+        {
+            return new BoviScaleServiceOutcome(
+                StatusCodes.Status403Forbidden,
+                ErrorTitle: "El acceso a la fotografía o al bovino cambió durante la estimación.");
         }
 
         // 7. Resolver nombre del responsable y persistir en la tabla existente Pesaje
@@ -321,12 +367,12 @@ public sealed class BoviScaleEstimationService(
         {
             IdPesaje = Guid.NewGuid(),
             IdAnimal = animal.IdAnimal,
-            PesoRealKg = estimated.EstimatedWeightKg,
+            PesoEstimadoKg = estimated.EstimatedWeightKg,
             Fecha = fechaPesajeUtc,
             FuenteBascula = fuenteBascula,
             Responsable = responsable,
             Observaciones = observaciones,
-            OrigenPesaje = OrigenBoviScaleIa,
+            OrigenPesaje = Pesaje.OrigenBoviScale,
             IdSolicitud = request.IdSolicitud,
             IdArchivoMultimedia = media.IdArchivo,
             ConfianzaModelo = estimated.Confidence,
@@ -341,6 +387,8 @@ public sealed class BoviScaleEstimationService(
         try
         {
             await db.SaveChangesAsync(ct);
+            if (persistence is not null)
+                await persistence.CommitAsync(ct);
         }
         catch (DbUpdateException ex)
         {
@@ -394,7 +442,7 @@ public sealed class BoviScaleEstimationService(
             request.IdSolicitud,
             animal.IdRancho,
             animal.IdAnimal,
-            pesaje.PesoRealKg);
+            pesaje.PesoEstimadoKg);
 
         return new BoviScaleServiceOutcome(
             StatusCodes.Status201Created,
@@ -413,23 +461,21 @@ public sealed class BoviScaleEstimationService(
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
                               where p.IdSolicitud == request.IdSolicitud
-                              select new { Pesaje = p, a.IdRancho })
+                              select new { Pesaje = p, a.IdRancho, AnimalEliminadoEn = a.EliminadoEn })
             .FirstOrDefaultAsync(ct);
 
         if (existing is null)
             return null;
 
-        if (!await access.CanAccessAsync(userId, existing.IdRancho, ct))
-        {
-            return new BoviScaleServiceOutcome(
-                StatusCodes.Status403Forbidden,
-                ErrorTitle: "Acceso denegado.",
-                ErrorDetail: "No tienes permisos sobre el rancho de la solicitud indicada.");
-        }
+        if (existing.Pesaje.IdAutor != userId || !await access.CanWriteAsync(userId, existing.IdRancho, ct))
+            return new BoviScaleServiceOutcome(StatusCodes.Status409Conflict,
+                ErrorTitle: "Conflicto de solicitud.", ErrorDetail: "No se pudo usar el identificador solicitado.");
 
-        if (existing.Pesaje.EliminadoEn is not null ||
+        if (existing.AnimalEliminadoEn is not null ||
+            existing.Pesaje.EliminadoEn is not null ||
+            existing.Pesaje.OrigenPesaje != Pesaje.OrigenBoviScale ||
             existing.Pesaje.IdAnimal != request.IdAnimal ||
-            (existing.Pesaje.IdArchivoMultimedia.HasValue && existing.Pesaje.IdArchivoMultimedia.Value != request.IdArchivo) ||
+            existing.Pesaje.IdArchivoMultimedia != request.IdArchivo ||
             (request.IdRancho.HasValue && request.IdRancho.Value != existing.IdRancho))
         {
             return new BoviScaleServiceOutcome(
@@ -504,7 +550,7 @@ public sealed class BoviScaleEstimationService(
             IdRancho: idRancho,
             IdAnimal: p.IdAnimal,
             IdArchivoMultimedia: p.IdArchivoMultimedia,
-            PesoEstimadoKg: p.PesoRealKg,
+            PesoEstimadoKg: p.PesoEstimadoKg!.Value,
             UnidadPeso: "kg",
             ConfianzaModelo: p.ConfianzaModelo,
             VersionModelo: p.VersionModelo,

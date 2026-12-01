@@ -26,7 +26,7 @@ function compareFeedingChronologically(
 
 class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFeedingRecord> {
   constructor() {
-    super('feedingRecords', db.feedingRecords);
+    super('feedingRecords');
   }
 
   async getAllWithOptions(options?: {
@@ -38,19 +38,36 @@ class FeedingTransactionalRepository extends BaseTransactionalRepository<LocalFe
     let items: LocalFeedingRecord[];
     if (options?.lotId) {
       items = await db.feedingRecords.where('lotId').equals(options.lotId).toArray();
+    } else if (options?.cattleId) {
+      items = await db.feedingRecords.where('cattleId').equals(options.cattleId).toArray();
     } else {
       items = await db.feedingRecords.toArray();
     }
 
-    if (options?.cattleId) {
+    if (options?.cattleId && options?.lotId) {
       items = items.filter((f) => f.cattleId === options.cattleId);
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((f) => !f.deletedAt);
     }
 
     return items.sort((a, b) => compareFeedingChronologically(a, b, options?.order ?? 'desc'));
+  }
+
+  /**
+   * Consulta acotada por índice `fecha` para tarjetas de resumen (ej. Dashboard),
+   * evitando leer y ordenar todo el historial completo en IndexedDB.
+   */
+  async getRecent(limit = 4): Promise<LocalFeedingRecord[]> {
+    if (limit <= 0) return [];
+    return await db.feedingRecords
+      .orderBy('fecha')
+      .reverse()
+      .filter((f) => !f.deletedAt && !f.scopeRemoved)
+      .limit(limit)
+      .toArray();
   }
 
   async getByLotId(lotId: string): Promise<LocalFeedingRecord[]> {

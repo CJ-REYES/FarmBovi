@@ -8,6 +8,7 @@ import type {
   LocalFeedingRecord,
   LocalReproductionRecord,
   LocalLot,
+  LocalPasture,
   LocalMovement,
   LocalGenealogy,
   LocalAlert,
@@ -19,9 +20,12 @@ import type {
   LocalSyncMetadata
 } from './schema';
 import { configureMigrations } from './migrations';
+import { installPrivateRows } from './private-rows';
+import type { ArchivedAccountHistory } from './migration-service';
 
 export const DEFAULT_LOCAL_DB_NAME = 'FarmBoviLocalDB';
-export const CURRENT_LOCAL_SCHEMA_VERSION = 6;
+export const CURRENT_LOCAL_SCHEMA_VERSION = 12;
+const PRIVATE_ROWS_MIGRATION = 'private-rows-v1';
 
 export class LocalDatabaseLockedError extends Error {
   constructor(message = 'La base de datos local está bloqueada. Desbloquea o inicia sesión para continuar.') {
@@ -39,6 +43,7 @@ export class FarmBoviLocalDB extends Dexie {
   feedingRecords!: Table<LocalFeedingRecord, string>;
   reproductionRecords!: Table<LocalReproductionRecord, string>;
   lots!: Table<LocalLot, string>;
+  pastures!: Table<LocalPasture, string>;
   movements!: Table<LocalMovement, string>;
   genealogy!: Table<LocalGenealogy, string>;
   alerts!: Table<LocalAlert, string>;
@@ -48,10 +53,58 @@ export class FarmBoviLocalDB extends Dexie {
   syncConflicts!: Table<LocalSyncConflict, string>;
   syncCheckpoints!: Table<LocalSyncCheckpoint, string>;
   syncMetadata!: Table<LocalSyncMetadata, string>;
+  localMigrations!: Table<{ id: string }, string>;
+  historicalArchive!: Table<ArchivedAccountHistory, string>;
+  private dataKey: CryptoKey | null = null;
+  private readingLegacyRows = true;
 
-  constructor(dbName: string = DEFAULT_LOCAL_DB_NAME) {
-    super(dbName);
+  constructor(dbName: string = DEFAULT_LOCAL_DB_NAME, protection?: { userId: string; key: CryptoKey }) {
+    super(dbName, protection ? { cache: 'disabled' } : undefined);
     configureMigrations(this);
+    this.version(9).stores({ localMigrations: 'id' });
+    this.version(12).stores({ historicalArchive: 'id' });
+    if (protection) {
+      this.dataKey = protection.key;
+      installPrivateRows(this, protection.userId, () => {
+        if (!this.dataKey) throw new LocalDatabaseLockedError();
+        return this.dataKey;
+      }, () => this.readingLegacyRows);
+    }
+  }
+
+  hasDataKey(): boolean {
+    return this.dataKey !== null;
+  }
+
+  getDataKey(): CryptoKey | null {
+    return this.dataKey;
+  }
+
+  clearDataKey(): void {
+    this.dataKey = null;
+  }
+
+  async protectExistingRows(): Promise<void> {
+    if (!this.dataKey || !this.readingLegacyRows) return;
+    if (!await this.localMigrations.get(PRIVATE_ROWS_MIGRATION)) {
+      await this.transaction('rw', this.tables, async () => {
+        if (await this.localMigrations.get(PRIVATE_ROWS_MIGRATION)) return;
+        for (const table of this.tables) {
+          if (table.name === 'localMigrations') continue;
+          let cursor: string | undefined;
+          while (true) {
+            const page = cursor === undefined ? table.toCollection() : table.where(':id').above(cursor);
+            const keys: string[] = await page.limit(['media', 'historicalArchive'].includes(table.name) ? 4 : 128).primaryKeys();
+            if (!keys.length) break;
+            const records = await table.bulkGet(keys);
+            await table.bulkPut(records);
+            cursor = keys.at(-1);
+          }
+        }
+        await this.localMigrations.add({ id: PRIVATE_ROWS_MIGRATION });
+      });
+    }
+    this.readingLegacyRows = false;
   }
 }
 
@@ -67,10 +120,17 @@ let defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
 
 let activeDbInstance: FarmBoviLocalDB = defaultDbInstance;
 let activeUserId: string | null = null;
-let databaseLocked = false;
+let databaseLocked = import.meta.env.MODE !== 'test';
+let accountRequests = new AbortController();
+
+function cancelAccountRequests(): void {
+  accountRequests.abort();
+  accountRequests = new AbortController();
+}
 
 function getActiveDbOrThrow(): FarmBoviLocalDB {
-  if (databaseLocked) {
+  const transaction = Dexie.currentTransaction;
+  if (databaseLocked || (transaction && transaction.db !== activeDbInstance)) {
     throw new LocalDatabaseLockedError();
   }
   return activeDbInstance;
@@ -96,15 +156,44 @@ export const DatabaseManager = {
     return activeUserId;
   },
 
+  getDataKey(userId: string): CryptoKey | null {
+    return !databaseLocked && activeUserId === sanitizeUserIdForDbName(userId) ? activeDbInstance.getDataKey() : null;
+  },
+
+  async hasProtectedAccountData(userId: string): Promise<boolean> {
+    const name = this.getDatabaseNameForUser(userId);
+    if (!await Dexie.exists(name)) return false;
+    const source = await new Dexie(name).open();
+    try {
+      const migration = source.tables.find(({ name: table }) => table === 'localMigrations');
+      if (!migration || !await migration.get(PRIVATE_ROWS_MIGRATION)) return false;
+      return (await Promise.all(source.tables
+        .filter(({ name: table }) => table !== 'localMigrations')
+        .map((table) => table.count()))).some((count) => count > 0);
+    } finally {
+      source.close();
+    }
+  },
+
   isLocked(): boolean {
     return databaseLocked;
+  },
+
+  captureContext(): () => boolean {
+    const database = activeDbInstance;
+    return () => !databaseLocked && activeDbInstance === database;
+  },
+
+  getAccountRequestContext(): { userId: string; signal: AbortSignal } | null {
+    return !databaseLocked && activeUserId ? { userId: activeUserId, signal: accountRequests.signal } : null;
   },
 
   /**
    * Activa la base de datos aislada `FarmBoviLocalDB_<userId>` sin eliminar
    * los datos ni el Outbox pendiente de ninguna otra cuenta previa.
    */
-  activateForUser(userId: string): FarmBoviLocalDB {
+  activateForUser(userId: string, key?: CryptoKey): FarmBoviLocalDB {
+    if (!key && import.meta.env.MODE !== 'test') throw new LocalDatabaseLockedError();
     const cleanId = sanitizeUserIdForDbName(userId);
     const targetName = `${DEFAULT_LOCAL_DB_NAME}_${cleanId}`;
 
@@ -112,12 +201,15 @@ export const DatabaseManager = {
       !databaseLocked &&
       activeUserId === cleanId &&
       activeDbInstance.name === targetName &&
+      activeDbInstance.hasDataKey() === Boolean(key) &&
       !activeDbInstance.hasFailed()
     ) {
       return activeDbInstance;
     }
 
+    cancelAccountRequests();
     if (activeDbInstance) {
+      activeDbInstance.clearDataKey();
       try {
         activeDbInstance.close();
       } catch {
@@ -127,7 +219,7 @@ export const DatabaseManager = {
 
     // Crear una instancia Dexie fresca apuntando al mismo almacén IndexedDB `targetName`
     // (Dexie 4 marca una instancia cerrada como no auto-abrible si se reutiliza tras close()).
-    const instance = new FarmBoviLocalDB(targetName);
+    const instance = new FarmBoviLocalDB(targetName, key ? { userId, key } : undefined);
     activeDbInstance = instance;
     activeUserId = cleanId;
     databaseLocked = false;
@@ -140,6 +232,8 @@ export const DatabaseManager = {
    * Nunca borra operaciones pendientes del Outbox.
    */
   lockActiveDatabase(): void {
+    cancelAccountRequests();
+    activeDbInstance.clearDataKey();
     try {
       activeDbInstance.close();
     } catch {
@@ -148,18 +242,19 @@ export const DatabaseManager = {
     databaseLocked = true;
   },
 
-  /**
-   * Restaura la base de datos por defecto `FarmBoviLocalDB` (usada en Web/PWA y pruebas aisladas).
-   */
+  /** Activa la base compartida exclusivamente para pruebas aisladas. */
   resetToDefaultDatabase(): FarmBoviLocalDB {
+    if (import.meta.env.MODE !== 'test') throw new LocalDatabaseLockedError();
+    cancelAccountRequests();
     if (activeDbInstance !== defaultDbInstance) {
+      activeDbInstance.clearDataKey();
       try {
         activeDbInstance.close();
       } catch {
         // Ignorar
       }
     }
-    if (!defaultDbInstance.isOpen() && databaseLocked) {
+    if (!defaultDbInstance.isOpen()) {
       defaultDbInstance = new FarmBoviLocalDB(DEFAULT_LOCAL_DB_NAME);
     }
     activeDbInstance = defaultDbInstance;

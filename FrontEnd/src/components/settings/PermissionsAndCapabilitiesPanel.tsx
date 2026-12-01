@@ -248,13 +248,16 @@ export default function PermissionsAndCapabilitiesPanel() {
 
         <div className="p-3.5 rounded-xl border border-border-light bg-surface-secondary/40 space-y-1">
           <p className="text-[11px] font-bold uppercase text-brand-slate/60 flex items-center gap-1.5">
-            {syncStatus.isOnline ? <Wifi size={14} /> : <WifiOff size={14} />} Conectividad
+            {syncStatus.isOnline ? <Wifi size={14} /> : <WifiOff size={14} />} Conectividad y Sync
           </p>
           <p className="text-[14px] font-bold text-brand-slate">
-            {syncStatus.isOnline ? 'Conectado al servidor' : 'Desconectado (Offline)'}
+            {syncStatus.connectivityLabel}
           </p>
           <p className="text-[11px] text-brand-slate/70">
-            Estado de cola: {syncStatus.stateLabel}
+            Sincronización: {syncStatus.syncStateLabel}
+            {syncStatus.totalPendingWork > 0
+              ? ` · ${syncStatus.totalPendingWork} pendiente(s)`
+              : ''}
           </p>
         </div>
       </div>
@@ -351,7 +354,7 @@ export default function PermissionsAndCapabilitiesPanel() {
             <div className="flex items-center gap-2 flex-wrap">
               <HardDrive size={16} className="text-brand-primary" />
               <span className="font-bold text-[13px] text-brand-slate">
-                Almacenamiento local (IndexedDB)
+                Almacenamiento en este dispositivo
               </span>
               <span
                 className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${

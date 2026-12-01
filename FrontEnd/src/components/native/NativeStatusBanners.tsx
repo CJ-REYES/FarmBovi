@@ -24,11 +24,7 @@ export default function NativeStatusBanners({ onOpenSyncPanel }: NativeStatusBan
   const sync = useSyncStatus();
   const offerOfflineSetup = OfflineUnlockService.shouldOfferOfflineSetup(session);
 
-  const hasSyncError =
-    sync.state === 'error' ||
-    sync.counts.failedOperationsCount > 0 ||
-    sync.counts.failedFilesCount > 0 ||
-    sync.counts.pendingConflictsCount > 0;
+  const hasSyncError = sync.hasActionableIssue;
 
   if (!isOfflineUnlocked && !hasSyncError && !offerOfflineSetup) {
     return null;
@@ -45,11 +41,10 @@ export default function NativeStatusBanners({ onOpenSyncPanel }: NativeStatusBan
           <div className="flex items-center gap-2.5 min-w-0">
             <ShieldAlert size={16} className="shrink-0 text-[#E8B24D]" aria-hidden="true" />
             <span>
-              <strong className="text-[#E8B24D]">Sesión offline activa</strong> (desbloqueo local
-              PWA sin JWT).{' '}
+              <strong className="text-[#E8B24D]">Sesión offline activa</strong>.{' '}
               {needsOnlineRevalidation
-                ? 'Conexión detectada: revalida tu cuenta online para sincronizar Outbox.'
-                : `Los cambios nuevos se encolan localmente (${sync.totalPendingWork} pendientes).`}
+                ? 'Inicia sesión con Internet para sincronizar tus cambios.'
+                : `Cambios guardados en este dispositivo (${sync.totalPendingWork} pendientes).`}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -96,7 +91,7 @@ export default function NativeStatusBanners({ onOpenSyncPanel }: NativeStatusBan
                   ? 'Sincronización detenida: tu sesión expiró o fue revocada'
                   : sync.counts.pendingConflictsCount > 0
                     ? `Sincronización con ${sync.counts.pendingConflictsCount} conflicto(s) pendiente(s)`
-                    : 'Error de sincronización (tus datos locales siguen seguros en Outbox)'}
+                    : 'No se pudieron sincronizar algunos cambios'}
               </p>
               <p className="text-red-800/90 mt-0.5">
                 {sync.lastErrorMessage || sync.statusDetail}
@@ -145,7 +140,7 @@ export default function NativeStatusBanners({ onOpenSyncPanel }: NativeStatusBan
             <KeyRound size={15} className="shrink-0 text-[#1F6B4E]" aria-hidden="true" />
             <span>
               ¿Trabajas en el campo sin señal? Configura un <strong>PIN local cifrado</strong> y{' '}
-              <strong>Passkey (WebAuthn)</strong> para desbloquear tu cuenta sin Internet.
+              <strong>llave de acceso</strong> para desbloquear tu cuenta sin Internet.
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">

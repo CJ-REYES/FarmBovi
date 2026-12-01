@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { Cattle } from '../../types/cattle';
@@ -167,18 +168,15 @@ export default function ReproductionFormModal({
   const disableSireSelect = Boolean(selectedAnimal && isMaleAnimal(selectedAnimal.sexo));
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="reproduction-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="reproduction-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40 sticky top-0 z-10">
+        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-widest text-brand-slate/60">
               {isEditMode ? 'Edición de Evento Reproductivo' : 'Nuevo Evento Reproductivo'}
@@ -208,7 +206,7 @@ export default function ReproductionFormModal({
             <div className="p-3 rounded-lg bg-status-warning/15 border border-status-warning/40 text-brand-dark text-[12px] flex items-center gap-2">
               <WifiOff size={15} className="text-status-warning shrink-0" />
               <span>
-                Modo sin conexión: el evento reproductivo se almacenará en IndexedDB y se
+                Modo sin conexión: el evento reproductivo se almacenará en este dispositivo y se
                 sincronizará automáticamente al recuperar Internet.
               </span>
             </div>
@@ -455,6 +453,6 @@ export default function ReproductionFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

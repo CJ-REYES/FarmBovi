@@ -1,8 +1,15 @@
 using System.ComponentModel.DataAnnotations;
 using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Models;
+using FarmBovi.Api.Services;
 
 namespace FarmBovi.Api.DTOs;
+
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class EarTagLengthAttribute() : MaxLengthAttribute(AnimalEarTag.MaxLength)
+{
+    public override bool IsValid(object? value) => value is not string tag || !AnimalEarTag.ExceedsMaxLength(tag);
+}
 
 public sealed class AnimalCreateDto : IValidatableObject
 {
@@ -15,8 +22,17 @@ public sealed class AnimalCreateDto : IValidatableObject
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdLote { get; set; }
 
-    [Required, NotWhiteSpace, MaxLength(50)]
-    public string Arete { get; set; } = string.Empty;
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotrero { get; set; }
+
+    private string arete = string.Empty;
+
+    [Required, NotWhiteSpace, EarTagLength]
+    public string Arete
+    {
+        get => arete;
+        set => arete = AnimalEarTag.Normalize(value);
+    }
 
     [Required, NotWhiteSpace, MaxLength(80)]
     public string Raza { get; set; } = string.Empty;
@@ -91,11 +107,46 @@ public sealed class AnimalUpdateDto : IValidatableObject
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdRancho { get; set; }
 
-    [NotEmptyGuid(AllowNull = true)]
-    public Guid? IdLote { get; set; }
+    private Guid? _idLote;
 
-    [Required, NotWhiteSpace, MaxLength(50)]
-    public string Arete { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncluyeIdLote { get; private set; }
+
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdLote
+    {
+        get => _idLote;
+        set
+        {
+            _idLote = value;
+            IncluyeIdLote = true;
+        }
+    }
+
+    private Guid? _idPotrero;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncluyeIdPotrero { get; private set; }
+
+    [NotEmptyGuid(AllowNull = true)]
+    public Guid? IdPotrero
+    {
+        get => _idPotrero;
+        set
+        {
+            _idPotrero = value;
+            IncluyeIdPotrero = true;
+        }
+    }
+
+    private string arete = string.Empty;
+
+    [Required, NotWhiteSpace, EarTagLength]
+    public string Arete
+    {
+        get => arete;
+        set => arete = AnimalEarTag.Normalize(value);
+    }
 
     [Required, NotWhiteSpace, MaxLength(80)]
     public string Raza { get; set; } = string.Empty;
@@ -173,6 +224,7 @@ public sealed class AnimalResponseDto
     public Guid IdAnimal { get; set; }
     public Guid IdRancho { get; set; }
     public Guid? IdLote { get; set; }
+    public Guid? IdPotrero { get; set; }
     public string Arete { get; set; } = string.Empty;
     public string Raza { get; set; } = string.Empty;
     public string Sexo { get; set; } = string.Empty;

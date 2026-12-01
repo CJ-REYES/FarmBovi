@@ -148,7 +148,7 @@ export const PermissionsManagerService = {
         stream: null,
         state: 'unavailable',
         userMessage:
-          'El acceso directo a la cámara requiere HTTPS o localhost. Utiliza el selector de archivos para adjuntar una fotografía.'
+          'El acceso directo a la cámara requiere HTTPS con un certificado de confianza o localhost. Utiliza el selector de archivos para adjuntar una fotografía.'
       };
     }
 

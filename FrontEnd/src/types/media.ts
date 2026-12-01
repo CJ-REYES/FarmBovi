@@ -22,7 +22,13 @@ export const MEDIA_BACKEND_DEPENDENCY = {
     'Sincronización multimedia activa: las fotografías se persisten primero como Blob en IndexedDB y se sincronizan al almacenamiento privado por rancho en el servidor. Sin conexión permanecen seguras en cola local hasta reconectar.'
 } as const;
 
-export interface BackendArchivoMultimediaDto {
+export interface PhotoDocumentation {
+  origenFechaCaptura?: 'captura' | 'registro' | null;
+  vistaCaptura?: string | null;
+  condicionesCaptura?: string | null;
+}
+
+export interface BackendArchivoMultimediaDto extends PhotoDocumentation {
   idArchivo: string;
   idRancho: string;
   idAnimal: string | null;
@@ -46,7 +52,7 @@ export interface BackendArchivoMultimediaDto {
   eliminadoEn: string | null;
 }
 
-export interface StoredAnimalPhoto {
+export interface StoredAnimalPhoto extends PhotoDocumentation {
   id: string;
   cattleId: string;
   ranchId: string;

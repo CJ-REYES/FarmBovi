@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -26,7 +27,7 @@ import type {
   Treatment,
   TreatmentEstado
 } from '../../types/health';
-import { isTreatmentPending } from '../../services/health.validation';
+import { isSafeExternalHealthUri, isTreatmentPending } from '../../services/health.validation';
 import {
   HealthService,
   type HealthEventMutationResult,
@@ -783,6 +784,11 @@ export default function HealthPage() {
                     >
                       {ev.tipo}
                     </button>
+                    {ev.deletedAt && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                        Desactivado
+                      </span>
+                    )}
                     {renderSyncBadge(ev.syncStatus)}
                   </div>
                 )}
@@ -913,7 +919,8 @@ export default function HealthPage() {
                   {selectedEvent.diagnostico && (
                     <div>
                       <dt className="text-[11px] font-bold text-brand-slate/50 uppercase">
-                        Diagnóstico
+                        {selectedEvent.profesionalDiagnostico && selectedEvent.evidenciaDiagnosticoUri
+                          ? 'Diagnóstico profesional documentado' : 'Diagnóstico reportado'}
                       </dt>
                       <dd className="text-brand-slate/85 mt-0.5 whitespace-pre-line">
                         {selectedEvent.diagnostico}
@@ -930,10 +937,33 @@ export default function HealthPage() {
                       </dd>
                     </div>
                   )}
+                  {selectedEvent.evidenciaDiagnosticoUri && (
+                    <div>
+                      <dt className="text-[11px] font-bold text-brand-slate/50 uppercase">
+                        Evidencia diagnóstica
+                      </dt>
+                      <dd className="mt-0.5 break-all">
+                        {isSafeExternalHealthUri(selectedEvent.evidenciaDiagnosticoUri) ? (
+                          <a
+                            href={selectedEvent.evidenciaDiagnosticoUri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-brand-primary hover:underline text-[12px]"
+                          >
+                            {selectedEvent.evidenciaDiagnosticoUri}
+                          </a>
+                        ) : (
+                          <span className="text-brand-slate/85 text-[12px]">
+                            {selectedEvent.evidenciaDiagnosticoUri}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  )}
                   {selectedEvent.observaciones && (
                     <div>
                       <dt className="text-[11px] font-bold text-brand-slate/50 uppercase">
-                        Observaciones
+                        Observaciones de campo
                       </dt>
                       <dd className="text-brand-slate/85 mt-0.5 whitespace-pre-line">
                         {selectedEvent.observaciones}
@@ -991,6 +1021,23 @@ export default function HealthPage() {
                           <p className="text-brand-slate/75">
                             {t.dosis} {t.unidadDosis} · {t.frecuencia}
                           </p>
+                          {t.prescripcionUri && (
+                            <p className="text-[11px] text-brand-slate/70 break-all">
+                              Prescripción:{' '}
+                              {isSafeExternalHealthUri(t.prescripcionUri) ? (
+                                <a
+                                  href={t.prescripcionUri}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-brand-primary hover:underline"
+                                >
+                                  {t.prescripcionUri}
+                                </a>
+                              ) : (
+                                t.prescripcionUri
+                              )}
+                            </p>
+                          )}
                           {!t.deletedAt && (
                             <div className="flex items-center gap-2 pt-1">
                               {isTreatmentPending(t.estado) && (
@@ -1028,8 +1075,22 @@ export default function HealthPage() {
         </div>
       ) : (
         /* Pestaña de Tratamientos (Pendientes / Todos) */
-        <div>
-          {filteredTreatments.length === 0 ? (
+        <div className="space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="bg-status-error/10 border border-status-error/25 rounded-xl p-4 text-status-error text-[13px] flex items-center gap-2"
+            >
+              <AlertCircle size={16} className="shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+          {loading && treatments.length === 0 ? (
+            <div className="bg-surface-white border border-border-light rounded-xl shadow-sm p-12 text-center text-brand-slate/60 flex flex-col items-center gap-3">
+              <Loader2 size={24} className="animate-spin text-brand-primary" />
+              <span>Cargando tratamientos…</span>
+            </div>
+          ) : filteredTreatments.length === 0 ? (
             <div className="bg-surface-white border border-border-light rounded-xl shadow-sm min-h-[300px] flex items-center justify-center p-6">
               <EmptyState
                 title={
@@ -1141,12 +1202,9 @@ export default function HealthPage() {
 
       {/* Modal Desactivar */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-health-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-health-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -1203,7 +1261,7 @@ export default function HealthPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

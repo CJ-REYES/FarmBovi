@@ -2,10 +2,25 @@ import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import type { LocalGenealogy } from '../schema';
+import { mergeGenealogyDocumentation } from '../../../services/genealogy.validation';
+import type { GenealogyDocumentation } from '../../../types/genealogy';
+
+interface ServerGenealogyRecord extends GenealogyDocumentation {
+  idGenealogia: string;
+  idAnimal: string;
+  idPadre: string | null;
+  idMadre: string | null;
+  observaciones: string | null;
+  idAutor?: string | null;
+  ranchId?: string;
+  createdAt?: string;
+  versionRegistro: number;
+  deletedAt?: string | null;
+}
 
 class GenealogyTransactionalRepository extends BaseTransactionalRepository<LocalGenealogy> {
   constructor() {
-    super('genealogy', db.genealogy);
+    super('genealogy');
   }
 
   async getAllWithOptions(options?: {
@@ -14,7 +29,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     const items = await db.genealogy.toArray();
     const filtered = options?.includeDeleted
       ? items
-      : items.filter((g) => !g.deletedAt);
+      : items.filter((g) => !g.deletedAt && !g.scopeRemoved);
 
     return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -31,14 +46,14 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     return await db.genealogy
       .where('cattleId')
       .equals(cattleId)
-      .filter((g) => !g.deletedAt)
+      .filter((g) => !g.deletedAt && !g.scopeRemoved)
       .first();
   }
 
   async getDescendantsOf(animalId: string): Promise<LocalGenealogy[]> {
     const [asFather, asMother] = await Promise.all([
-      db.genealogy.where('padreId').equals(animalId).filter((g) => !g.deletedAt).toArray(),
-      db.genealogy.where('madreId').equals(animalId).filter((g) => !g.deletedAt).toArray()
+      db.genealogy.where('padreId').equals(animalId).filter((g) => !g.deletedAt && !g.scopeRemoved).toArray(),
+      db.genealogy.where('madreId').equals(animalId).filter((g) => !g.deletedAt && !g.scopeRemoved).toArray()
     ]);
 
     const uniqueByCattleId = new Map<string, LocalGenealogy>();
@@ -55,17 +70,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
    * Persiste una relación genealógica confirmada por el servidor como `synced`
    * evitando duplicados por `cattleId` y confirmando cualquier operación local pendiente previa.
    */
-  async upsertConfirmedFromServer(record: {
-    idGenealogia: string;
-    idAnimal: string;
-    idPadre: string | null;
-    idMadre: string | null;
-    observaciones: string | null;
-    ranchId?: string;
-    createdAt?: string;
-    versionRegistro: number;
-    deletedAt?: string | null;
-  }): Promise<LocalGenealogy> {
+  async upsertConfirmedFromServer(record: ServerGenealogyRecord): Promise<LocalGenealogy> {
     const now = new Date().toISOString();
     return await db.transaction('rw', [db.genealogy, db.outbox], async () => {
       const existingByRemote =
@@ -93,6 +98,8 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         padreId: record.idPadre ?? undefined,
         madreId: record.idMadre ?? undefined,
         observaciones: record.observaciones ?? null,
+        ...mergeGenealogyDocumentation(record, existing, record.idPadre === existing?.padreId, record.idMadre === existing?.madreId),
+        idAutor: record.idAutor ?? existing?.idAutor,
         createdAt: record.createdAt || existing?.createdAt || now,
         updatedAt: now,
         syncStatus: 'synced',
@@ -105,11 +112,11 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
       const pendingOps = await db.outbox
         .where('idEntidad')
         .equals(stableId)
-        .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmado')
+        .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmed')
         .toArray();
       for (const op of pendingOps) {
         await db.outbox.update(op.idOperacion, {
-          estado: 'confirmado',
+          estado: 'confirmed',
           ultimoError: null,
           proximoIntento: null
         });
@@ -138,11 +145,11 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         const pendingOps = await db.outbox
           .where('idEntidad')
           .equals(item.id)
-          .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmado')
+          .filter((op) => op.entidad === 'genealogy' && op.estado !== 'confirmed')
           .toArray();
         for (const op of pendingOps) {
           await db.outbox.update(op.idOperacion, {
-            estado: 'confirmado',
+            estado: 'confirmed',
             ultimoError: null,
             proximoIntento: null
           });
@@ -158,16 +165,7 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
    *   lo marca como eliminado lógicamente en caché para mantener consistencia real.
    */
   async reconcileServerSnapshot(
-    remoteItems: Array<{
-      idGenealogia: string;
-      idAnimal: string;
-      idPadre: string | null;
-      idMadre: string | null;
-      observaciones: string | null;
-      ranchId?: string;
-      createdAt: string;
-      versionRegistro: number;
-    }>,
+    remoteItems: ServerGenealogyRecord[],
     options?: {
       scopedRanchId?: string;
       includeDeleted?: boolean;
@@ -176,8 +174,17 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
     const now = new Date().toISOString();
     const remoteByAnimal = new Map(remoteItems.map((item) => [item.idAnimal, item]));
 
-    await db.transaction('rw', db.genealogy, async () => {
+    await db.transaction('rw', [db.genealogy, db.outbox], async () => {
       const localAll = await db.genealogy.toArray();
+      const protectedEntityIds = new Set(
+        (
+          await db.outbox
+            .where('entidad')
+            .equals('genealogy')
+            .filter((op) => op.estado !== 'confirmed')
+            .toArray()
+        ).map((op) => op.idEntidad)
+      );
       const localByAnimal = new Map<string, LocalGenealogy>();
       const localByRemoteId = new Map<string, LocalGenealogy>();
 
@@ -194,7 +201,10 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
         const existing =
           localByRemoteId.get(remote.idGenealogia) ?? localByAnimal.get(remote.idAnimal);
 
-        if (existing && existing.syncStatus !== 'synced') {
+        if (
+          existing &&
+          (existing.syncStatus !== 'synced' || protectedEntityIds.has(existing.id))
+        ) {
           continue;
         }
 
@@ -208,17 +218,21 @@ class GenealogyTransactionalRepository extends BaseTransactionalRepository<Local
           padreId: remote.idPadre ?? undefined,
           madreId: remote.idMadre ?? undefined,
           observaciones: remote.observaciones ?? null,
+          ...mergeGenealogyDocumentation(remote, existing, remote.idPadre === existing?.padreId, remote.idMadre === existing?.madreId),
+          idAutor: remote.idAutor ?? existing?.idAutor,
           createdAt: remote.createdAt || existing?.createdAt || now,
           updatedAt: now,
           syncStatus: 'synced',
           serverVersion: remote.versionRegistro,
-          deletedAt: null
+          deletedAt: remote.deletedAt ?? null
         });
       }
 
       if (!options?.includeDeleted) {
         for (const local of localAll) {
-          if (local.deletedAt || local.syncStatus !== 'synced') continue;
+          if (local.deletedAt || local.syncStatus !== 'synced' || protectedEntityIds.has(local.id)) {
+            continue;
+          }
           if (options?.scopedRanchId && local.ranchId && local.ranchId !== options.scopedRanchId) {
             continue;
           }

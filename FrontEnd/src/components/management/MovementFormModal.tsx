@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useRef, useMemo, type FormEvent } from 'react';
 import { AlertCircle, Info, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { Cattle, LotOption } from '../../types/cattle';
@@ -31,7 +32,8 @@ export interface MovementFormModalProps {
 }
 
 function toDatetimeLocalValue(iso?: string): string {
-  const date = iso ? new Date(iso) : new Date();
+  const serverInstant = iso && /^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(iso) ? `${iso}Z` : iso;
+  const date = serverInstant ? new Date(serverInstant) : new Date();
   if (Number.isNaN(date.getTime())) {
     return toDatetimeLocalValue();
   }
@@ -42,11 +44,13 @@ function toDatetimeLocalValue(iso?: string): string {
 function getMovementTypeHelp(tipo: MovementType): string {
   switch (tipo) {
     case 'CambioInterno':
-      return 'Mueve el animal entre potreros del mismo rancho y actualiza su potrero actual.';
+      return 'Cambia el lote del animal dentro del mismo rancho.';
+    case 'CambioPotrero':
+      return 'Actualiza la ubicación del animal desde su expediente.';
     case 'Alta':
-      return 'Registra el ingreso del animal al rancho o a un potrero inicial.';
+      return 'Registra el ingreso del animal al rancho o a un lote inicial.';
     case 'Traslado':
-      return 'Registra traslado hacia otro potrero o destino externo (p. ej. otro rancho o feria).';
+      return 'Registra un traslado de lote dentro del rancho o documenta un destino externo. Para mover el expediente a otro rancho, usa Trasladar entre ranchos.';
     case 'Venta':
       return 'Registra la salida comercial del animal y actualiza su estado a Vendido.';
     case 'Baja':
@@ -73,8 +77,8 @@ export default function MovementFormModal({
         idAnimal: initialMovement.idAnimal,
         tipo: initialMovement.tipo,
         fecha: toDatetimeLocalValue(initialMovement.fecha),
-        idLoteOrigen: initialMovement.idLoteOrigen,
-        idLoteDestino: initialMovement.idLoteDestino,
+        idLoteOrigen: initialMovement.idLoteOrigen ?? null,
+        idLoteDestino: initialMovement.idLoteDestino ?? null,
         origenExterno: initialMovement.origenExterno,
         destinoExterno: initialMovement.destinoExterno,
         motivo: initialMovement.motivo
@@ -106,7 +110,7 @@ export default function MovementFormModal({
     [animals, formData.idAnimal]
   );
 
-  // Potreros disponibles del mismo rancho del animal (para Alta / CambioInterno / Origen)
+  // Lotes disponibles del mismo rancho del animal (para Alta / CambioInterno / Origen)
   const sameRanchLots = useMemo(() => {
     if (!selectedAnimal?.idRancho) return lots;
     return lots.filter((l) => !l.idRancho || l.idRancho === selectedAnimal.idRancho);
@@ -118,8 +122,8 @@ export default function MovementFormModal({
     () =>
       animals.map((animal) => {
         const lotLabel = animal.idLote
-          ? lotNameById.get(animal.idLote) || 'Potrero asignado'
-          : 'Sin potrero';
+          ? lotNameById.get(animal.idLote) || 'Lote asignado'
+          : 'Sin lote';
         return {
           id: animal.id,
           arete: animal.arete,
@@ -144,7 +148,7 @@ export default function MovementFormModal({
     setFormData((prev) => ({
       ...prev,
       idAnimal: nextAnimalId,
-      // Preseleccionar automáticamente el potrero actual del animal como origen si aplica
+      // Preseleccionar automáticamente el lote actual del animal como origen si aplica
       idLoteOrigen: prev.tipo === 'Alta' ? null : (nextAnimal?.idLote ?? null),
       idLoteDestino:
         prev.idLoteDestino && nextAnimal?.idLote === prev.idLoteDestino
@@ -157,17 +161,30 @@ export default function MovementFormModal({
   };
 
   const handleTipoChange = (nextTipo: MovementType) => {
-    setFormData((prev) => ({
-      ...prev,
-      tipo: nextTipo,
-      idLoteOrigen:
-        nextTipo === 'Alta' ? null : (prev.idLoteOrigen ?? selectedAnimal?.idLote ?? null),
-      idLoteDestino:
-        nextTipo === 'Venta' || nextTipo === 'Baja' ? null : prev.idLoteDestino,
-      origenExterno: nextTipo === 'Alta' || nextTipo === 'Traslado' ? prev.origenExterno : null,
-      destinoExterno:
-        nextTipo === 'Traslado' || nextTipo === 'Venta' ? prev.destinoExterno : null
-    }));
+    setFormData((prev) => {
+      let nextDestino =
+        nextTipo === 'Venta' || nextTipo === 'Baja' ? null : prev.idLoteDestino;
+      if (
+        nextDestino &&
+        (nextTipo === 'CambioInterno' || nextTipo === 'Alta') &&
+        selectedAnimal?.idRancho
+      ) {
+        const destLot = lots.find((l) => l.id === nextDestino);
+        if (destLot && destLot.idRancho !== selectedAnimal.idRancho) {
+          nextDestino = null;
+        }
+      }
+      return {
+        ...prev,
+        tipo: nextTipo,
+        idLoteOrigen:
+          nextTipo === 'Alta' ? null : (prev.idLoteOrigen ?? selectedAnimal?.idLote ?? null),
+        idLoteDestino: nextDestino,
+        origenExterno: nextTipo === 'Alta' || nextTipo === 'Traslado' ? prev.origenExterno : null,
+        destinoExterno:
+          nextTipo === 'Traslado' || nextTipo === 'Venta' ? prev.destinoExterno : null
+      };
+    });
     setFieldErrors({});
     setFormError(null);
   };
@@ -194,7 +211,15 @@ export default function MovementFormModal({
     setFieldErrors({});
 
     try {
-      await onSubmit(formData);
+      const now = new Date();
+      let fecha = formData.fecha;
+      if (initialMovement && fecha === toDatetimeLocalValue(initialMovement.fecha)) {
+        const raw = initialMovement.fecha;
+        fecha = /^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(raw) ? `${raw}Z` : raw;
+      } else if (!isEditMode && fecha === toDatetimeLocalValue(now.toISOString())) {
+        fecha = now.toISOString();
+      }
+      await onSubmit({ ...formData, fecha });
       onClose();
     } catch (err) {
       if (err instanceof MovementValidationError) {
@@ -219,15 +244,12 @@ export default function MovementFormModal({
     formData.tipo === 'Traslado';
   const showExternalDestination = formData.tipo === 'Traslado' || formData.tipo === 'Venta';
 
-  const destinationLots = formData.tipo === 'Traslado' ? lots : sameRanchLots;
+  const destinationLots = sameRanchLots;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="movement-form-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="movement-form-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
@@ -261,7 +283,7 @@ export default function MovementFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el movimiento se guardará localmente en IndexedDB y se encolará para sincronizarse al reconectar.
+                Modo sin conexión: el movimiento se guardará localmente en este dispositivo y se encolará para sincronizarse al reconectar.
               </span>
             </div>
           )}
@@ -306,6 +328,7 @@ export default function MovementFormModal({
               <select
                 id="movement-tipo"
                 name="tipo"
+                disabled={isEditMode}
                 required
                 value={formData.tipo}
                 onChange={(e) => handleTipoChange(e.target.value as MovementType)}
@@ -366,11 +389,12 @@ export default function MovementFormModal({
                   htmlFor="movement-origen-lote"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Potrero de Origen
+                  Lote de origen
                 </label>
                 <select
                   id="movement-origen-lote"
                   name="idLoteOrigen"
+                  disabled={isEditMode}
                   value={formData.idLoteOrigen ?? ''}
                   onChange={(e) => {
                     setFormData((prev) => ({
@@ -383,7 +407,7 @@ export default function MovementFormModal({
                   aria-invalid={Boolean(fieldErrors.idLoteOrigen)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
                 >
-                  <option value="">Sin potrero de origen</option>
+                  <option value="">Sin lote de origen</option>
                   {sameRanchLots.map((lot) => (
                     <option key={lot.id} value={lot.id}>
                       {lot.nombre}
@@ -439,12 +463,13 @@ export default function MovementFormModal({
                   htmlFor="movement-destino-lote"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Potrero de Destino{' '}
+                  Lote de destino{' '}
                   {formData.tipo === 'CambioInterno' && <span className="text-status-error">*</span>}
                 </label>
                 <select
                   id="movement-destino-lote"
                   name="idLoteDestino"
+                  disabled={isEditMode}
                   required={formData.tipo === 'CambioInterno'}
                   value={formData.idLoteDestino ?? ''}
                   onChange={(e) => {
@@ -458,7 +483,7 @@ export default function MovementFormModal({
                   aria-invalid={Boolean(fieldErrors.idLoteDestino)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate outline-none focus:border-brand-primary"
                 >
-                  <option value="">Selecciona potrero de destino</option>
+                  <option value="">Selecciona el lote de destino</option>
                   {destinationLots.map((lot) => (
                     <option key={lot.id} value={lot.id}>
                       {lot.nombre}
@@ -568,6 +593,6 @@ export default function MovementFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

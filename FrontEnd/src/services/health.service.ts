@@ -298,12 +298,15 @@ export const HealthService = {
       }
 
       if (eventsRes.status === 'fulfilled') {
-        const upserts: LocalHealthRecord[] = [];
-        for (const remote of eventsRes.value) {
-          const existing = await HealthRepository.resolveByIdentifier(remote.idEventoSanitario);
-          upserts.push(mapBackendEventToLocal(remote, ranchByAnimal.get(remote.idAnimal), existing));
-        }
-        if (upserts.length > 0) {
+        if (eventsRes.value.length > 0) {
+          const existingEvents = await HealthRepository.getIdentifierMap(true);
+          const upserts = eventsRes.value.map((remote) =>
+            mapBackendEventToLocal(
+              remote,
+              ranchByAnimal.get(remote.idAnimal),
+              existingEvents.get(remote.idEventoSanitario)
+            )
+          );
           await HealthRepository.upsertFromServer(upserts);
         }
         source = 'server';
@@ -333,14 +336,16 @@ export const HealthService = {
           }
         }
 
-        const upserts: LocalTreatment[] = [];
-        for (const remote of treatmentsRes.value) {
-          const existing = await TreatmentRepository.resolveByIdentifier(remote.idTratamiento);
+        const existingTreatments = await TreatmentRepository.getIdentifierMap(true);
+        const upserts: LocalTreatment[] = treatmentsRes.value.map((remote) => {
           const meta = eventMeta.get(remote.idEventoSanitario);
-          upserts.push(
-            mapBackendTreatmentToLocal(remote, meta?.ranchId, meta?.cattleId, existing)
+          return mapBackendTreatmentToLocal(
+            remote,
+            meta?.ranchId,
+            meta?.cattleId,
+            existingTreatments.get(remote.idTratamiento)
           );
-        }
+        });
         if (upserts.length > 0) {
           await TreatmentRepository.upsertFromServer(upserts);
         }
@@ -393,11 +398,11 @@ export const HealthService = {
 
     const ops = await OutboxRepository.getByEntity(entidad, idEntidad);
     const latestOp = ops[ops.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return { synced: true };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -406,12 +411,21 @@ export const HealthService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'Guardado localmente, pero el servidor reportó un error al sincronizar.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El cambio se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 

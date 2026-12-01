@@ -133,9 +133,9 @@ describe('AlertService — CRUD offline, sincronización Push y lectura desde /a
             entidad: 'Recordatorio',
             idRegistro: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
             operacion: 'Crear',
-            versionResultante: 1,
+            version: 1,
             idCambio: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-            aplicadoEn: new Date().toISOString(),
+            ocurrioEn: new Date().toISOString(),
             duplicadoIgnorado: false
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }
@@ -163,9 +163,9 @@ describe('AlertService — CRUD offline, sincronización Push y lectura desde /a
             entidad: 'Recordatorio',
             idRegistro: reqBody.idRegistro,
             operacion: 'Crear',
-            versionResultante: 1,
+            version: 1,
             idCambio: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-            aplicadoEn: new Date().toISOString(),
+            ocurrioEn: new Date().toISOString(),
             duplicadoIgnorado: false
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }

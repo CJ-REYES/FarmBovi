@@ -12,6 +12,7 @@ import {
   UNASSIGNED_LOT_FILTER_VALUE,
   type ComputedReports,
   type DistributionItem,
+  type FeedingReportSummary,
   type ReportDataset,
   type ReportFilters
 } from '../types/reports';
@@ -932,13 +933,17 @@ function drawVectorHorizontalBarChart(
     setText(doc, COLORS.muted);
     const wrapped = doc.splitTextToSize(pdfSafe(opts.emptyText), w - 10) as string[];
     doc.text(wrapped, x + w / 2, innerTop + (h - 14) / 2, { align: 'center' });
-    return;
   }
 
   const maxBars = opts.maxBars ?? 5;
   const visible = items.slice(0, maxBars);
   const maxCount = Math.max(...visible.map((i) => i.count), 1);
-  const availH = y + h - innerTop - (opts.footerNote ? 7 : 3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.6);
+  const footer = opts.footerNote
+    ? (doc.splitTextToSize(pdfSafe(opts.footerNote), w - 8) as string[]).slice(0, 2)
+    : [];
+  const availH = y + h - innerTop - (footer.length ? 4 + footer.length * 3 : 3);
   const rowH = Math.min(8.2, availH / Math.max(visible.length, 1));
   const barWMax = w - 8;
 
@@ -965,12 +970,22 @@ function drawVectorHorizontalBarChart(
     doc.roundedRect(x + 4, ry + 3.4, fillW, 2.3, 0.8, 0.8, 'F');
   });
 
-  if (opts.footerNote) {
+  if (footer.length) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.6);
     setText(doc, COLORS.muted);
-    doc.text(truncateText(opts.footerNote, Math.floor(w * 0.95)), x + 4, y + h - 2.3);
+    doc.text(footer, x + 4, y + h - 2.3 - (footer.length - 1) * 3);
   }
+}
+
+function feedingQuantitiesNote(summary: FeedingReportSummary): string {
+  const notes: string[] = [];
+  if (summary.registrosSinPertenenciaDemostrada > 0) {
+    notes.push(`${summary.registrosSinPertenenciaDemostrada} reg. sin evidencia de lote`);
+  }
+  return notes.concat(summary.cantidadesPorUnidad.map(
+    ({ unidad, cantidad }) => `${cantidad} ${unidad ?? '(unidad desconocida)'}`
+  )).join(' | ');
 }
 
 function drawVectorGenealogyBox(
@@ -1147,13 +1162,13 @@ async function renderIndividualAnimalPage(
     ...filters,
     animalId: animal.id,
     categoria: '',
-    potreroId: ''
+    loteId: ''
   });
 
   const category = animalReports.animalCategoryById[animal.id] || 'Sin clasificar';
   const lotLabel = animal.idLote
-    ? animalReports.lotNameById[animal.idLote] || `Potrero (${animal.idLote.slice(0, 8)})`
-    : 'Sin potrero asignado';
+    ? animalReports.lotNameById[animal.idLote] || `Lote (${animal.idLote.slice(0, 8)})`
+    : 'Sin lote asignado';
   const ageText = animal.fechaNacimiento ? calculateAnimalAge(animal.fechaNacimiento) : 'No registrada';
 
   drawPageHeader(doc, {
@@ -1269,7 +1284,7 @@ async function renderIndividualAnimalPage(
     ['Nacimiento', formatDateShort(animal.fechaNacimiento)],
     ['Fecha de ingreso', formatDateShort(animal.fechaIngreso)],
     ['Procedencia', animal.procedencia || 'No registrada'],
-    ['Potrero / Lote', lotLabel],
+    ['Lote', lotLabel],
     [
       'Ultimo peso real',
       animalReports.kpis.pesoPromedioKg !== null
@@ -1341,14 +1356,11 @@ async function renderIndividualAnimalPage(
     animalReports.alimentacion.porAlimento,
     {
       title: 'Alimentacion y Raciones',
-      badge: `${animalReports.alimentacion.totalActividades} reg. | ${animalReports.alimentacion.totalCantidadKg.toFixed(1)} kg`,
+      badge: `${animalReports.alimentacion.totalActividades} reg.`,
       barColor: COLORS.emerald,
-      emptyText: 'Sin actividades de alimentacion registradas para este bovino o su potrero.',
+      emptyText: 'Sin actividades de alimentacion acreditadas para este bovino.',
       maxBars: 4,
-      footerNote:
-        animalReports.alimentacion.totalActividades > 0
-          ? `Por potrero: ${animalReports.alimentacion.porLote} | Individuales: ${animalReports.alimentacion.porAnimal}`
-          : undefined
+      footerNote: feedingQuantitiesNote(animalReports.alimentacion)
     }
   );
 
@@ -1540,7 +1552,7 @@ function drawLotAnimalsSummaryTable(
     if (cursorY + rowH > PAGE_H - 16) {
       doc.addPage();
       drawPageHeader(doc, {
-        title: `Lote / Potrero: ${opts.lotName} (Continuacion)`,
+        title: `Lote: ${opts.lotName} (Continuacion)`,
         subtitle: `Listado completo de animales del lote (${animals.length} cabezas)`,
         ranchName: opts.ranchName,
         rightBadge: 'RESUMEN DE LOTE',
@@ -1641,20 +1653,20 @@ export const ReportsPdfService = {
    */
   async generateLotReportPdf(
     dataset: ReportDataset,
-    potreroId: string,
+    loteId: string,
     filters: ReportFilters = INITIAL_REPORT_FILTERS,
     context?: PdfGenerationContext
   ): Promise<PdfGenerationResult> {
-    const isUnassigned = potreroId === UNASSIGNED_LOT_FILTER_VALUE;
+    const isUnassigned = loteId === UNASSIGNED_LOT_FILTER_VALUE;
     const lot: Lot | undefined = isUnassigned
       ? undefined
-      : dataset.lots.find((l) => l.id === potreroId || l.idLote === potreroId);
+      : dataset.lots.find((l) => l.id === loteId || l.idLote === loteId);
 
     if (!isUnassigned && !lot) {
       throw new Error('El potrero o lote seleccionado no existe en el conjunto de datos actual.');
     }
 
-    const lotName = isUnassigned ? 'Sin potrero asignado' : lot!.nombre;
+    const lotName = isUnassigned ? 'Sin lote asignado' : lot!.nombre;
     const lotSubtitle = isUnassigned
       ? `Animales sin asignacion de potrero | ${buildFilterLabel(filters)}`
       : `${lot!.ubicacion ? `Ubicacion: ${lot!.ubicacion} | ` : ''}Estado: ${lot!.estado} | ${buildFilterLabel(filters)}`;
@@ -1662,7 +1674,7 @@ export const ReportsPdfService = {
     const lotFilters: ReportFilters = {
       ...filters,
       animalId: '',
-      potreroId
+      loteId
     };
     const lotReports = ReportsService.computeReports(dataset, lotFilters);
     const { genealogy, media, ranchName } = await resolveDefaultContext(dataset, context);
@@ -1777,7 +1789,7 @@ export const ReportsPdfService = {
         barColor: COLORS.emerald,
         emptyText: 'Sin actividades de alimentacion en este lote.',
         maxBars: 4,
-        footerNote: `Directo al lote: ${lotReports.alimentacion.porLote} | Individual: ${lotReports.alimentacion.porAnimal}`
+        footerNote: feedingQuantitiesNote(lotReports.alimentacion)
       }
     );
 
@@ -1914,12 +1926,12 @@ export const ReportsPdfService = {
       51,
       halfW,
       60,
-      reports.porPotrero,
+      reports.porLote,
       {
-        title: 'Animales por Potrero',
-        badge: `${reports.porPotrero.length} grupos`,
+        title: 'Animales por Lote',
+        badge: `${reports.porLote.length} grupos`,
         barColor: COLORS.forest,
-        emptyText: 'Sin distribucion por potrero.',
+        emptyText: 'Sin distribucion por lote.',
         maxBars: 6
       }
     );
@@ -1944,7 +1956,7 @@ export const ReportsPdfService = {
       barColor: COLORS.emerald,
       emptyText: 'Sin actividades de alimentacion en el filtro.',
       maxBars: 4,
-      footerNote: `Lotes: ${reports.alimentacion.porLote} | Animales: ${reports.alimentacion.porAnimal} | Total: ${reports.alimentacion.totalCantidadKg.toFixed(1)} kg`
+      footerNote: feedingQuantitiesNote(reports.alimentacion)
     });
 
     drawVectorHorizontalBarChart(

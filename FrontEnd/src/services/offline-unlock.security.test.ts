@@ -50,7 +50,7 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     await OfflineUnlockService.__resetForTests();
     // Usar iteraciones reducidas solo en tests unitarios para velocidad, manteniendo el algoritmo PBKDF2-HMAC-SHA256 real
     OfflineUnlockService.__setPbkdf2IterationsForTests(5_000);
-    DatabaseManager.resetToDefaultDatabase();
+    DatabaseManager.activateForUser(USER_ID);
   });
 
   afterEach(async () => {
@@ -165,7 +165,7 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     expect(unlocked.account?.authorizedRanches[0].nombre).toBe('Rancho La Palma');
   });
 
-  it('5. Registra y verifica criptográficamente una Passkey WebAuthn (ECDSA P-256) offline y rechaza firmas alteradas', async () => {
+  it.each([true, false])('5. Verifica WebAuthn con PRF=%s y exige PIN cuando la firma carece de clave', async (hasPrf) => {
     // Generar par real de claves ECDSA P-256 mediante Web Crypto API
     const keyPair = await globalThis.crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
@@ -177,6 +177,8 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     const rpId = window.location.hostname || 'localhost';
     const origin = window.location.origin;
     const rpIdHash = await sha256Bytes(utf8ToBytes(rpId));
+    const prfResult = new Uint8Array(32).fill(7);
+    const clientExtensions = () => hasPrf ? { prf: { enabled: true, results: { first: prfResult.slice().buffer } } } : {};
 
     // Habilitar contexto seguro + PublicKeyCredential + mock de autenticador con firma criptográfica REAL
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
@@ -215,7 +217,7 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
               getPublicKeyAlgorithm: () => COSE_ALG_ES256,
               getTransports: () => ['internal']
             },
-            getClientExtensionResults: () => ({})
+            getClientExtensionResults: clientExtensions
           };
         }),
         get: vi.fn(async (opts: CredentialRequestOptions) => {
@@ -253,7 +255,7 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
               authenticatorData: authData.buffer,
               signature: sigBytes.buffer
             },
-            getClientExtensionResults: () => ({})
+            getClientExtensionResults: clientExtensions
           };
         })
       }
@@ -263,12 +265,33 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     await OfflineUnlockService.enrollPinForOnlineSession(online, '628391');
     const withPasskey = await OfflineUnlockService.enablePasskey(USER_ID, online);
     expect(withPasskey.passkeyEnabled).toBe(true);
+    expect(withPasskey.passkeyPrfBacked).toBe(hasPrf);
+    const stored = (await securityVaultDb.accounts.get(USER_ID))!;
+    expect(stored.passkeyFallbackSnapshot).toBeNull();
+    if (!hasPrf) {
+      await securityVaultDb.accounts.update(USER_ID, {
+        passkeyFallbackSnapshot: {
+          userId: USER_ID, correo: online.correo, nombre: 'Respaldo histórico', fotoPerfilUrl: null,
+          authorizedRanches: [{ idRancho: RANCH_ID, nombre: 'Rancho de respaldo', rol: 'Admin' }],
+          configuracionJson: null
+        }
+      });
+    }
 
     // Bloquear y desbloquear offline con firma criptográfica válida
     await OfflineUnlockService.lockSession(USER_ID);
     const unlocked = await OfflineUnlockService.unlockWithPasskey(USER_ID);
-    expect(unlocked.unlocked).toBe(true);
-    expect(unlocked.account?.authorizedRanches[0].nombre).toBe('Rancho La Palma');
+    expect(unlocked.unlocked).toBe(hasPrf);
+    if (hasPrf) {
+      expect(unlocked.account?.authorizedRanches[0].nombre).toBe('Rancho La Palma');
+    } else {
+      expect(unlocked.errorCode).toBe('PIN_REQUIRED_FOR_DECRYPT');
+      expect(DatabaseManager.isLocked()).toBe(true);
+      expect(OfflineUnlockService.getActiveDataKey(USER_ID)).toBeNull();
+      const withPin = await OfflineUnlockService.unlockWithPin('628391', USER_ID);
+      expect(withPin.unlocked).toBe(true);
+      expect(withPin.account?.authorizedRanches[0].nombre).toBe('Rancho La Palma');
+    }
 
     // Bloquear e intentar con firma alterada -> debe ser rechazada por crypto.subtle.verify
     await OfflineUnlockService.lockSession(USER_ID);
@@ -276,6 +299,18 @@ describe('Seguridad de Autenticación Local Offline PWA (WebAuthn Passkeys + PIN
     const tampered = await OfflineUnlockService.unlockWithPasskey(USER_ID);
     expect(tampered.unlocked).toBe(false);
     expect(tampered.errorCode).toBe('WEBAUTHN_INVALID_SIGNATURE');
+  });
+
+  it('conserva el vencimiento del perfil cifrado si la sesión online no dispone de la clave de datos', async () => {
+    const online = makeOnlineSession();
+    await OfflineUnlockService.enrollPinForOnlineSession(online, '628391');
+    const before = (await securityVaultDb.accounts.get(USER_ID))!;
+    OfflineUnlockService.clearUnlockedAccountData();
+    await OfflineUnlockService.refreshOnlineAuthorization({ ...online, ranchos: [] });
+    const after = (await securityVaultDb.accounts.get(USER_ID))!;
+    expect(after.offlineExpiresAtUtc).toBe(before.offlineExpiresAtUtc);
+    expect(after.encryptedPrivatePayload).toEqual(before.encryptedPrivatePayload);
+    expect(after.passkeyFallbackSnapshot).toBeNull();
   });
 
   it('6. Detecta caducidad offline y retroceso del reloj exigiendo revalidación online', async () => {

@@ -14,6 +14,7 @@ public sealed class EventoSanitario
     public string? Observaciones { get; set; }
     public Guid IdAutor { get; set; }
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
     public long VersionRegistro { get; set; } = 1;
     public DateTime? EliminadoEn { get; set; }
 }

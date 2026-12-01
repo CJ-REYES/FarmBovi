@@ -26,8 +26,8 @@ import PwaInstallCard, { IosInstallVisualGuide } from '../pwa/PwaInstallCard';
 export default function InstallPage() {
   const { isAuthenticated, isOnlineAuthenticated, isOfflineUnlocked, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
-  const { isInstalled, isSecureContext } = useInstallPrompt();
-  const { swState, swVersion, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
+  const { isInstalled, isSecureContext, isIOS } = useInstallPrompt();
+  const { swState, offlineReady, updateAvailable, checkForUpdates, applyUpdate } =
     usePwaUpdate();
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -48,10 +48,10 @@ export default function InstallPage() {
       label: 'Aplicación disponible offline',
       active: offlineReady || swState === 'registered' || swState === 'update_available',
       detail: offlineReady
-        ? `Service Worker activo (${swVersion ?? 'precargado'}). La interfaz abre sin red.`
+        ? 'La aplicación puede abrir sin conexión.'
         : isSecureContext
-          ? 'Se activa automáticamente en producción HTTPS tras la primera carga.'
-          : 'Requiere HTTPS (o localhost) para registrar el Service Worker.'
+          ? 'Disponible después de abrir la aplicación por primera vez.'
+          : 'Abre GanaBivi con una conexión segura para instalarla.'
     },
     {
       id: 'data-offline',
@@ -59,15 +59,15 @@ export default function InstallPage() {
       label: 'Datos disponibles offline',
       active: typeof indexedDB !== 'undefined',
       detail:
-        'IndexedDB (Dexie) conserva ganado, pesajes, salud, fotos Blob y cola Outbox sin borrarse al actualizar.'
+        'Tus registros y fotos quedan disponibles en este dispositivo.'
     },
     {
       id: 'user-auth',
       icon: ShieldCheck,
-      label: 'Usuario autenticado (Online JWT)',
+      label: 'Sesión iniciada',
       active: isOnlineAuthenticated,
       detail: isOnlineAuthenticated
-        ? 'Sesión validada con el backend mediante JWT/cookie.'
+        ? 'Tu sesión está activa.'
         : 'Inicia sesión con Internet para sincronizar con el servidor.'
     },
     {
@@ -76,7 +76,7 @@ export default function InstallPage() {
       label: 'Sesión local desbloqueada (Offline)',
       active: isOfflineUnlocked,
       detail: isOfflineUnlocked
-        ? 'Desbloqueada localmente con Passkey/PIN (sin emitir JWT).'
+        ? 'Tienes acceso a los datos de este dispositivo.'
         : offlineSnapshot.hasEnrolledAccount
           ? 'Cuenta vinculada en bóveda local (Passkey/PIN listo para uso offline).'
           : 'Configura tu PIN local y Passkey en Perfil o Configuración tras iniciar sesión.'
@@ -84,19 +84,19 @@ export default function InstallPage() {
     {
       id: 'backend-available',
       icon: isOnline ? Wifi : WifiOff,
-      label: 'Conectividad / Backend',
+      label: 'Conexión a Internet',
       active: isOnline,
       detail: isOnline
         ? 'Red disponible para sincronización Push/Pull y validación con ASP.NET Core.'
-        : 'Sin conexión a Internet; operando localmente con cola Outbox.'
+        : 'Sin Internet. Tus cambios quedan pendientes de sincronizar.'
     }
   ];
 
   return (
-    <div className="h-screen overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
+    <div className="app-page-viewport app-public-viewport overflow-y-auto scroll-smooth bg-surface-app text-[#163B4D] flex flex-col">
       {/* Navbar superior */}
-      <header className="sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light shrink-0">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <header className="app-safe-header sticky top-0 z-30 bg-surface-white/95 backdrop-blur-md border-b border-border-light shrink-0">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 min-h-16 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1">
           <Link to="/" className="hover:opacity-90 transition-opacity min-w-0">
             <GanaBiviLogo
               variant="horizontal"
@@ -109,14 +109,15 @@ export default function InstallPage() {
           <div className="flex items-center gap-2 shrink-0">
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-[#163B4D] hover:bg-surface-secondary transition-colors"
+              aria-label="Inicio"
+              className="inline-flex min-h-11 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold text-[#163B4D] hover:bg-surface-secondary transition-colors"
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={14} aria-hidden="true" />
               <span className="hidden sm:inline">Inicio</span>
             </Link>
             <Link
               to={isAuthenticated ? '/dashboard' : '/login'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1F6B4E] hover:bg-[#0E4D36] text-white text-xs font-semibold transition-colors"
+              className="inline-flex min-h-11 items-center gap-1.5 px-3.5 rounded-lg bg-[#1F6B4E] hover:bg-[#0E4D36] text-white text-xs font-semibold transition-colors"
             >
               <Globe size={14} />
               {isAuthenticated ? 'Ir al Panel' : 'Abrir GanaBivi'}
@@ -145,8 +146,7 @@ export default function InstallPage() {
           </h1>
           <p className="text-sm sm:text-base text-white/85 max-w-3xl leading-relaxed">
             Una sola aplicación multiplataforma para Windows, Linux, macOS, Android e iOS/iPadOS: se
-            instala en segundos desde el navegador, funciona sin conexión en el campo con IndexedDB
-            y desbloqueo local seguro (Passkeys WebAuthn + PIN cifrado con AES-256-GCM) y se
+            instala desde el navegador, funciona sin conexión y se
             actualiza automáticamente sin perder tus registros.
           </p>
         </div>
@@ -217,15 +217,15 @@ export default function InstallPage() {
                   <code>Archivo → Añadir al Dock…</code>
                 </li>
                 <li>
-                  <strong>Firefox escritorio:</strong> utiliza la versión web completa con
-                  persistencia offline e IndexedDB sin necesidad de instalación.
+                  <strong>Firefox (Windows):</strong> pulsa el icono de aplicación web en la barra
+                  de direcciones si está disponible. En otros escritorios puedes usar Firefox en la web.
                 </li>
               </ol>
             </article>
           </div>
 
           {/* Guía visual dedicada iOS / iPadOS */}
-          <IosInstallVisualGuide />
+          {isSecureContext && !isIOS && <IosInstallVisualGuide />}
         </section>
 
         {/* Diagnóstico de los 5 estados independientes */}
@@ -305,8 +305,7 @@ export default function InstallPage() {
                   {isSecureContext ? 'Seguro (HTTPS / localhost)' : 'HTTP no seguro'}
                 </p>
                 <p className="text-white/80">
-                  Tus datos en IndexedDB y operaciones pendientes en Outbox nunca se borran al
-                  actualizar la PWA mediante Service Worker.
+                  Tus datos y cambios pendientes se conservan al actualizar la aplicación.
                 </p>
               </div>
             </div>

@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -138,7 +138,10 @@ public sealed partial class DeviceSessionService(
     public const string SessionIdClaimType = "sid";
     public const string DeviceIdClaimType = "device_id";
 
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> RefreshHashLocks = new(StringComparer.Ordinal);
+    // El primer byte del hash asigna cada token a uno de los grupos de exclusión mutua fijos.
+    private static readonly SemaphoreSlim[] RefreshHashLocks = Enumerable.Range(0, 256)
+        .Select(_ => new SemaphoreSlim(1, 1))
+        .ToArray();
     private readonly SessionSecurityOptions _options = options ?? new SessionSecurityOptions();
 
     [GeneratedRegex(@"^[A-Za-z0-9._:@-]{3,120}$", RegexOptions.CultureInvariant)]
@@ -460,7 +463,8 @@ public sealed partial class DeviceSessionService(
         }
 
         var tokenHash = ComputeTokenHash(rawRefreshToken);
-        var gate = RefreshHashLocks.GetOrAdd(tokenHash, _ => new SemaphoreSlim(1, 1));
+        var bucket = byte.Parse(tokenHash.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        var gate = RefreshHashLocks[bucket];
         await gate.WaitAsync(ct);
         try
         {
@@ -756,11 +760,21 @@ public sealed partial class DeviceSessionService(
             revokedCount++;
         }
 
+        Guid? validExceptSessionId = null;
+        if (exceptSessionId.HasValue)
+        {
+            var existsInDb = activeSessions.Any(s => s.IdSesion == exceptSessionId.Value) ||
+                             await db.SesionesDispositivo.AsNoTracking()
+                                 .AnyAsync(s => s.IdSesion == exceptSessionId.Value, ct);
+            if (existsInDb)
+                validExceptSessionId = exceptSessionId;
+        }
+
         db.EventosSeguridadSesion.Add(new EventoSeguridadSesion
         {
             IdEvento = Guid.NewGuid(),
             IdUsuario = userId,
-            IdSesion = exceptSessionId,
+            IdSesion = validExceptSessionId,
             TipoEvento = eventType,
             Detalle = SanitizeDetail($"{reason} (sesiones revocadas: {revokedCount})."),
             IpOrigen = Truncate(ipOrigen, 64),

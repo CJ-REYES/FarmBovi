@@ -216,7 +216,7 @@ describe('WeighingPage — Registro de pesajes, gráfica real, último peso, rec
     expect(await screen.findByText('Desactivado')).toBeInTheDocument();
   });
 
-  it('toma automáticamente el dato de BoviScale si el animal ya tiene pesaje registrado, o muestra botón para ir a BoviScale si no tiene', async () => {
+  it('muestra la estimación como referencia y exige introducir la lectura de báscula', async () => {
     const user = userEvent.setup();
 
     function BoviScaleTargetProbe() {
@@ -251,7 +251,7 @@ describe('WeighingPage — Registro de pesajes, gráfica real, último peso, rec
     );
     unmount();
 
-    // 2. Con pesaje BoviScale registrado -> precarga automáticamente el peso y muestra comparativa BoviScale vs Báscula
+    // Una estimación disponible se muestra junto a la entrada de báscula vacía.
     const now = new Date().toISOString();
     await db.weighingAnalysisJobs.put({
       idTrabajo: 'job-bs-1',
@@ -285,9 +285,11 @@ describe('WeighingPage — Registro de pesajes, gráfica real, último peso, rec
     await user.click(within(dialogWithBovi).getByRole('option', { name: /MX-850/i }));
 
     expect(
-      await within(dialogWithBovi).findByText(/BoviScale vs Báscula: 432\.5 kg/i)
+      await within(dialogWithBovi).findByText(/Estimación BoviScale: 432\.5 kg/i)
     ).toBeInTheDocument();
-    expect(within(dialogWithBovi).getByLabelText(/Peso Real de Báscula/i)).toHaveValue(432.5);
+    expect(within(dialogWithBovi).getByLabelText(/Peso Real de Báscula/i)).toHaveValue(null);
+    expect(within(dialogWithBovi).queryByRole('button', { name: /Usar peso BoviScale/i }))
+      .not.toBeInTheDocument();
   });
 
   it('refresca automáticamente el historial de pesajes cuando finaliza un Pull con cambios remotos', async () => {

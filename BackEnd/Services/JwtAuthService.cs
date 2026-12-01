@@ -16,9 +16,10 @@ namespace FarmBovi.Api.Services;
 public sealed class JwtAuthOptions
 {
     public const string SectionName = "Jwt";
-    public const int DefaultTokenMinutes = 60;
+    public const int DefaultTokenMinutes = 240;
     public const int MinTokenMinutes = 5;
     public const int MaxTokenMinutes = 1440;
+    private const string DevelopmentSigningKey = "FarmBovi-local-development-key-only-2026-change-before-deploy";
 
     public string SigningKey { get; init; } = string.Empty;
     public string Issuer { get; init; } = "FarmBovi.Api";
@@ -28,7 +29,7 @@ public sealed class JwtAuthOptions
     public bool RequireSecureCookie { get; init; }
     public string CookiePath { get; init; } = "/api";
 
-    public static JwtAuthOptions FromConfiguration(IConfiguration configuration)
+    public static JwtAuthOptions FromConfiguration(IConfiguration configuration, bool secureDeployment = false)
     {
         var signingKey = configuration["Jwt:SigningKey"] ?? configuration["Authentication:SigningKey"];
         var issuer = configuration["Jwt:Issuer"] ?? "FarmBovi.Api";
@@ -41,6 +42,8 @@ public sealed class JwtAuthOptions
             throw new InvalidOperationException(
                 "Configura Jwt:SigningKey (mínimo 32 bytes), Jwt:Issuer y Jwt:Audience.");
         }
+        if (secureDeployment && string.Equals(signingKey.Trim(), DevelopmentSigningKey, StringComparison.Ordinal))
+            throw new InvalidOperationException("Configura una clave JWT privada para el despliegue. La clave pública de desarrollo no es válida.");
 
         var rawSameSite = configuration["Jwt:CookieSameSite"] ?? configuration["Auth:CookieSameSite"];
         var sameSite = rawSameSite?.Trim().ToLowerInvariant() switch
@@ -50,7 +53,7 @@ public sealed class JwtAuthOptions
             _ => SameSiteMode.Lax
         };
 
-        var requireSecure = configuration.GetValue("Jwt:RequireSecureCookie", false) ||
+        var requireSecure = secureDeployment || configuration.GetValue("Jwt:RequireSecureCookie", false) ||
                             configuration.GetValue("Auth:RequireSecureCookie", false) ||
                             sameSite == SameSiteMode.None;
 
@@ -199,20 +202,16 @@ public sealed class CorsOriginEvaluator
         if (string.IsNullOrWhiteSpace(origin)) return false;
         var normalized = origin.Trim().TrimEnd('/');
 
+        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            uri.UserInfo.Length != 0 || uri.PathAndQuery != "/" || uri.Fragment.Length != 0)
+            return false;
+
         if (_explicitOrigins.Contains(normalized))
             return true;
 
         if (!_allowLocalNetworkOrigins)
             return false;
-
-        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
-            return false;
-
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
 
         if (uri.IsLoopback)
             return true;
@@ -239,9 +238,10 @@ public static class FarmBoviAuthSetup
 
     public static JwtAuthOptions AddFarmBoviAuthenticationAndAuthorization(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        bool secureDeployment)
     {
-        var jwtOptions = JwtAuthOptions.FromConfiguration(configuration);
+        var jwtOptions = JwtAuthOptions.FromConfiguration(configuration, secureDeployment);
         services.AddSingleton(jwtOptions);
         services.AddSingleton(SessionSecurityOptions.FromConfiguration(configuration));
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
@@ -287,29 +287,30 @@ public static class FarmBoviAuthSetup
                             return;
                         }
 
-                        // Validación en tiempo real de sesiones por dispositivo:
-                        // si el JWT pertenece a una sesión registrada (claim 'sid'), exigir que
-                        // la sesión, el dispositivo y la cuenta sigan activos (impide sincronizar o
-                        // consumir APIs con sesiones o dispositivos revocados).
+                        var requestServices = context.HttpContext.RequestServices;
+                        var ct = context.HttpContext.RequestAborted;
                         var sessionId = DeviceSessionService.GetSessionId(principal);
-                        if (sessionId.HasValue)
+                        if (sessionId is null)
                         {
-                            var sessionService = context.HttpContext.RequestServices.GetService<IDeviceSessionService>();
-                            if (sessionService is not null)
+                            if (!await requestServices.GetRequiredService<RanchAccessService>().IsActiveAccountAsync(userId.Value, ct))
                             {
-                                var validation = await sessionService.ValidateActiveSessionAsync(
-                                    userId.Value,
-                                    sessionId.Value,
-                                    context.HttpContext.RequestAborted);
-                                if (!validation.IsValid)
-                                {
-                                    context.HttpContext.Items[AuthFailureCodeItemKey] =
-                                        validation.ErrorCode ?? "AUTH_SESSION_REVOKED";
-                                    context.HttpContext.Items[AuthFailureDetailItemKey] =
-                                        validation.Detail ?? "La sesión fue revocada o expiró.";
-                                    context.Fail(validation.Detail ?? "Sesión revocada.");
-                                }
+                                const string detail = "La cuenta ya no se encuentra activa.";
+                                context.HttpContext.Items[AuthFailureCodeItemKey] = "AUTH_ACCOUNT_INACTIVE";
+                                context.HttpContext.Items[AuthFailureDetailItemKey] = detail;
+                                context.Fail(detail);
                             }
+                            return;
+                        }
+
+                        var validation = await requestServices.GetRequiredService<IDeviceSessionService>()
+                            .ValidateActiveSessionAsync(userId.Value, sessionId.Value, ct);
+                        if (!validation.IsValid)
+                        {
+                            context.HttpContext.Items[AuthFailureCodeItemKey] =
+                                validation.ErrorCode ?? "AUTH_SESSION_REVOKED";
+                            context.HttpContext.Items[AuthFailureDetailItemKey] =
+                                validation.Detail ?? "La sesión fue revocada o expiró.";
+                            context.Fail(validation.Detail ?? "Sesión revocada.");
                         }
                     },
                     OnChallenge = async context =>
@@ -370,6 +371,26 @@ public static class FarmBoviAuthSetup
         return jwtOptions;
     }
 
+    public static IApplicationBuilder UseExpectedAccount(this IApplicationBuilder app) =>
+        app.Use(async (context, next) =>
+        {
+            if (context.User.Identity?.IsAuthenticated == true &&
+                context.Request.Headers.TryGetValue("X-Expected-User-Id", out var expected) &&
+                (expected.Count != 1 || !Guid.TryParse(expected[0], out var userId) ||
+                 RanchAccessService.GetUserId(context.User) != userId))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.Headers.CacheControl = "no-store";
+                var problem = CreateAuthProblemDetails(context, StatusCodes.Status401Unauthorized,
+                    "Cambió la cuenta de la sesión.", "Vuelve a autenticarte para continuar.", "AUTH_ACCOUNT_CHANGED");
+                await context.Response.WriteAsJsonAsync(problem, options: ProblemJsonOptions,
+                    contentType: "application/problem+json", cancellationToken: context.RequestAborted);
+                return;
+            }
+
+            await next();
+        });
+
     public static IApplicationBuilder UseCookieCsrfOriginProtection(this IApplicationBuilder app) =>
         app.Use(async (context, next) =>
         {
@@ -381,32 +402,30 @@ public static class FarmBoviAuthSetup
                                   HttpMethods.IsPatch(method) ||
                                   HttpMethods.IsDelete(method);
 
-            if (isCookieAuth && isStateChanging &&
-                context.Request.Headers.TryGetValue("Origin", out var originValues))
+            if (isCookieAuth && isStateChanging && context.User.Identity?.IsAuthenticated == true)
             {
-                var origin = originValues.ToString().Trim().TrimEnd('/');
-                if (!string.IsNullOrWhiteSpace(origin))
-                {
-                    var expectedSameOrigin = $"{context.Request.Scheme}://{context.Request.Host}";
-                    var evaluator = context.RequestServices.GetService<CorsOriginEvaluator>();
-                    var isAllowed = string.Equals(origin, expectedSameOrigin, StringComparison.OrdinalIgnoreCase) ||
-                                    (evaluator?.IsOriginAllowed(origin) ?? false);
+                var origins = context.Request.Headers.Origin;
+                var expectedSameOrigin = $"{context.Request.Scheme}://{context.Request.Host}";
+                var evaluator = context.RequestServices.GetService<CorsOriginEvaluator>();
+                var origin = origins.Count == 1 ? origins[0] : null;
+                var isAllowed = origin is not null && !origin.Contains(',') &&
+                                (string.Equals(origin, expectedSameOrigin, StringComparison.OrdinalIgnoreCase) ||
+                                 (evaluator?.IsOriginAllowed(origin) ?? false));
 
-                    if (!isAllowed)
-                    {
-                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                        context.Response.ContentType = "application/problem+json; charset=utf-8";
-                        var problem = CreateAuthProblemDetails(
-                            context,
-                            StatusCodes.Status403Forbidden,
-                            title: "Origen no permitido.",
-                            detail: "La solicitud autenticada por cookie proviene de un origen no autorizado.",
-                            errorCode: "AUTH_CSRF_ORIGIN_MISMATCH");
-                        await context.Response.WriteAsync(
-                            JsonSerializer.Serialize(problem, ProblemJsonOptions),
-                            context.RequestAborted);
-                        return;
-                    }
+                if (!isAllowed)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    context.Response.ContentType = "application/problem+json; charset=utf-8";
+                    var problem = CreateAuthProblemDetails(
+                        context,
+                        StatusCodes.Status403Forbidden,
+                        title: "Origen no permitido.",
+                        detail: "La solicitud autenticada por cookie requiere un origen autorizado.",
+                        errorCode: "AUTH_CSRF_ORIGIN_MISMATCH");
+                    await context.Response.WriteAsync(
+                        JsonSerializer.Serialize(problem, ProblemJsonOptions),
+                        context.RequestAborted);
+                    return;
                 }
             }
 

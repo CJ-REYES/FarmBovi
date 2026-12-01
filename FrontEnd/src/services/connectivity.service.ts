@@ -12,6 +12,7 @@ type ConnectivityListener = (result: ConnectivityProbeResult) => void;
 
 const listeners = new Set<ConnectivityListener>();
 let lastKnownResult: ConnectivityProbeResult | null = null;
+let inFlightProbe: Promise<ConnectivityProbeResult> | null = null;
 
 function notifyListeners(result: ConnectivityProbeResult): void {
   lastKnownResult = result;
@@ -41,69 +42,85 @@ export const ConnectivityService = {
   },
 
   async checkBackendAvailability(timeoutMs = 5000): Promise<ConnectivityProbeResult> {
-    const checkedEndpoint = this.getProbeEndpoint();
-    const checkedAt = new Date().toISOString();
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      const offlineResult: ConnectivityProbeResult = {
-        isOnline: false,
-        backendReachable: false,
-        checkedEndpoint,
-        httpStatus: null,
-        checkedAt
-      };
-      notifyListeners(offlineResult);
-      return offlineResult;
+    // Coalescer sondas concurrentes en vuelo para evitar ráfagas HTTP redundantes
+    if (inFlightProbe) {
+      return await inFlightProbe;
     }
 
-    try {
-      const response = await apiProbeEndpoint(checkedEndpoint, timeoutMs);
+    const probeTask = (async (): Promise<ConnectivityProbeResult> => {
+      const checkedEndpoint = this.getProbeEndpoint();
+      const checkedAt = new Date().toISOString();
 
-      const contentType = response.headers.get('Content-Type') || '';
-      const isBadGateway =
-        response.status === 502 ||
-        response.status === 503 ||
-        response.status === 504 ||
-        contentType.includes('text/html');
-
-      if (isBadGateway) {
-        const gatewayResult: ConnectivityProbeResult = {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineResult: ConnectivityProbeResult = {
           isOnline: false,
           backendReachable: false,
+          checkedEndpoint,
+          httpStatus: null,
+          checkedAt
+        };
+        notifyListeners(offlineResult);
+        return offlineResult;
+      }
+
+      try {
+        const response = await apiProbeEndpoint(checkedEndpoint, timeoutMs);
+
+        const contentType = response.headers.get('Content-Type') || '';
+        const isBadGateway =
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504 ||
+          contentType.includes('text/html');
+
+        if (isBadGateway) {
+          const gatewayResult: ConnectivityProbeResult = {
+            isOnline: false,
+            backendReachable: false,
+            checkedEndpoint,
+            httpStatus: response.status,
+            checkedAt
+          };
+          notifyListeners(gatewayResult);
+          return gatewayResult;
+        }
+
+        // 200-299, 401, 403 o 405 confirman respuesta real del controlador ASP.NET Core
+        const reachable =
+          response.ok ||
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 405;
+
+        const probeResult: ConnectivityProbeResult = {
+          isOnline: reachable,
+          backendReachable: reachable,
           checkedEndpoint,
           httpStatus: response.status,
           checkedAt
         };
-        notifyListeners(gatewayResult);
-        return gatewayResult;
+        notifyListeners(probeResult);
+        return probeResult;
+      } catch {
+        const failedResult: ConnectivityProbeResult = {
+          isOnline: false,
+          backendReachable: false,
+          checkedEndpoint,
+          httpStatus: null,
+          checkedAt
+        };
+        notifyListeners(failedResult);
+        return failedResult;
       }
+    })();
 
-      // 200-299, 401, 403 o 405 confirman respuesta real del controlador ASP.NET Core
-      const reachable =
-        response.ok ||
-        response.status === 401 ||
-        response.status === 403 ||
-        response.status === 405;
-
-      const probeResult: ConnectivityProbeResult = {
-        isOnline: reachable,
-        backendReachable: reachable,
-        checkedEndpoint,
-        httpStatus: response.status,
-        checkedAt
-      };
-      notifyListeners(probeResult);
-      return probeResult;
-    } catch {
-      const failedResult: ConnectivityProbeResult = {
-        isOnline: false,
-        backendReachable: false,
-        checkedEndpoint,
-        httpStatus: null,
-        checkedAt
-      };
-      notifyListeners(failedResult);
-      return failedResult;
+    inFlightProbe = probeTask;
+    try {
+      return await probeTask;
+    } finally {
+      if (inFlightProbe === probeTask) {
+        inFlightProbe = null;
+      }
     }
   }
 };

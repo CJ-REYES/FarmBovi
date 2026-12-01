@@ -101,6 +101,6 @@ describe('lot.validation', () => {
       ranches: ACTIVE_RANCHES,
       duplicateNameExists: true
     });
-    expect(errors.nombre).toMatch(/Ya existe un potrero/i);
+    expect(errors.nombre).toMatch(/Ya existe un lote/i);
   });
 });

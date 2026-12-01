@@ -9,4 +9,6 @@ public sealed class UsuarioRancho
     public string Estado { get; set; } = string.Empty;
     public DateTime FechaAlta { get; set; } = DateTime.UtcNow;
     public DateTime? FechaBaja { get; set; }
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
+    public long VersionRegistro { get; set; } = 1;
 }

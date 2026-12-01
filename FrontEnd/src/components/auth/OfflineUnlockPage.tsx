@@ -179,18 +179,18 @@ export default function OfflineUnlockPage() {
 
   return (
     <div
-      className="h-screen overflow-y-auto flex items-center justify-center p-4 sm:p-6"
+      className="app-page-viewport flex flex-col items-center overflow-y-auto p-4 sm:p-6"
       style={{
         background: 'linear-gradient(155deg, #143A2E 0%, #1F6B4E 48%, #0F2A38 100%)'
       }}
     >
-      <main className="w-full max-w-md bg-surface-white rounded-2xl border border-border-light shadow-2xl overflow-hidden my-auto">
+      <main className="w-full max-w-md bg-surface-white rounded-2xl border border-border-light shadow-2xl overflow-hidden my-auto shrink-0">
         <header className="bg-[#143A2E] text-white px-5 sm:px-6 py-5 border-b-2 border-[#E8B24D] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <GanaBiviLogo variant="symbol" tone="white" size={42} />
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-widest text-[#E8B24D]">
-                Desbloqueo local PWA
+                Acceso sin conexión
               </p>
               <h1 className="text-xl font-bold text-white font-condensed truncate">
                 Desbloquear GanaBivi
@@ -219,9 +219,6 @@ export default function OfflineUnlockPage() {
               </span>
             </div>
             <div className="text-[11px] text-[#163B4D]/75 flex flex-wrap gap-x-3 gap-y-1 pt-1 border-t border-border-light/60">
-              <span>
-                Cifrado: <strong>AES-256-GCM (v{activeAccount.keyVersion})</strong>
-              </span>
               <span>
                 Vigencia local: <strong>{formatRemainingWindow(activeAccount.remainingOfflineMs)}</strong>
               </span>
@@ -334,8 +331,7 @@ export default function OfflineUnlockPage() {
                   : 'Acceso offline expirado o bloqueado: requiere revalidación online'}
               </p>
               <p>
-                Tus operaciones locales pendientes en Outbox permanecen aisladas y seguras en este
-                navegador. Inicia sesión con Internet para revalidar tu cuenta y sincronizar.
+                Tus cambios pendientes se conservan. Inicia sesión con Internet para sincronizarlos.
               </p>
             </div>
           )}
@@ -364,8 +360,7 @@ export default function OfflineUnlockPage() {
               Iniciar sesión con Internet / Recuperar acceso
             </button>
             <p className="text-[11px] text-center text-[#163B4D]/65 leading-snug">
-              El desbloqueo local PWA nunca emite un JWT ni sustituye la verificación del backend;
-              los cambios offline se encolan en Outbox hasta reconectar.
+              Con Internet puedes iniciar sesión y sincronizar tus cambios.
             </p>
           </div>
         </div>

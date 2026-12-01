@@ -309,10 +309,10 @@ describe('UUID multiplataforma y persistencia offline atómica (Prompt 9)', () =
       payload
     );
 
-    // Simular fallo previo y reintento de creación del mismo animal
+    // Simular fallo previo transitorio y reintento de creación del mismo animal
     const firstOp = (await db.outbox.where('idEntidad').equals(fixedAnimalId).toArray())[0];
     await db.outbox.update(firstOp.idOperacion, {
-      estado: 'fallido',
+      estado: 'retryable',
       intentos: 1,
       proximoIntento: new Date(Date.now() - 1000).toISOString()
     });

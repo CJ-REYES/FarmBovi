@@ -6,9 +6,12 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { DatabaseManager, LocalDatabaseLockedError } from '../lib/database/db';
+import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
+import { MovementRepository } from '../lib/database/repositories/movement.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import type { LocalCattle, LocalLot, LocalRanch } from '../lib/database/schema';
@@ -24,24 +27,19 @@ import type {
   RanchOption
 } from '../types/cattle';
 import {
+  CattleValidationError,
   getTodayDateString,
   normalizeAnimalEstado,
   normalizeAnimalSex,
   normalizeCattleInput,
   toDateInputValue,
-  validateCattleInput,
-  type CattleValidationErrors
+  validateCattleInput
 } from './cattle.validation';
 
-export class CattleValidationError extends Error {
-  readonly fieldErrors: CattleValidationErrors;
+import { PastureService } from './pasture.service';
+import type { LocalPasture } from '../lib/database/schema';
 
-  constructor(message: string, fieldErrors: CattleValidationErrors) {
-    super(message);
-    this.name = 'CattleValidationError';
-    this.fieldErrors = fieldErrors;
-  }
-}
+export { CattleValidationError } from './cattle.validation';
 
 export interface CattleMutationResult {
   animal: Cattle;
@@ -53,6 +51,7 @@ export interface CattleLoadResult {
   data: Cattle[];
   ranches: RanchOption[];
   lots: LotOption[];
+  pastures: LocalPasture[];
   source: 'server' | 'cache';
   warning: string | null;
 }
@@ -118,7 +117,7 @@ function mapBackendLotToLocal(remote: BackendLoteDto, existing?: LocalLot): Loca
 function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattle): LocalCattle {
   const now = new Date().toISOString();
   const id = existing?.id || remote.idAnimal;
-  const arete = remote.arete?.trim() || existing?.arete || existing?.areteSiniiga || '';
+  const arete = normalizeEarTag(remote.arete) || existing?.arete || existing?.areteSiniiga || '';
   const sexo = normalizeAnimalSex(remote.sexo);
   const fechaNacimiento = toDateInputValue(remote.fechaNacimiento) || undefined;
   const fechaIngreso =
@@ -142,11 +141,12 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
     fechaNacimiento,
     fechaIngreso,
     procedencia: remote.procedencia?.trim() || 'PROPIO',
-    procedenciaDetalle: remote.procedenciaDetalle ?? existing?.procedenciaDetalle ?? null,
+    procedenciaDetalle: remote.procedenciaDetalle ?? null,
     estado: remote.estado?.trim() || 'Activo',
     fechaSalida,
     observaciones: remote.observaciones ?? null,
     loteId: remote.idLote ?? undefined,
+    potreroId: remote.idPotrero === null ? undefined : remote.idPotrero ?? existing?.potreroId,
     createdAt: remote.creadoEn || existing?.createdAt || now,
     updatedAt: now,
     syncStatus: 'synced',
@@ -156,6 +156,12 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
 }
 
 export const CattleService = {
+  async hasDocumentedEntry(animalId: string, entryDate: string): Promise<boolean> {
+    const movements = await MovementRepository.getByCattleId(animalId);
+    return movements.some(movement => movement.tipo?.trim().toLowerCase() === 'alta' &&
+      movement.esTransicionAplicada !== false && movement.fecha.slice(0, 10) === entryDate.slice(0, 10));
+  },
+
   toCattle(local: LocalCattle): Cattle {
     const arete = local.arete || local.areteSiniiga || '';
     const sexo = normalizeAnimalSex(local.sexo || local.gender);
@@ -172,6 +178,7 @@ export const CattleService = {
       remoteId: local.remoteId,
       idRancho: local.ranchId || '',
       idLote: local.loteId ?? null,
+      idPotrero: local.potreroId ?? null,
       arete,
       raza: local.raza || '',
       sexo,
@@ -199,6 +206,7 @@ export const CattleService = {
       idAnimal,
       idRancho: normalized.idRancho,
       idLote: normalized.idLote,
+      ...(normalized.idPotrero === undefined ? {} : { idPotrero: normalized.idPotrero }),
       arete: normalized.arete,
       raza: normalized.raza,
       sexo: normalized.sexo,
@@ -212,17 +220,19 @@ export const CattleService = {
     };
   },
 
-  async loadCatalogsFromLocal(): Promise<{ ranches: RanchOption[]; lots: LotOption[] }> {
-    const [localRanches, localLots] = await Promise.all([
+  async loadCatalogsFromLocal(): Promise<{ ranches: RanchOption[]; lots: LotOption[]; pastures: LocalPasture[] }> {
+    const [localRanches, localLots, pastures] = await Promise.all([
       RanchRepository.getActive(),
-      LotRepository.getAll()
+      LotRepository.getAll(),
+      PastureService.getAll()
     ]);
 
     return {
       ranches: localRanches.map(mapLocalRanchToOption),
       lots: localLots
         .filter((l) => (l.estado || 'Activo').toLowerCase() !== 'inactivo')
-        .map(mapLocalLotToOption)
+        .map(mapLocalLotToOption),
+      pastures
     };
   },
 
@@ -231,6 +241,7 @@ export const CattleService = {
     includeDeleted?: boolean;
     preferRemote?: boolean;
   }): Promise<CattleLoadResult> {
+    const isCurrent = DatabaseManager.captureContext();
     let source: 'server' | 'cache' = 'cache';
     let warning: string | null = null;
     const allowRemote = options?.preferRemote !== false;
@@ -241,36 +252,35 @@ export const CattleService = {
         ranchesApi.list(),
         lotsApi.list()
       ]);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
 
-      if (ranchesRes.status === 'fulfilled') {
-        const ranchUpserts: LocalRanch[] = [];
-        for (const remote of ranchesRes.value) {
-          const existing = await RanchRepository.resolveByIdentifier(remote.idRancho);
-          ranchUpserts.push(mapBackendRanchToLocal(remote, existing));
-        }
-        if (ranchUpserts.length > 0) {
-          await RanchRepository.upsertFromServer(ranchUpserts);
-        }
+      if (ranchesRes.status === 'fulfilled' && ranchesRes.value.length > 0) {
+        const existingRanches = await RanchRepository.getIdentifierMap(true);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
+        const ranchUpserts = ranchesRes.value.map((remote) =>
+          mapBackendRanchToLocal(remote, existingRanches.get(remote.idRancho))
+        );
+        await RanchRepository.upsertFromServer(ranchUpserts);
       }
 
-      if (lotsRes.status === 'fulfilled') {
-        const lotUpserts: LocalLot[] = [];
-        for (const remote of lotsRes.value) {
-          const existing = await LotRepository.resolveByIdentifier(remote.idLote);
-          lotUpserts.push(mapBackendLotToLocal(remote, existing));
-        }
-        if (lotUpserts.length > 0) {
-          await LotRepository.upsertFromServer(lotUpserts);
-        }
+      if (lotsRes.status === 'fulfilled' && lotsRes.value.length > 0) {
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
+        const existingLots = await LotRepository.getIdentifierMap(true);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
+        const lotUpserts = lotsRes.value.map((remote) =>
+          mapBackendLotToLocal(remote, existingLots.get(remote.idLote))
+        );
+        await LotRepository.upsertFromServer(lotUpserts);
       }
 
       if (animalsRes.status === 'fulfilled') {
-        const animalUpserts: LocalCattle[] = [];
-        for (const remote of animalsRes.value) {
-          const existing = await CattleRepository.resolveByIdentifier(remote.idAnimal);
-          animalUpserts.push(mapBackendAnimalToLocal(remote, existing));
-        }
-        if (animalUpserts.length > 0) {
+        if (animalsRes.value.length > 0) {
+          if (!isCurrent()) throw new LocalDatabaseLockedError();
+          const existingAnimals = await CattleRepository.getIdentifierMap(true);
+          if (!isCurrent()) throw new LocalDatabaseLockedError();
+          const animalUpserts = animalsRes.value.map((remote) =>
+            mapBackendAnimalToLocal(remote, existingAnimals.get(remote.idAnimal))
+          );
           await CattleRepository.upsertFromServer(animalUpserts);
         }
         source = 'server';
@@ -291,22 +301,27 @@ export const CattleService = {
       }
     }
 
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const [localAnimals, catalogs] = await Promise.all([
       CattleRepository.getAllWithOptions(options),
       this.loadCatalogsFromLocal()
     ]);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     return {
       data: localAnimals.map((item) => this.toCattle(item)),
       ranches: catalogs.ranches,
       lots: catalogs.lots,
+      pastures: catalogs.pastures,
       source,
       warning
     };
   },
 
   async getById(id: string): Promise<Cattle | undefined> {
+    const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
+    if (!isCurrent()) return undefined;
 
     if (
       typeof navigator !== 'undefined' &&
@@ -315,15 +330,17 @@ export const CattleService = {
     ) {
       try {
         const remote = await cattleApi.getById(id);
+        if (!isCurrent()) return undefined;
         const mapped = mapBackendAnimalToLocal(remote, local);
         await CattleRepository.upsertFromServer([mapped]);
+        if (!isCurrent()) return undefined;
         local = await CattleRepository.getByIdIncludingDeleted(mapped.id);
       } catch {
         // Fallback silencioso a datos locales si está sin sesión o sin red
       }
     }
 
-    return local ? this.toCattle(local) : undefined;
+    return local && !local.scopeRemoved && isCurrent() ? this.toCattle(local) : undefined;
   },
 
   async attemptPushForEntity(idEntidad: string): Promise<{ synced: boolean; syncMessage?: string }> {
@@ -352,11 +369,11 @@ export const CattleService = {
 
     const entityOps = await OutboxRepository.getByEntity('cattle', idEntidad);
     const latestOp = entityOps[entityOps.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return { synced: true };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -365,12 +382,21 @@ export const CattleService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'El cambio se guardó localmente, pero el servidor reportó un error al sincronizarlo.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El cambio se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 
@@ -383,14 +409,10 @@ export const CattleService = {
   async create(rawInput: CattleInput): Promise<CattleMutationResult> {
     const normalized = normalizeCattleInput(rawInput);
     const catalogs = await this.loadCatalogsFromLocal();
-    const duplicate = normalized.idRancho
-      ? await CattleRepository.getByAreteInRanch(normalized.idRancho, normalized.arete)
-      : undefined;
-
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
       lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
-      duplicateAreteExists: Boolean(duplicate)
+      pastures: catalogs.pastures
     });
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -417,7 +439,8 @@ export const CattleService = {
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
-        loteId: normalized.idLote ?? undefined
+        loteId: normalized.idLote ?? undefined,
+        potreroId: normalized.idPotrero ?? undefined
       },
       payload
     );
@@ -442,18 +465,15 @@ export const CattleService = {
     const effectiveRanchId = existing.ranchId || rawInput.idRancho;
     const normalized = normalizeCattleInput({
       ...rawInput,
+      idPotrero: rawInput.idPotrero === undefined ? existing.potreroId : rawInput.idPotrero,
       idRancho: effectiveRanchId
     });
 
     const catalogs = await this.loadCatalogsFromLocal();
-    const duplicate = normalized.idRancho
-      ? await CattleRepository.getByAreteInRanch(normalized.idRancho, normalized.arete, existing.id)
-      : undefined;
-
     const fieldErrors = validateCattleInput(normalized, {
       ranches: catalogs.ranches.length > 0 ? catalogs.ranches : undefined,
       lots: catalogs.lots.length > 0 ? catalogs.lots : undefined,
-      duplicateAreteExists: Boolean(duplicate)
+      pastures: catalogs.pastures
     });
 
     if (Object.keys(fieldErrors).length > 0) {
@@ -480,7 +500,8 @@ export const CattleService = {
         estado: normalized.estado,
         fechaSalida: normalized.fechaSalida,
         observaciones: normalized.observaciones,
-        loteId: normalized.idLote ?? undefined
+        loteId: normalized.idLote ?? undefined,
+        potreroId: normalized.idPotrero ?? undefined
       },
       payload
     );

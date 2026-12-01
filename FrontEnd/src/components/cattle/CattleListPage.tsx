@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect } from 'react';
+import ModalOverlay from '../ui/ModalOverlay';
+import { useState, useMemo, useEffect, useCallback, useDeferredValue } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import {
   Search,
@@ -8,22 +9,20 @@ import {
   Archive,
   Beef,
   AlertCircle,
-  Cloud,
-  CloudUpload,
-  AlertOctagon,
   CheckCircle2,
   RefreshCw,
   Loader2,
   X
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
-import { useSyncStatus } from '../../hooks/useSyncStatus';
+import { useIsOnline } from '../../hooks/useSyncStatus';
 import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import type { LocalMedia } from '../../lib/database/schema';
 import type { Cattle } from '../../types/cattle';
 import { calculateAnimalAge, getTodayDateString } from '../../services/cattle.validation';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import ResponsiveDataView, { type ResponsiveColumn } from '../shared/ResponsiveDataView';
 
 interface LocationFeedbackState {
@@ -31,45 +30,7 @@ interface LocationFeedbackState {
 }
 
 function renderSyncBadge(syncStatus: Cattle['syncStatus']) {
-  switch (syncStatus) {
-    case 'synced':
-      return (
-        <span
-          title="Sincronizado con el servidor"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-success/10 text-status-success"
-        >
-          <Cloud size={12} /> Sincronizado
-        </span>
-      );
-    case 'conflict':
-      return (
-        <span
-          title="Conflicto de versión pendiente de resolver"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700"
-        >
-          <AlertOctagon size={12} /> Conflicto
-        </span>
-      );
-    case 'error':
-      return (
-        <span
-          title="Error al sincronizar con el servidor"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-error/10 text-status-error"
-        >
-          <AlertCircle size={12} /> Error sync
-        </span>
-      );
-    case 'pending':
-    default:
-      return (
-        <span
-          title="Guardado localmente. Pendiente de sincronización"
-          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-status-warning/15 text-amber-800"
-        >
-          <CloudUpload size={12} /> Pendiente
-        </span>
-      );
-  }
+  return <RecordSyncBadge syncStatus={syncStatus} />;
 }
 
 function renderEstadoBadge(estado: string, deletedAt: string | null) {
@@ -111,6 +72,7 @@ export default function CattleListPage() {
     cattle,
     ranches,
     lots,
+    pastures,
     loading,
     error,
     apiWarning,
@@ -118,12 +80,27 @@ export default function CattleListPage() {
     registerExit,
     deactivate
   } = useSharedCattle();
-  const { isOnline } = useSyncStatus();
+  const isOnline = useIsOnline();
 
-  const [searchTerm, setSearchTerm] = useState('');
+  const [prevLocationSearch, setPrevLocationSearch] = useState(location.search);
+  const [searchTerm, setSearchTerm] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get('q') ?? '';
+  });
+
+  if (location.search !== prevLocationSearch) {
+    setPrevLocationSearch(location.search);
+    const params = new URLSearchParams(location.search);
+    const q = params.get('q');
+    if (q !== null) {
+      setSearchTerm(q);
+    }
+  }
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [sexoFilter, setSexoFilter] = useState<string>('todos');
   const [estadoFilter, setEstadoFilter] = useState<string>('todos');
   const [lotFilter, setLotFilter] = useState<string>('todos');
+  const [pastureFilter, setPastureFilter] = useState('');
   const [includeDeleted, setIncludeDeleted] = useState<boolean>(false);
 
   const [actionTarget, setActionTarget] = useState<Cattle | null>(null);
@@ -137,23 +114,25 @@ export default function CattleListPage() {
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(
     () => locationState?.feedback ?? null
   );
+  const [visibleCattleIdsKey, setVisibleCattleIdsKey] = useState<string>('');
   const [profilePhotoByCattleId, setProfilePhotoByCattleId] = useState<Map<string, LocalMedia>>(
     () => new Map()
   );
 
+  const handleVisibleItemsChange = useCallback((visibleItems: Cattle[]) => {
+    const nextKey = visibleItems.map((item) => item.id).join(',');
+    setVisibleCattleIdsKey((prev) => (prev === nextKey ? prev : nextKey));
+  }, []);
+
   useEffect(() => {
+    if (!visibleCattleIdsKey) {
+      return;
+    }
+    const visibleIds = visibleCattleIdsKey.split(',');
     let active = true;
-    void MediaRepository.getAllActive()
-      .then((mediaList) => {
+    void MediaRepository.getProfilePhotosByCattleIds(visibleIds)
+      .then((map) => {
         if (!active) return;
-        const map = new Map<string, LocalMedia>();
-        for (const item of mediaList) {
-          const cid = item.cattleId || item.idEntidadRelacionada;
-          if (!cid) continue;
-          if (item.tipo === 'FotoPerfil' && !map.has(cid)) {
-            map.set(cid, item);
-          }
-        }
         setProfilePhotoByCattleId(map);
       })
       .catch(() => {
@@ -162,7 +141,7 @@ export default function CattleListPage() {
     return () => {
       active = false;
     };
-  }, [cattle.length]);
+  }, [visibleCattleIdsKey, cattle.length]);
 
   const ranchNameById = useMemo(
     () => new Map(ranches.map((r) => [r.id, r.nombre])),
@@ -173,9 +152,10 @@ export default function CattleListPage() {
     () => new Map(lots.map((l) => [l.id, l.nombre])),
     [lots]
   );
+  const pastureNameById = useMemo(() => new Map(pastures.map((p) => [p.id, p.nombre])), [pastures]);
 
   const filteredCattle = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase();
+    const query = deferredSearchTerm.trim().toLowerCase();
     return cattle.filter((animal) => {
       if (!includeDeleted && animal.deletedAt) return false;
       if (sexoFilter !== 'todos' && animal.sexo !== sexoFilter) return false;
@@ -184,27 +164,32 @@ export default function CattleListPage() {
       if (lotFilter !== 'todos' && lotFilter !== 'sin_lote' && animal.idLote !== lotFilter) {
         return false;
       }
+      if (pastureFilter && animal.idPotrero !== pastureFilter) return false;
 
       if (!query) return true;
       const lotName = animal.idLote ? (lotNameById.get(animal.idLote) || '').toLowerCase() : '';
       const ranchName = (ranchNameById.get(animal.idRancho) || '').toLowerCase();
+      const pastureName = (pastureNameById.get(animal.idPotrero ?? '') || '').toLowerCase();
       return (
         animal.arete.toLowerCase().includes(query) ||
         animal.raza.toLowerCase().includes(query) ||
         animal.procedencia.toLowerCase().includes(query) ||
         (animal.observaciones || '').toLowerCase().includes(query) ||
         lotName.includes(query) ||
+        pastureName.includes(query) ||
         ranchName.includes(query)
       );
     });
   }, [
     cattle,
-    searchTerm,
+    deferredSearchTerm,
     sexoFilter,
     estadoFilter,
     lotFilter,
     includeDeleted,
     lotNameById,
+    pastureFilter,
+    pastureNameById,
     ranchNameById
   ]);
 
@@ -214,13 +199,13 @@ export default function CattleListPage() {
     await refresh({ includeDeleted: nextValue });
   };
 
-  const openDeactivateModal = (animal: Cattle) => {
+  const openDeactivateModal = useCallback((animal: Cattle) => {
     setActionTarget(animal);
     setDeactivateMode('soft_delete');
     setExitDate(getTodayDateString());
     setExitNotes('');
     setActionError(null);
-  };
+  }, []);
 
   const handleConfirmDeactivation = async () => {
     if (!actionTarget || isProcessingAction) return;
@@ -259,86 +244,162 @@ export default function CattleListPage() {
     }
   };
 
-  const columns: ResponsiveColumn<Cattle>[] = [
-    {
-      key: 'arete',
-      header: 'Arete / Identificación',
-      hideOnCard: true,
-      renderCell: (animal) => {
-        const profilePhoto = profilePhotoByCattleId.get(animal.id);
-        return (
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (
-              <Link
-                to={`/cattle/${animal.id}`}
-                aria-label={`Ver foto de perfil de ${animal.arete}`}
-                className="w-8 h-8 rounded-full overflow-hidden border border-border-light shrink-0 bg-black/5 block"
-              >
-                <BlobImage
-                  blob={profilePhoto.blobData}
-                  remoteUrl={profilePhoto.urlRemota}
-                  alt={`Foto de ${animal.arete}`}
-                  className="w-full h-full object-cover"
-                />
-              </Link>
-            )}
-            <span className="font-semibold bg-brand-yellow/20 text-brand-dark px-2 py-0.5 rounded border border-brand-yellow/35 text-[13px]">
-              {animal.arete || 'Sin arete'}
+  const columns = useMemo<ResponsiveColumn<Cattle>[]>(
+    () => [
+      {
+        key: 'arete',
+        header: 'Arete / Identificación',
+        hideOnCard: true,
+        renderCell: (animal) => {
+          const profilePhoto = profilePhotoByCattleId.get(animal.id);
+          return (
+            <div className="flex items-center gap-2.5 flex-wrap">
+              {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (
+                <Link
+                  to={`/cattle/${animal.id}`}
+                  aria-label={`Ver foto de perfil de ${animal.arete}`}
+                  className="w-8 h-8 rounded-full overflow-hidden border border-border-light shrink-0 bg-black/5 block"
+                >
+                  <BlobImage
+                    blob={profilePhoto.blobData}
+                    remoteUrl={profilePhoto.urlRemota}
+                    alt={`Foto de ${animal.arete}`}
+                    className="w-full h-full object-cover"
+                  />
+                </Link>
+              )}
+              <span className="font-semibold bg-brand-yellow/20 text-brand-dark px-2 py-0.5 rounded border border-brand-yellow/35 text-[13px]">
+                {animal.arete || 'Sin arete'}
+              </span>
+              {renderSyncBadge(animal.syncStatus)}
+            </div>
+          );
+        }
+      },
+      {
+        key: 'raza',
+        header: 'Raza',
+        renderCell: (animal) => <span className="font-medium">{animal.raza || '--'}</span>
+      },
+      {
+        key: 'sexo',
+        header: 'Sexo',
+        renderCell: (animal) =>
+          animal.sexo === 'Hembra' ? (
+            <span className="text-pink-700 font-medium bg-pink-50 px-2 py-0.5 rounded-full text-[12px]">
+              Hembra
             </span>
-            {renderSyncBadge(animal.syncStatus)}
-          </div>
-        );
-      }
-    },
-    {
-      key: 'raza',
-      header: 'Raza',
-      renderCell: (animal) => <span className="font-medium">{animal.raza || '--'}</span>
-    },
-    {
-      key: 'sexo',
-      header: 'Sexo',
-      renderCell: (animal) =>
-        animal.sexo === 'Hembra' ? (
-          <span className="text-pink-700 font-medium bg-pink-50 px-2 py-0.5 rounded-full text-[12px]">
-            Hembra
-          </span>
-        ) : (
-          <span className="text-blue-700 font-medium bg-blue-50 px-2 py-0.5 rounded-full text-[12px]">
-            Macho
+          ) : (
+            <span className="text-blue-700 font-medium bg-blue-50 px-2 py-0.5 rounded-full text-[12px]">
+              Macho
+            </span>
+          )
+      },
+      {
+        key: 'edad',
+        header: 'Edad',
+        renderCell: (animal) => (
+          <span className="text-[13px] text-brand-slate/80">
+            {calculateAnimalAge(animal.fechaNacimiento)}
           </span>
         )
+      },
+      {
+        key: 'lote',
+        header: 'Lote',
+        renderCell: (animal) => (
+          <span className="text-[13px] text-brand-slate/85">
+            {animal.idLote ? lotNameById.get(animal.idLote) || 'Lote asignado' : 'Sin asignar'}
+          </span>
+        )
+      },
+      {
+        key: 'pasture',
+        header: 'Potrero',
+        renderCell: (animal) => (
+          <span className="text-[13px] text-brand-slate/85">
+            {animal.idPotrero ? pastureNameById.get(animal.idPotrero) || 'Potrero asignado' : 'Sin asignar'}
+          </span>
+        )
+      },
+      {
+        key: 'estado',
+        header: 'Estado',
+        renderCell: (animal) => renderEstadoBadge(animal.estado, animal.deletedAt)
+      }
+    ],
+    [profilePhotoByCattleId, lotNameById, pastureNameById]
+  );
+
+  const renderCardHeader = useCallback(
+    (animal: Cattle) => {
+      const profilePhoto = profilePhotoByCattleId.get(animal.id);
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (
+            <div className="w-8 h-8 rounded-full overflow-hidden border border-border-light shrink-0 bg-black/5">
+              <BlobImage
+                blob={profilePhoto.blobData}
+                remoteUrl={profilePhoto.urlRemota}
+                alt={`Foto de ${animal.arete}`}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+          <span className="bg-brand-yellow/20 text-brand-dark px-2 py-0.5 rounded border border-brand-yellow/35 text-[13px]">
+            {animal.arete}
+          </span>
+          {renderSyncBadge(animal.syncStatus)}
+        </div>
+      );
     },
-    {
-      key: 'edad',
-      header: 'Edad',
-      renderCell: (animal) => (
-        <span className="text-[13px] text-brand-slate/80">
-          {calculateAnimalAge(animal.fechaNacimiento)}
-        </span>
-      )
-    },
-    {
-      key: 'lote',
-      header: 'Potrero / Lote',
-      renderCell: (animal) => (
-        <span className="text-[13px] text-brand-slate/85">
-          {animal.idLote ? lotNameById.get(animal.idLote) || 'Lote asignado' : 'Sin asignar'}
-        </span>
-      )
-    },
-    {
-      key: 'estado',
-      header: 'Estado',
-      renderCell: (animal) => renderEstadoBadge(animal.estado, animal.deletedAt)
-    }
-  ];
+    [profilePhotoByCattleId]
+  );
+
+  const renderCardActions = useCallback(
+    (animal: Cattle) => (
+      <div className="inline-flex items-center justify-end gap-1">
+        <Link
+          to={`/cattle/${animal.id}`}
+          aria-label={`Ver expediente de ${animal.arete}`}
+          title="Ver expediente"
+          className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-brand-primary hover:bg-brand-primary/10 rounded-md transition-colors"
+        >
+          <Eye size={17} />
+        </Link>
+        {!animal.deletedAt && (
+          <>
+            <Link
+              to={`/cattle/${animal.id}/edit`}
+              aria-label={`Editar ${animal.arete}`}
+              title="Editar"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-status-info hover:bg-status-info/10 rounded-md transition-colors"
+            >
+              <Edit size={17} />
+            </Link>
+            <button
+              type="button"
+              onClick={() => openDeactivateModal(animal)}
+              aria-label={`Desactivar o registrar salida de ${animal.arete}`}
+              title="Desactivar / Registrar salida"
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-status-error hover:bg-status-error/10 rounded-md transition-colors cursor-pointer"
+            >
+              <Archive size={17} />
+            </button>
+          </>
+        )}
+      </div>
+    ),
+    [openDeactivateModal]
+  );
+
+  const getAnimalKey = useCallback((animal: Cattle) => animal.id, []);
 
   const hasActiveFilters =
     searchTerm.trim().length > 0 ||
     sexoFilter !== 'todos' ||
     estadoFilter !== 'todos' ||
-    lotFilter !== 'todos';
+    lotFilter !== 'todos' || Boolean(pastureFilter);
 
   return (
     <div className="space-y-6 pb-8 animate-in fade-in duration-300">
@@ -449,18 +510,29 @@ export default function CattleListPage() {
 
           <div className="md:col-span-3">
             <select
-              aria-label="Filtrar por potrero o lote"
+              aria-label="Filtrar por lote"
               value={lotFilter}
               onChange={(e) => setLotFilter(e.target.value)}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
-              <option value="todos">Potrero / Lote: Todos</option>
-              <option value="sin_lote">Sin potrero asignado</option>
+              <option value="todos">Lote: Todos</option>
+              <option value="sin_lote">Sin lote asignado</option>
               {lots.map((lot) => (
                 <option key={lot.id} value={lot.id}>
                   {lot.nombre}
                 </option>
               ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <select
+              aria-label="Filtrar por potrero"
+              value={pastureFilter}
+              onChange={(e) => setPastureFilter(e.target.value)}
+              className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate"
+            >
+              <option value="">Potrero: Todos</option>
+              {pastures.map((pasture) => <option key={pasture.id} value={pasture.id}>{pasture.nombre}</option>)}
             </select>
           </div>
         </div>
@@ -515,6 +587,7 @@ export default function CattleListPage() {
                     setSexoFilter('todos');
                     setEstadoFilter('todos');
                     setLotFilter('todos');
+                    setPastureFilter('');
                   }
                 : () => navigate('/cattle/new')
             }
@@ -523,73 +596,19 @@ export default function CattleListPage() {
       ) : (
         <ResponsiveDataView
           items={filteredCattle}
-          getKey={(animal) => animal.id}
+          getKey={getAnimalKey}
           columns={columns}
-          renderCardHeader={(animal) => {
-            const profilePhoto = profilePhotoByCattleId.get(animal.id);
-            return (
-              <div className="flex flex-wrap items-center gap-2">
-                {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (
-                  <div className="w-8 h-8 rounded-full overflow-hidden border border-border-light shrink-0 bg-black/5">
-                    <BlobImage
-                      blob={profilePhoto.blobData}
-                      remoteUrl={profilePhoto.urlRemota}
-                      alt={`Foto de ${animal.arete}`}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                )}
-                <span className="bg-brand-yellow/20 text-brand-dark px-2 py-0.5 rounded border border-brand-yellow/35 text-[13px]">
-                  {animal.arete}
-                </span>
-                {renderSyncBadge(animal.syncStatus)}
-              </div>
-            );
-          }}
-          renderCardActions={(animal) => (
-            <div className="inline-flex items-center justify-end gap-1">
-              <Link
-                to={`/cattle/${animal.id}`}
-                aria-label={`Ver expediente de ${animal.arete}`}
-                title="Ver expediente"
-                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-brand-primary hover:bg-brand-primary/10 rounded-md transition-colors"
-              >
-                <Eye size={17} />
-              </Link>
-              {!animal.deletedAt && (
-                <>
-                  <Link
-                    to={`/cattle/${animal.id}/edit`}
-                    aria-label={`Editar ${animal.arete}`}
-                    title="Editar"
-                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-status-info hover:bg-status-info/10 rounded-md transition-colors"
-                  >
-                    <Edit size={17} />
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => openDeactivateModal(animal)}
-                    aria-label={`Desactivar o registrar salida de ${animal.arete}`}
-                    title="Desactivar / Registrar salida"
-                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-status-error hover:bg-status-error/10 rounded-md transition-colors cursor-pointer"
-                  >
-                    <Archive size={17} />
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+          renderCardHeader={renderCardHeader}
+          renderCardActions={renderCardActions}
+          onVisibleItemsChange={handleVisibleItemsChange}
         />
       )}
 
       {/* Modal de Desactivación / Registro de Salida (conservando historial — Regla 08) */}
       {actionTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-animal-title"
-          onClick={() => !isProcessingAction && setActionTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-animal-title"
+          onDismiss={() => !isProcessingAction && setActionTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -698,7 +717,7 @@ export default function CattleListPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

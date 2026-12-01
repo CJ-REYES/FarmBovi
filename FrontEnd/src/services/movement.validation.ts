@@ -33,6 +33,8 @@ export function normalizeMovementType(raw: string | null | undefined): MovementT
       return 'Alta';
     case 'cambiointerno':
       return 'CambioInterno';
+    case 'cambiopotrero':
+      return 'CambioPotrero';
     case 'traslado':
       return 'Traslado';
     case 'venta':
@@ -156,14 +158,12 @@ export function validateMovementInput(
     errors.fecha = 'La fecha ingresada no tiene un formato válido.';
   } else {
     const now = context.now ?? new Date();
-    const endOfToday = new Date(now);
-    endOfToday.setHours(23, 59, 59, 999);
-    if (parsedFecha.getTime() > endOfToday.getTime()) {
+    if (parsedFecha.getTime() > now.getTime()) {
       errors.fecha = 'La fecha del movimiento no puede estar en el futuro.';
-    } else if (selectedAnimal?.fechaNacimiento) {
-      const birthDate = new Date(`${selectedAnimal.fechaNacimiento.slice(0, 10)}T00:00:00`);
-      if (!Number.isNaN(birthDate.getTime()) && parsedFecha.getTime() < birthDate.getTime()) {
-        errors.fecha = 'La fecha del movimiento no puede ser anterior a la fecha de nacimiento del animal.';
+    } else if (selectedAnimal) {
+      const dateFloor = selectedAnimal.fechaIngreso || selectedAnimal.fechaNacimiento;
+      if (dateFloor && parsedFecha.getTime() < Date.parse(dateFloor.slice(0, 10))) {
+        errors.fecha = 'La fecha del movimiento no puede ser anterior al ingreso del animal.';
       }
     }
   }
@@ -174,50 +174,53 @@ export function validateMovementInput(
 
   if (idLoteOrigen) {
     if (!isValidGuid(idLoteOrigen)) {
-      errors.idLoteOrigen = 'El identificador del potrero de origen no es un UUID válido.';
-    } else if (context.lots) {
+      errors.idLoteOrigen = 'El identificador del lote de origen no es un UUID válido.';
+    } else if (context.lots && !context.isEditMode) {
       origenLot = context.lots.find((l) => l.id === idLoteOrigen);
       if (!origenLot) {
-        errors.idLoteOrigen = 'El potrero de origen seleccionado no existe o fue desactivado.';
+        errors.idLoteOrigen = 'El lote de origen seleccionado no existe o fue desactivado.';
       } else if (
-        tipo === 'CambioInterno' &&
+        !context.isEditMode &&
         selectedAnimal &&
         origenLot.idRancho &&
         origenLot.idRancho !== selectedAnimal.idRancho
       ) {
-        errors.idLoteOrigen = 'En un cambio interno, el potrero de origen debe pertenecer al mismo rancho del animal.';
+        errors.idLoteOrigen = 'En un cambio interno, el lote de origen debe pertenecer al mismo rancho del animal.';
       }
     }
   }
 
   if (idLoteDestino) {
     if (!isValidGuid(idLoteDestino)) {
-      errors.idLoteDestino = 'El identificador del potrero de destino no es un UUID válido.';
-    } else if (context.lots) {
+      errors.idLoteDestino = 'El identificador del lote de destino no es un UUID válido.';
+    } else if (context.lots && !context.isEditMode) {
       destinoLot = context.lots.find((l) => l.id === idLoteDestino);
       if (!destinoLot) {
-        errors.idLoteDestino = 'El potrero de destino seleccionado no existe o fue desactivado.';
+        errors.idLoteDestino = 'El lote de destino seleccionado no existe o fue desactivado.';
       } else if (
-        (tipo === 'Alta' || tipo === 'CambioInterno') &&
+        !context.isEditMode &&
         selectedAnimal &&
         destinoLot.idRancho &&
         destinoLot.idRancho !== selectedAnimal.idRancho
       ) {
         errors.idLoteDestino =
-          'En altas o cambios internos, el potrero de destino debe pertenecer al mismo rancho del animal.';
+          'En altas o cambios internos, el lote de destino debe pertenecer al mismo rancho del animal.';
       }
     }
   }
 
   // Regla Backend: origen y destino nunca pueden ser el mismo lote
+  if (!context.isEditMode && idLoteOrigen && selectedAnimal && idLoteOrigen !== selectedAnimal.idLote) {
+    errors.idLoteOrigen = 'El lote de origen debe coincidir con la asignación actual.';
+  }
   if (idLoteOrigen && idLoteDestino && idLoteOrigen === idLoteDestino) {
-    errors.idLoteDestino = 'El potrero de destino no puede ser igual al potrero de origen.';
+    errors.idLoteDestino = 'El lote de destino no puede ser igual al lote de origen.';
   }
 
   // 5. Reglas de consistencia por tipo de movimiento
   if (tipo === 'CambioInterno') {
     if (!idLoteDestino && !errors.idLoteDestino) {
-      errors.idLoteDestino = 'Selecciona el potrero de destino para el cambio interno.';
+      errors.idLoteDestino = 'Selecciona el lote de destino para el cambio interno.';
     } else if (
       !context.isEditMode &&
       !idLoteOrigen &&
@@ -227,17 +230,22 @@ export function validateMovementInput(
       !errors.idLoteDestino
     ) {
       errors.idLoteDestino =
-        'El animal ya se encuentra asignado a ese potrero. Selecciona un destino diferente.';
+        'El animal ya se encuentra asignado a ese lote. Selecciona un destino diferente.';
     }
   } else if (tipo === 'Alta') {
-    if (!idLoteDestino && !origenExterno) {
+    if (!context.isEditMode && selectedAnimal?.estado === 'Activo' && selectedAnimal.idLote &&
+        idLoteDestino && idLoteDestino !== selectedAnimal.idLote) {
+      errors.idLoteDestino = 'Usa un cambio de lote para un animal que ya tiene una asignación.';
+    } else if (!idLoteDestino && !origenExterno) {
       errors.idLoteDestino =
-        'Para registrar un Alta, indica el potrero de destino o el origen externo del animal.';
+        'Para registrar un Alta, indica el lote de destino o el origen externo del animal.';
     }
   } else if (tipo === 'Traslado') {
-    if (!idLoteDestino && !destinoExterno) {
+    if (!context.isEditMode && idLoteDestino && idLoteDestino === selectedAnimal?.idLote) {
+      errors.idLoteDestino = 'Selecciona un lote de destino distinto al lote actual.';
+    } else if (!idLoteDestino && !destinoExterno) {
       errors.destinoExterno =
-        'Para registrar un Traslado, indica un potrero de destino o un destino externo.';
+        'Para registrar un Traslado, indica un lote de destino o un destino externo.';
     }
   } else if (tipo === 'Venta') {
     if (idLoteDestino && !errors.idLoteDestino) {
@@ -249,7 +257,7 @@ export function validateMovementInput(
     }
   } else if (tipo === 'Baja') {
     if (idLoteDestino && !errors.idLoteDestino) {
-      errors.idLoteDestino = 'Un movimiento de Baja no debe asignar un potrero de destino.';
+      errors.idLoteDestino = 'Un movimiento de Baja no debe asignar un lote de destino.';
     }
     if (!motivo) {
       errors.motivo = 'El motivo / observaciones es obligatorio para registrar una Baja.';

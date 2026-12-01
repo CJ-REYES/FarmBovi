@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
 using FarmBovi.Api.Controllers;
@@ -267,7 +268,12 @@ public sealed class MySqlIntegrationTests
             Assert.Equal(1, concResults.Count(r => r is ConflictObjectResult));
 
             await using var verifyDb = MySqlTestHelper.CreateContext(connStr);
-            Assert.Equal(2, await verifyDb.CambiosServidor.CountAsync());
+            var publishedChanges = await verifyDb.CambiosServidor.AsNoTracking().ToListAsync();
+            Assert.Equal(3, publishedChanges.Count);
+            Assert.Equal(2, publishedChanges.Count(change => change.Entidad == nameof(Animal) && change.IdRegistro == animalId));
+            var movementChange = Assert.Single(publishedChanges, change => change.Entidad == nameof(MovimientoAnimal));
+            Assert.Equal((await verifyDb.MovimientosAnimales.SingleAsync(move => move.IdAnimal == animalId)).IdMovimiento,
+                movementChange.IdRegistro);
         }
         finally
         {
@@ -353,37 +359,15 @@ public sealed class MySqlIntegrationTests
             await using (var db = MySqlTestHelper.CreateContext(connStr))
                 await db.Database.MigrateAsync();
 
-            // Crear usuarios requiere un administrador de rancho autenticado.
-            var adminId = Guid.NewGuid();
-            var ranchId = Guid.NewGuid();
-            await using (var seedDb = MySqlTestHelper.CreateContext(connStr))
-            {
-                seedDb.Usuarios.Add(new Usuario { IdUsuario = adminId, Nombre = "Admin", Correo = $"admin-{adminId:N}@farmbovi.local", Contrasena = "hash", Estado = "Activo" });
-                seedDb.Ranchos.Add(new Rancho { IdRancho = ranchId, Nombre = "Rancho", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = adminId });
-                seedDb.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = adminId, IdRancho = ranchId, Rol = "Admin", Estado = "Activo" });
-                await seedDb.SaveChangesAsync();
-            }
-
+            using var factory = new FarmBoviApiFactory(connStr);
+            using var first = factory.CreateClient();
+            using var second = factory.CreateClient();
             var correo = $"race-{Guid.NewGuid():N}@farmbovi.local";
-            async Task<int> CreateAsync(string nombre)
-            {
-                await using var db = MySqlTestHelper.CreateContext(connStr);
-                var controller = new UsuarioController(db, new FarmBovi.Api.Services.RanchAccessService(db));
-                AttachJwtUser(controller, adminId);
-                var result = await controller.Create(
-                    new UsuarioRequest(nombre, correo.ToUpperInvariant(), "ClaveSegura123", "Activo"),
-                    CancellationToken.None);
-                return result.Result switch
-                {
-                    CreatedAtActionResult => StatusCodes.Status201Created,
-                    ConflictObjectResult => StatusCodes.Status409Conflict,
-                    _ => throw new InvalidOperationException($"Respuesta de registro inesperada: {result.Result?.GetType().Name}")
-                };
-            }
-
-            var statuses = await Task.WhenAll(CreateAsync("Usuario A"), CreateAsync("Usuario B"));
-            Assert.Contains(StatusCodes.Status201Created, statuses);
-            Assert.Contains(StatusCodes.Status409Conflict, statuses);
+            var responses = await Task.WhenAll(
+                first.PostAsJsonAsync("/api/auth/register", new { nombre = "Usuario A", correo, contrasena = "ClaveSegura123" }),
+                second.PostAsJsonAsync("/api/auth/register", new { nombre = "Usuario B", correo = correo.ToUpperInvariant(), contrasena = "ClaveSegura123" }));
+            Assert.Contains(responses, r => (int)r.StatusCode == StatusCodes.Status201Created);
+            Assert.Contains(responses, r => (int)r.StatusCode == StatusCodes.Status409Conflict);
 
             await using var verifyDb = MySqlTestHelper.CreateContext(connStr);
             Assert.Equal(1, await verifyDb.Usuarios.CountAsync(u => u.Correo == correo.ToLowerInvariant()));

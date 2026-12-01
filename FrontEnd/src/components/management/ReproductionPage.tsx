@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -231,7 +232,10 @@ export default function ReproductionPage() {
   const activeEvents = useMemo(() => events.filter((ev) => !ev.deletedAt), [events]);
 
   const failedIssueCount = useMemo(
-    () => Object.values(syncIssues).filter((i) => i.estado === 'fallido').length,
+    () =>
+      Object.values(syncIssues).filter(
+        (i) => i.estado === 'failed' || i.estado === 'retryable'
+      ).length,
     [syncIssues]
   );
 
@@ -352,7 +356,10 @@ export default function ReproductionPage() {
     }
 
     const issue = syncIssues[ev.id];
-    const isFailed = ev.syncStatus === 'error' || issue?.estado === 'fallido';
+    const isFailed =
+      ev.syncStatus === 'error' ||
+      issue?.estado === 'failed' ||
+      issue?.estado === 'retryable';
 
     return (
       <div className="flex items-center gap-1.5 justify-end flex-wrap">
@@ -507,7 +514,7 @@ export default function ReproductionPage() {
         >
           <WifiOff size={16} className="text-status-warning shrink-0" />
           <span>
-            Modo sin conexión activo: los eventos reproductivos se guardan localmente en IndexedDB y
+            Modo sin conexión activo: los eventos reproductivos se guardan localmente en este dispositivo y
             se sincronizarán con el servidor al recuperar Internet.
           </span>
         </div>
@@ -747,7 +754,7 @@ export default function ReproductionPage() {
       </div>
 
       {/* Contenido principal */}
-      {loading ? (
+      {loading && events.length === 0 ? (
         <div className="bg-surface-white border border-border-light rounded-xl p-10 text-center text-brand-slate/60 text-[13px]">
           Cargando historial reproductivo...
         </div>
@@ -781,6 +788,11 @@ export default function ReproductionPage() {
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-brand-forest text-[15px]">{ev.tipo}</span>
+                      {ev.deletedAt && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                          Desactivado
+                        </span>
+                      )}
                       {renderStageBadge(stage)}
                       {renderSyncBadge(ev.syncStatus)}
                     </div>
@@ -882,7 +894,10 @@ export default function ReproductionPage() {
                     const animal = animalById.get(ev.idAnimal);
                     const semental = ev.idSemental ? animalById.get(ev.idSemental) : undefined;
                     const issue = syncIssues[ev.id];
-                    const isFailed = ev.syncStatus === 'error' || issue?.estado === 'fallido';
+                    const isFailed =
+      ev.syncStatus === 'error' ||
+      issue?.estado === 'failed' ||
+      issue?.estado === 'retryable';
                     return (
                       <article
                         key={ev.id}
@@ -970,12 +985,9 @@ export default function ReproductionPage() {
 
       {/* Modal de confirmación de desactivación */}
       {confirmDeactivate && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-deactivate-repro-title"
-          onClick={() => !isDeactivating && setConfirmDeactivate(null)}
+        <ModalOverlay
+          labelledBy="confirm-deactivate-repro-title"
+          onDismiss={() => !isDeactivating && setConfirmDeactivate(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1011,7 +1023,7 @@ export default function ReproductionPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

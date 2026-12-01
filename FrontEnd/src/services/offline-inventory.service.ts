@@ -4,6 +4,7 @@ export interface OfflineEntityCounts {
   ranches: number;
   cattle: number;
   lots: number;
+  pastures: number;
   movements: number;
   feedingRecords: number;
   weighings: number;
@@ -12,6 +13,8 @@ export interface OfflineEntityCounts {
   reproductionRecords: number;
   genealogy: number;
   alerts: number;
+  media: number;
+  weighingAnalysisJobs: number;
 }
 
 export interface OfflineInventorySnapshot {
@@ -33,6 +36,7 @@ export const OfflineInventoryService = {
       ranches,
       cattle,
       lots,
+      pastures,
       movements,
       feedingRecords,
       weighings,
@@ -41,13 +45,16 @@ export const OfflineInventoryService = {
       reproductionRecords,
       genealogy,
       alerts,
+      media,
+      weighingAnalysisJobs,
       pendingOperationsCount,
       isStoragePersisted,
       estimate
     ] = await Promise.all([
       db.ranches.filter((r) => !r.deletedAt).count(),
-      db.cattle.filter((r) => !r.deletedAt).count(),
-      db.lots.filter((r) => !r.deletedAt).count(),
+      db.cattle.filter((r) => !r.deletedAt && !r.scopeRemoved).count(),
+      db.lots.filter((r) => !r.deletedAt && !r.scopeRemoved).count(),
+      db.pastures.filter((r) => !r.deletedAt).count(),
       db.movements.filter((r) => !r.deletedAt).count(),
       db.feedingRecords.filter((r) => !r.deletedAt).count(),
       db.weighings.filter((r) => !r.deletedAt).count(),
@@ -56,8 +63,16 @@ export const OfflineInventoryService = {
       db.reproductionRecords.filter((r) => !r.deletedAt).count(),
       db.genealogy.filter((r) => !r.deletedAt).count(),
       db.alerts.filter((r) => !r.deletedAt).count(),
+      db.media.filter((r) => !r.deletedAt).count(),
+      db.weighingAnalysisJobs.count(),
       db.outbox
-        .filter((op) => op.estado === 'pendiente' || op.estado === 'en_proceso')
+        .filter(
+          (op) =>
+            op.estado === 'pending' ||
+            op.estado === 'processing' ||
+            op.estado === 'retryable' ||
+            op.estado === 'unknown_result'
+        )
         .count(),
       StorageManager.checkIsPersisted(),
       StorageManager.getStorageEstimate()
@@ -67,6 +82,7 @@ export const OfflineInventoryService = {
       ranches,
       cattle,
       lots,
+      pastures,
       movements,
       feedingRecords,
       weighings,
@@ -74,13 +90,16 @@ export const OfflineInventoryService = {
       treatments,
       reproductionRecords,
       genealogy,
-      alerts
+      alerts,
+      media,
+      weighingAnalysisJobs
     };
 
     const totalLocalRecords =
       ranches +
       cattle +
       lots +
+      pastures +
       movements +
       feedingRecords +
       weighings +
@@ -88,7 +107,9 @@ export const OfflineInventoryService = {
       treatments +
       reproductionRecords +
       genealogy +
-      alerts;
+      alerts +
+      media +
+      weighingAnalysisJobs;
 
     const percentage = estimate.percentage;
 

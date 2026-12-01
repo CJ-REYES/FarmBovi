@@ -277,16 +277,16 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         foreach (var url in byIdEndpoints)
         {
             var res = await clientB.GetAsync(url);
-            Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
         }
 
         // Miembro no-admin de Rancho A no puede consultar la membresía de otro miembro manipulando el ID
         var workerClient = Client(_workerA);
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/usuario-ranchos/{_membresiaWorkerA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/usuario-ranchos/{_membresiaAdminA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await workerClient.GetAsync($"/api/usuario-ranchos/{_membresiaAdminA}")).StatusCode);
 
         // Un admin de Rancho B NO puede leer, modificar ni eliminar a un usuario sin ranchos
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.GetAsync($"/api/usuarios/{_ranchlessUser}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PutAsJsonAsync($"/api/usuarios/{_ranchlessUser}", new
         {
             nombre = "Secuestrado",
@@ -345,8 +345,8 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.BadRequest, badRespRes.StatusCode);
 
-        // PUT y DELETE sobre registros de Rancho A -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PutAsJsonAsync($"/api/alimentacion/{_alimentacionA}", new
+        // PUT y DELETE sobre registros de Rancho A -> 404
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.PutAsJsonAsync($"/api/alimentacion/{_alimentacionA}", new
         {
             idAnimal = _animalB,
             alimento = "Hack",
@@ -356,10 +356,10 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
             frecuencia = "Diaria",
             inicio = "2026-05-10T08:00:00Z"
         })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/alimentacion/{_alimentacionA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/tratamientos/{_tratamientoA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/recordatorios/{_recordatorioA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/movimientos-animales/{_movimientoA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/alimentacion/{_alimentacionA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/tratamientos/{_tratamientoA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/recordatorios/{_recordatorioA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/movimientos-animales/{_movimientoA}")).StatusCode);
 
         // Sync Push: inyección de FK de Rancho A dentro de Recordatorio de Rancho B -> 403 Forbidden
         var pushRecInjection = await clientB.PostAsJsonAsync("/api/sync/operaciones", new
@@ -421,7 +421,7 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
     [Fact]
     public void Migraciones_ConservanHistorialCompletoGuidSinCambiosPendientesYLockValido()
     {
-        // 1. Verificar que el historial incremental completo de 10 migraciones está intacto (sin borrados ni migraciones int)
+        // 1. Verificar que el historial incremental de migraciones conserva todas las anteriores.
         var migrationTypes = typeof(FarmDbContext).Assembly.GetTypes()
             .Where(t => typeof(Migration).IsAssignableFrom(t) && !t.IsAbstract)
             .Select(t => t.Name)
@@ -435,12 +435,20 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 "AddDeviceSessionsAndSecurityEvents",
                 "AddEventoReproductivo",
                 "AddGenealogiaAnimal",
+                "AddGenealogyLinkDocumentation",
                 "AddPesaje",
+                "AddRanchPersonnelAndPhotoDocumentation",
                 "AddSincronizacionYAuditoriaModels",
                 "AddUsuarioPerfilYConfiguracion",
+                "EnforceGlobalAnimalEarTag",
                 "EnhanceArchivoMultimediaMetadata",
                 "ExpandAnimalProcedenciaCatalog",
-                "InitialMySqlModels"
+                "HardenDatabaseIntegrityAndAudit",
+                "InitialMySqlModels",
+                "ProtectAppliedAnimalMovements",
+                "ReservePurgedAnimalEarTags",
+                "SeparateBoviScaleWeights",
+                "SeparatePasturesFromLots"
             ],
             migrationTypes);
 

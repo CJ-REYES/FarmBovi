@@ -1,3 +1,5 @@
+import { normalizeEarTag } from '../lib/ear-tag';
+import type { LocalPasture } from '../lib/database/schema';
 import {
   normalizeProcedenciaCode,
   TIPO_NACIMIENTO_OPTIONS,
@@ -13,6 +15,7 @@ import {
 export type CattleValidationField =
   | 'idRancho'
   | 'idLote'
+  | 'idPotrero'
   | 'arete'
   | 'raza'
   | 'sexo'
@@ -25,6 +28,15 @@ export type CattleValidationField =
   | 'observaciones';
 
 export type CattleValidationErrors = Partial<Record<CattleValidationField, string>>;
+
+export const EAR_TAG_UNAVAILABLE_MESSAGE = 'El arete indicado no está disponible. Revisa la identificación del bovino.';
+
+export class CattleValidationError extends Error {
+  constructor(message: string, readonly fieldErrors: CattleValidationErrors) {
+    super(message);
+    this.name = 'CattleValidationError';
+  }
+}
 
 const GUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,7 +51,7 @@ export const ANIMAL_FIELD_LIMITS = {
   sexoMax: 15,
   procedenciaMax: 250,
   estadoMax: 25,
-  observacionesMax: 2000
+  observacionesMax: 1000
 } as const;
 
 export function isValidGuid(value: string | null | undefined): boolean {
@@ -197,7 +209,10 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
   return {
     idRancho: input.idRancho.trim(),
     idLote: input.idLote && input.idLote.trim().length > 0 ? input.idLote.trim() : null,
-    arete: input.arete.trim(),
+    idPotrero: isExitAnimalState(estado)
+      ? null
+      : input.idPotrero === undefined ? undefined : input.idPotrero?.trim() || null,
+    arete: normalizeEarTag(input.arete),
     raza: input.raza.trim(),
     sexo: normalizeAnimalSex(input.sexo),
     fechaNacimiento,
@@ -213,7 +228,7 @@ export function normalizeCattleInput(input: CattleInput): CattleInput {
 export interface ValidateCattleContext {
   ranches?: RanchOption[];
   lots?: LotOption[];
-  duplicateAreteExists?: boolean;
+  pastures?: LocalPasture[];
   today?: string;
 }
 
@@ -226,7 +241,7 @@ export function validateCattleInput(
 
   const idRancho = input.idRancho.trim();
   const idLote = input.idLote?.trim() || null;
-  const arete = input.arete.trim();
+  const arete = normalizeEarTag(input.arete);
   const raza = input.raza.trim();
   const procedencia = input.procedencia.trim();
   const estado = input.estado.trim();
@@ -248,23 +263,28 @@ export function validateCattleInput(
 
   if (idLote) {
     if (!isValidGuid(idLote)) {
-      errors.idLote = 'El identificador del potrero / lote no es un UUID válido.';
+      errors.idLote = 'El identificador del lote no es un UUID válido.';
     } else if (context.lots && context.lots.length > 0) {
       const lot = context.lots.find((l) => l.id === idLote);
       if (!lot) {
-        errors.idLote = 'El potrero / lote seleccionado no existe o fue desactivado.';
+        errors.idLote = 'El lote seleccionado no existe o fue desactivado.';
       } else if (idRancho && lot.idRancho !== idRancho) {
-        errors.idLote = 'El potrero / lote debe pertenecer al mismo rancho del animal.';
+        errors.idLote = 'El lote debe pertenecer al mismo rancho del animal.';
       }
     }
   }
 
-  if (!arete) {
+  const idPotrero = input.idPotrero?.trim();
+  if (idPotrero && (!isValidGuid(idPotrero) || context.pastures &&
+      !context.pastures.some((pasture) => pasture.id === idPotrero &&
+        pasture.ranchId === idRancho && pasture.estado === 'Activo' && !pasture.deletedAt))) {
+    errors.idPotrero = 'Selecciona un potrero activo del mismo rancho.';
+  }
+
+  if (!arete || /^\p{White_Space}+$/u.test(arete)) {
     errors.arete = 'El arete / identificación del animal es obligatorio.';
-  } else if (arete.length > ANIMAL_FIELD_LIMITS.areteMax) {
+  } else if ([...arete].length > ANIMAL_FIELD_LIMITS.areteMax) {
     errors.arete = `El arete no puede exceder ${ANIMAL_FIELD_LIMITS.areteMax} caracteres.`;
-  } else if (context.duplicateAreteExists) {
-    errors.arete = 'Ya existe un animal activo con este arete en el mismo rancho.';
   }
 
   if (!raza) {

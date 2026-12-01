@@ -1,11 +1,13 @@
 import { createContext } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
 import type { CattleMutationResult } from '../services/cattle.service';
+import type { LocalPasture } from '../lib/database/schema';
 
 export interface CattleContextType {
   cattle: Cattle[];
   ranches: RanchOption[];
   lots: LotOption[];
+  pastures: LocalPasture[];
   loading: boolean;
   source: 'cache' | 'server' | 'unavailable';
   error: string | null;

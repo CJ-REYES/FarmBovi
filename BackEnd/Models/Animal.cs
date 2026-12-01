@@ -8,6 +8,7 @@ public sealed class Animal
     public Guid IdAnimal { get; set; } = Guid.NewGuid();
     public Guid IdRancho { get; set; }
     public Guid? IdLote { get; set; }
+    public Guid? IdPotrero { get; set; }
     public string Arete { get; set; } = string.Empty;
     public string Raza { get; set; } = string.Empty;
     public string Sexo { get; set; } = string.Empty;
@@ -30,6 +31,7 @@ public sealed class Animal
     public string? Observaciones { get; set; }
     public Guid IdAutor { get; set; }
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
     public long VersionRegistro { get; set; } = 1;
     public DateTime? EliminadoEn { get; set; }
 }

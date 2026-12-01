@@ -23,7 +23,7 @@ No uses las credenciales locales de Angel en tu máquina ni las agregues al repo
 | `Jwt__SigningKey` | Clave aleatoria de al menos 32 bytes. En producción, almacén de secretos; no reutilizar la clave local de desarrollo. |
 | `Jwt__Issuer` | Emisor del JWT; debe coincidir en el servidor que genera y valida tokens. |
 | `Jwt__Audience` | Audiencia permitida para los clientes; debe coincidir con el emisor y cliente. |
-| `Jwt__TokenMinutes` | Duración del token en minutos; valor predeterminado 60, limitado por la API al intervalo 5–1440. |
+| `Jwt__TokenMinutes` | Duración del token en minutos. El valor predeterminado es 240 y la API admite valores entre 5 y 1440. |
 | `Cors__AllowedOrigins__0` | Primer origen del frontend, por ejemplo `http://localhost:5173`. Agrega `__1`, `__2`, etc. si hace falta. |
 
 Ejemplo en PowerShell:
@@ -52,11 +52,7 @@ dotnet user-secrets set --project BackEnd Jwt:Audience 'GanaBivi.Clients'
 
 La migración integrada de sincronización es `20261116232038_AddSincronizacionYAuditoriaModels`. Antes de aplicarla a una base con datos, respalda la base y revisa [la estrategia de migración](sync-push-auditoria.md#estrategia-de-migración-y-reversión-down): convierte claves existentes a GUID y no admite una reversión automática.
 
-```powershell
-dotnet ef database update --project BackEnd --startup-project BackEnd
-```
-
-Al iniciar con `ASPNETCORE_ENVIRONMENT=Development` la API también ejecuta migraciones automáticamente y expone Swagger. En producción hay que aplicar migraciones explícitamente antes del despliegue.
+Para instalación y actualización usa el [procedimiento oficial de migraciones](04-api-y-datos.md#migraciones-de-despliegue). El arranque en `Development` conserva la aplicación automática para desarrollo local y expone Swagger.
 
 ## Cuidado al integrar
 

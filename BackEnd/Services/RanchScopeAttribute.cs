@@ -9,6 +9,7 @@ public enum RanchResource
 {
     Rancho,
     Lote,
+    Potrero,
     Animal,
     EventoSanitario,
     EventoReproductivo,
@@ -18,19 +19,20 @@ public enum RanchResource
     MovimientoAnimal,
     UsuarioRancho,
     Pesaje,
-    ArchivoMultimedia
+    ArchivoMultimedia,
+    GenealogiaAnimal
 }
 
 /// <summary>
 /// Aplica la autorización por rancho a un controlador CRUD:
 /// <list type="bullet">
-/// <item>Rutas con <c>{id}</c>: el registro existente debe pertenecer a un rancho del usuario.</item>
+/// <item>Rutas con <c>{id}</c>: un registro ajeno y uno inexistente producen la misma respuesta.</item>
 /// <item>Cuerpos de solicitud: toda referencia (IdRancho, IdRanchoDestino, IdLote, IdAnimal, IdEventoSanitario,
 /// IdTratamiento, IdRecordatorio, IdAlimentacion, IdMovimiento, IdUsuarioRancho...) que exista debe pertenecer
 /// a un rancho del usuario.</item>
 /// <item>Opcionalmente exige rol administrador para crear, actualizar o eliminar.</item>
 /// </list>
-/// Las referencias inexistentes no se resuelven aquí: las valida el controlador (400/404).
+/// Las referencias a otro recurso se autorizan antes de que el controlador consulte sus datos.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class RanchScopeAttribute(RanchResource resource) : Attribute, IFilterFactory, IOrderedFilter
@@ -51,6 +53,15 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
 {
     private static readonly string[] RanchoProperties = ["IdRancho", "IdRanchoDestino"];
     private static readonly string[] LoteProperties = ["IdLote", "IdLoteOrigen", "IdLoteDestino"];
+    private static readonly IReadOnlyDictionary<RanchResource, string> PrimaryKeys = new Dictionary<RanchResource, string>
+    {
+        [RanchResource.Rancho] = "IdRancho", [RanchResource.Lote] = "IdLote", [RanchResource.Animal] = "IdAnimal",
+        [RanchResource.EventoSanitario] = "IdEventoSanitario", [RanchResource.EventoReproductivo] = "IdEventoReproductivo",
+        [RanchResource.Tratamiento] = "IdTratamiento", [RanchResource.Recordatorio] = "IdRecordatorio",
+        [RanchResource.Alimentacion] = "IdAlimentacion", [RanchResource.MovimientoAnimal] = "IdMovimiento",
+        [RanchResource.UsuarioRancho] = "IdUsuarioRancho", [RanchResource.Pesaje] = "IdPesaje",
+        [RanchResource.ArchivoMultimedia] = "IdArchivo"
+    };
 
     // Se ejecuta antes de ModelStateValidationFilter (-50) para priorizar 401/403 sobre 400.
     public int Order => -100;
@@ -69,14 +80,26 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
         }
 
         var method = context.HttpContext.Request.Method;
+        var isMutation = HttpMethods.IsPost(method) ||
+                         HttpMethods.IsPut(method) ||
+                         HttpMethods.IsPatch(method) ||
+                         HttpMethods.IsDelete(method);
         var needsAdmin = (HttpMethods.IsPost(method) && options.AdminForCreate) ||
                          ((HttpMethods.IsPut(method) || HttpMethods.IsDelete(method) || HttpMethods.IsPatch(method)) &&
                           options.AdminForUpdateDelete);
 
         var ranchIds = new HashSet<Guid>();
-        if (context.ActionArguments.TryGetValue("id", out var idValue) && idValue is Guid id && id != Guid.Empty &&
-            await ResolveResourceAsync(options.Resource, id, ct) is { } ownerRanch)
+        if (context.ActionArguments.TryGetValue("id", out var idValue) && idValue is Guid id && id != Guid.Empty)
+        {
+            if (await access.ResolveResourceRanchAsync(options.Resource, id, ct) is not { } ownerRanch ||
+                !await access.CanAccessAsync(userId, ownerRanch, ct))
+            {
+                context.Result = CreateProblemResult(context, StatusCodes.Status404NotFound,
+                    "Recurso no encontrado.", "El recurso solicitado no está disponible.");
+                return;
+            }
             ranchIds.Add(ownerRanch);
+        }
 
         if (context.ActionArguments.TryGetValue("idRancho", out var queryRanchValue) &&
             queryRanchValue is Guid queryRanchId && queryRanchId != Guid.Empty)
@@ -92,16 +115,35 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
 
         foreach (var ranchId in ranchIds)
         {
-            var allowed = ranchId != Guid.Empty && (needsAdmin
-                ? await access.IsAdminAsync(userId, ranchId, ct)
-                : await access.CanAccessAsync(userId, ranchId, ct));
+            bool allowed;
+            if (ranchId == Guid.Empty)
+            {
+                allowed = false;
+            }
+            else if (needsAdmin)
+            {
+                allowed = await access.IsAdminAsync(userId, ranchId, ct);
+            }
+            else if (isMutation)
+            {
+                allowed = await access.CanWriteAsync(userId, ranchId, ct);
+            }
+            else
+            {
+                allowed = await access.CanAccessAsync(userId, ranchId, ct);
+            }
+
             if (!allowed)
             {
                 context.Result = CreateProblemResult(
                     context,
                     StatusCodes.Status403Forbidden,
                     "Acceso denegado.",
-                    "No tienes permisos sobre el rancho de este registro.");
+                    needsAdmin
+                        ? "Esta operación requiere privilegios de administrador en el rancho."
+                        : isMutation
+                            ? "Tu rol en el rancho no tiene permisos de escritura sobre este recurso."
+                            : "No tienes permisos sobre el rancho de este registro.");
                 return;
             }
         }
@@ -120,9 +162,12 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
                 Title = title,
                 Detail = detail
             };
-        problem.Extensions["errorCode"] = statusCode == StatusCodes.Status401Unauthorized
-            ? "AUTH_REQUIRED"
-            : "AUTH_FORBIDDEN";
+        problem.Extensions["errorCode"] = statusCode switch
+        {
+            StatusCodes.Status401Unauthorized => "AUTH_REQUIRED",
+            StatusCodes.Status404NotFound => "RESOURCE_NOT_FOUND",
+            _ => "AUTH_FORBIDDEN"
+        };
 
         return new ObjectResult(problem)
         {
@@ -131,23 +176,6 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
         };
     }
 
-    private Task<Guid?> ResolveResourceAsync(RanchResource resource, Guid id, CancellationToken ct) => resource switch
-    {
-        RanchResource.Rancho => access.RanchOfRanchAsync(id, ct),
-        RanchResource.Lote => access.RanchOfLoteAsync(id, ct),
-        RanchResource.Animal => access.RanchOfAnimalAsync(id, ct),
-        RanchResource.EventoSanitario => access.RanchOfEventoSanitarioAsync(id, ct),
-        RanchResource.EventoReproductivo => access.RanchOfEventoReproductivoAsync(id, ct),
-        RanchResource.Tratamiento => access.RanchOfTratamientoAsync(id, ct),
-        RanchResource.Recordatorio => access.RanchOfRecordatorioAsync(id, ct),
-        RanchResource.Alimentacion => access.RanchOfAlimentacionAsync(id, ct),
-        RanchResource.MovimientoAnimal => access.RanchOfMovimientoAsync(id, ct),
-        RanchResource.UsuarioRancho => access.RanchOfUsuarioRanchoAsync(id, ct),
-        RanchResource.Pesaje => access.RanchOfPesajeAsync(id, ct),
-        RanchResource.ArchivoMultimedia => access.RanchOfArchivoMultimediaAsync(id, ct),
-        _ => Task.FromResult<Guid?>(Guid.Empty)
-    };
-
     private async Task CollectBodyReferencesAsync(object body, HashSet<Guid> ranchIds, CancellationToken ct)
     {
         var type = body.GetType();
@@ -155,9 +183,9 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
         async Task AddAsync(string propertyName, Func<Guid, CancellationToken, Task<Guid?>> resolver)
         {
             var property = type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-            if (property?.GetValue(body) is Guid value && value != Guid.Empty &&
-                await resolver(value, ct) is { } ranch)
-                ranchIds.Add(ranch);
+            if (PrimaryKeys.GetValueOrDefault(options.Resource) != propertyName &&
+                property?.GetValue(body) is Guid value && value != Guid.Empty)
+                ranchIds.Add(await resolver(value, ct) ?? Guid.Empty);
         }
 
         foreach (var name in RanchoProperties)

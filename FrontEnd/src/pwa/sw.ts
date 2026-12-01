@@ -8,6 +8,12 @@ import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkOnly, StaleWhileRevalidate } from 'workbox-strategies';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
+import {
+  isCacheableFontRequest,
+  isCacheablePublicStaticAsset,
+  isPrivateOrApiRequest,
+  type SwRequestDescriptor
+} from './cache-policy';
 
 declare global {
   interface Window {
@@ -34,6 +40,8 @@ interface SwNotificationEvent extends SwExtendableEvent {
 
 interface SwWindowClient {
   readonly url: string;
+  readonly focused?: boolean;
+  readonly visibilityState?: DocumentVisibilityState;
   postMessage(message: unknown): void;
   focus?(): Promise<SwWindowClient>;
 }
@@ -60,42 +68,56 @@ interface CustomServiceWorkerScope {
   ): void;
 }
 
-const SW_VERSION = 'ganabivi-sw-4.0.0';
-const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v4';
-const FONT_ASSETS_CACHE = 'ganabivi-fonts-v4';
+const SW_VERSION = 'ganabivi-sw-4.2.0';
+const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v5';
+const FONT_ASSETS_CACHE = 'ganabivi-fonts-v5';
 const EXPECTED_CACHES = new Set<string>([STATIC_ASSETS_CACHE, FONT_ASSETS_CACHE]);
 
 const sw = self as unknown as CustomServiceWorkerScope;
 
-function isPrivateOrApiRequest(url: URL, request: Request): boolean {
-  if (request.method !== 'GET') return true;
-  if (request.headers.has('authorization')) return true;
-  if (url.pathname.startsWith('/api/')) return true;
-  if (url.pathname === '/health' || url.pathname.startsWith('/auth/')) return true;
-  return false;
+function toDescriptor(url: URL, request: Request): SwRequestDescriptor {
+  return {
+    url,
+    method: request.method,
+    destination: request.destination,
+    hasAuthorizationHeader: request.headers.has('authorization')
+  };
 }
 
-// 1. Precache del App Shell, tipografías locales, iconos y marca inyectados por vite-plugin-pwa
+// La red tiene prioridad sobre el precache y el fallback para solicitudes privadas.
+registerRoute(
+  ({ url, request }) => isPrivateOrApiRequest(toDescriptor(url, request)),
+  new NetworkOnly({ fetchOptions: { cache: 'no-store' } })
+);
+
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
-// 2. Fallback de navegación SPA offline para React Router (excluye API, sonda y control PWA)
-const navigationHandler = createHandlerBoundToURL('/index.html');
-const navigationRoute = new NavigationRoute(navigationHandler, {
-  denylist: [/^\/api\//, /^\/auth\//, /^\/health$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/]
-});
-registerRoute(navigationRoute);
+const appShellHandler = createHandlerBoundToURL('/index.html');
+const resilientNavigationHandler: ConstructorParameters<typeof NavigationRoute>[0] = async (
+  options
+) => {
+  try {
+    return await appShellHandler(options);
+  } catch {
+    return new Response(
+      '<!doctype html><html lang="es-MX"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GanaBivi · Sin conexión</title></head><body><main><h1>GanaBivi sin conexión</h1><p>Conéctate a Internet para volver a cargar la aplicación.</p><a href="/">Reintentar</a></main></body></html>',
+      {
+        status: 503,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+      }
+    );
+  }
+};
 
-// 3. Política estricta NetworkOnly para /api/*, /auth/* y toda solicitud con credenciales/mutación.
-// Nunca se cachean respuestas 401, 403 ni datos privados del backend en Cache Storage.
-registerRoute(
-  ({ url, request }) => isPrivateOrApiRequest(url, request),
-  new NetworkOnly()
-);
+// Rutas de control y archivos del build no deben recibir HTML de la SPA.
+registerRoute(new NavigationRoute(resilientNavigationHandler, {
+  denylist: [/^\/(sw\.js|manifest\.webmanifest|boot\.css)(\?|$)/, /^\/(assets|icons|brand)\//]
+}));
 
 // 4. Caché controlada para fuentes tipográficas públicas (solo respuestas 200 válidas)
 registerRoute(
-  ({ request, url }) => !isPrivateOrApiRequest(url, request) && request.destination === 'font',
+  ({ request, url }) => isCacheableFontRequest(toDescriptor(url, request), sw.location.origin),
   new CacheFirst({
     cacheName: FONT_ASSETS_CACHE,
     plugins: [
@@ -111,9 +133,7 @@ registerRoute(
 // 5. Caché controlada únicamente para imágenes y hojas de estilo públicas del mismo origen (solo HTTP 200)
 registerRoute(
   ({ request, url }) =>
-    url.origin === sw.location.origin &&
-    !isPrivateOrApiRequest(url, request) &&
-    (request.destination === 'image' || request.destination === 'style'),
+    isCacheablePublicStaticAsset(toDescriptor(url, request), sw.location.origin),
   new StaleWhileRevalidate({
     cacheName: STATIC_ASSETS_CACHE,
     plugins: [
@@ -135,7 +155,7 @@ sw.addEventListener('activate', (event: SwExtendableEvent) => {
         cacheNames
           .filter(
             (cacheName) =>
-              !cacheName.startsWith('workbox-precache') &&
+              /^(farmbovi-|ganabivi-)/.test(cacheName) &&
               !EXPECTED_CACHES.has(cacheName)
           )
           .map((cacheName) => caches.delete(cacheName))
@@ -145,13 +165,13 @@ sw.addEventListener('activate', (event: SwExtendableEvent) => {
   );
 });
 
-// 7. Control explícito de actualizaciones seguras (SKIP_WAITING solo a petición del usuario)
+// 7. Control explícito de actualizaciones seguras (SKIP_WAITING solo cuando la app confirma que no interrumpe trabajo)
 sw.addEventListener('message', (event: SwMessageEvent) => {
   const data = event.data as { type?: string } | undefined;
   if (!data?.type) return;
 
   if (data.type === 'SKIP_WAITING') {
-    void sw.skipWaiting();
+    event.waitUntil(sw.skipWaiting());
     return;
   }
 
@@ -163,7 +183,15 @@ sw.addEventListener('message', (event: SwMessageEvent) => {
   }
 });
 
-// 8. Delegación ligera de Background Sync hacia SyncEngine activo
+// 8. Delegación progresiva de Background Sync hacia una ventana activa de SyncScheduler.
+// LIMITACIÓN DE PLATAFORMA:
+// - Background Sync (`SyncManager`) solo está soportado en navegadores Chromium (NO en iOS Safari ni Firefox).
+// - Con todas las pestañas cerradas (`windowClients.length === 0`), el Service Worker no posee el JWT en
+//   memoria/sessionStorage ni la llave de desbloqueo local, por lo que NO ejecuta mutaciones autenticadas
+//   en segundo plano ni promete sincronización garantizada con la app cerrada.
+// - Cuando existe al menos una ventana activa, notifica a un único cliente preferido (enfocado/visible)
+//   para evitar contención entre pestañas; si la app está cerrada, la recuperación garantizada se ejecuta
+//   al reabrirla (`SyncScheduler.handleAppStartup`) o al recuperar conectividad/foco.
 sw.addEventListener('sync', (event: SwSyncEvent) => {
   if (event.tag !== 'farmbovi-sync' && event.tag !== 'ganabivi-sync') return;
 
@@ -173,9 +201,20 @@ sw.addEventListener('sync', (event: SwSyncEvent) => {
         type: 'window',
         includeUncontrolled: false
       });
-      for (const client of windowClients) {
-        client.postMessage({ type: 'BACKGROUND_SYNC_REQUESTED' });
+      if (windowClients.length === 0) {
+        return;
       }
+
+      const preferredClient =
+        windowClients.find((client) => client.focused) ??
+        windowClients.find((client) => client.visibilityState === 'visible') ??
+        windowClients[0];
+
+      preferredClient.postMessage({
+        type: 'BACKGROUND_SYNC_REQUESTED',
+        tag: event.tag,
+        requestedAt: new Date().toISOString()
+      });
     })()
   );
 });

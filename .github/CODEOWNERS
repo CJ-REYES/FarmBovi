@@ -1,0 +1,8 @@
+# Propietarios obligatorios para revisiones en ramas protegidas (main)
+* @CJ-REYES
+/.github/ @CJ-REYES
+/scripts/ci/ @CJ-REYES
+/BackEnd/Migrations/ @CJ-REYES
+/BackEnd/Program.cs @CJ-REYES
+/BackEnd/Services/JwtAuthService.cs @CJ-REYES
+/deploy/ @CJ-REYES

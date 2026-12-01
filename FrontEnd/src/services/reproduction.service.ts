@@ -1,3 +1,4 @@
+import { readAuthSessionContext } from '../lib/auth-session-context';
 import {
   ApiError,
   PERSISTED_SESSION_META_KEY,
@@ -68,6 +69,12 @@ interface SessionRanchScope {
 }
 
 function readSessionRanchScope(): SessionRanchScope {
+  const session = readAuthSessionContext();
+  if (session) {
+    const ranchIds = session.ranchos.map((ranch) => ranch.idRancho).filter(isValidGuid);
+    const preferred = session.configuracion?.ranchoPredeterminadoId;
+    return { hasSession: true, ranchIds, preferredRanchId: preferred && ranchIds.includes(preferred) ? preferred : undefined };
+  }
   if (typeof window === 'undefined') {
     return { hasSession: false, ranchIds: [] };
   }
@@ -243,7 +250,13 @@ export const ReproductionService = {
       db.outbox
         .where('entidad')
         .equals('reproductionRecords')
-        .filter((op) => op.estado === 'fallido' || op.estado === 'conflicto')
+        .filter(
+          (op) =>
+            op.estado === 'failed' ||
+            op.estado === 'retryable' ||
+            op.estado === 'conflict' ||
+            op.estado === 'unknown_result'
+        )
         .toArray(),
       ConflictResolver.getPendingConflicts()
     ]);
@@ -258,9 +271,11 @@ export const ReproductionService = {
         intentos: op.intentos,
         mensaje:
           op.ultimoError?.trim() ||
-          (op.estado === 'conflicto'
+          (op.estado === 'conflict'
             ? 'Conflicto de versión pendiente de resolución.'
-            : 'Error al sincronizar este evento reproductivo.')
+            : op.estado === 'unknown_result'
+              ? 'Verificando confirmación del servidor para este evento reproductivo.'
+              : 'Error al sincronizar este evento reproductivo.')
       };
     }
 
@@ -273,7 +288,9 @@ export const ReproductionService = {
 
   async retryEventSync(idEntidad: string): Promise<{ synced: boolean; syncMessage: string }> {
     const ops = await OutboxRepository.getByEntity('reproductionRecords', idEntidad);
-    const retryable = ops.filter((op) => op.estado === 'fallido');
+    const retryable = ops.filter(
+      (op) => op.estado === 'failed' || op.estado === 'unknown_result' || op.estado === 'retryable'
+    );
     for (const op of retryable) {
       await OutboxRepository.resetForManualRetry(op.idOperacion);
     }
@@ -316,14 +333,14 @@ export const ReproductionService = {
 
     const ops = await OutboxRepository.getByEntity('reproductionRecords', idEntidad);
     const latestOp = ops[ops.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return {
         synced: true,
         syncMessage: `Evento reproductivo ${action} y sincronizado con el servidor.`
       };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -332,12 +349,21 @@ export const ReproductionService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'El evento se guardó localmente, pero el servidor reportó un error al sincronizarlo.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El evento se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 

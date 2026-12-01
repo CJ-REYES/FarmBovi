@@ -1,5 +1,5 @@
 import { hasActiveAuthSession } from '../lib/api';
-import { StorageManager } from '../lib/database/db';
+import { DatabaseManager, LocalDatabaseLockedError, StorageManager } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
@@ -10,6 +10,7 @@ import {
   PHOTO_CAPTURE_LIMITS,
   type AnimalPhotoType,
   type PhotoStorageSummary,
+  type PhotoDocumentation,
   type StoredAnimalPhoto
 } from '../types/media';
 import { CattleService } from './cattle.service';
@@ -21,11 +22,12 @@ export interface PhotoValidationResult {
   error?: string;
 }
 
-export interface SaveAnimalPhotoInput {
+export interface SaveAnimalPhotoInput extends PhotoDocumentation {
   blob: Blob;
   cattleId: string;
   tipo: AnimalPhotoType;
   nombreArchivo?: string;
+  fechaCaptura?: string;
 }
 
 export interface SaveAnimalPhotoResult {
@@ -265,6 +267,9 @@ export const PhotoCaptureService = {
       proximoIntentoSubida: local.proximoIntentoSubida ?? null,
       errorSubidaPermanente: Boolean(local.errorSubidaPermanente),
       fechaCaptura: local.fechaCaptura,
+      origenFechaCaptura: local.origenFechaCaptura,
+      vistaCaptura: local.vistaCaptura,
+      condicionesCaptura: local.condicionesCaptura,
       syncStatus: local.syncStatus,
       deletedAt: local.deletedAt ?? null
     };
@@ -315,8 +320,10 @@ export const PhotoCaptureService = {
   },
 
   async listPhotos(options?: { cattleId?: string }): Promise<LoadPhotosResult> {
+    const isCurrent = DatabaseManager.captureContext();
     if (typeof navigator !== 'undefined' && navigator.onLine && hasActiveAuthSession()) {
       await MediaSyncEngine.pullRemoteMedia({ cattleId: options?.cattleId });
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
     }
 
     const [allActive, filteredActive, animals] = await Promise.all([
@@ -328,6 +335,7 @@ export const PhotoCaptureService = {
     ]);
 
     const storage = await this.getStorageSummary(allActive);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     return {
       photos: filteredActive.map((m) => this.toStoredPhoto(m)),
@@ -338,6 +346,7 @@ export const PhotoCaptureService = {
   },
 
   async savePhoto(input: SaveAnimalPhotoInput): Promise<SaveAnimalPhotoResult> {
+    const isCurrent = DatabaseManager.captureContext();
     const cattleId = input.cattleId.trim();
     if (!cattleId || !isValidGuid(cattleId)) {
       throw new Error('Debes seleccionar un animal válido para asociar la fotografía.');
@@ -349,6 +358,7 @@ export const PhotoCaptureService = {
     }
 
     const animals = await this.loadAnimals(false);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const animal = animals.find((a) => a.id === cattleId && !a.deletedAt);
     if (!animal) {
       throw new Error('El animal seleccionado no existe o está desactivado en el dispositivo.');
@@ -366,8 +376,13 @@ export const PhotoCaptureService = {
       cattleId: animal.id,
       ranchId: animal.idRancho,
       nombreArchivo: input.nombreArchivo || defaultName,
+      fechaCaptura: input.fechaCaptura,
+      origenFechaCaptura: input.origenFechaCaptura,
+      vistaCaptura: input.vistaCaptura,
+      condicionesCaptura: input.condicionesCaptura,
       crearTrabajoPesaje: false
     });
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     if (duplicated && media.estadoArchivo === 'subido') {
       return {
@@ -381,7 +396,9 @@ export const PhotoCaptureService = {
     const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
     if (isOnline && hasActiveAuthSession()) {
       const syncResult = await MediaSyncEngine.syncSingleMedia(media.id);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const refreshed = (await MediaRepository.getById(media.id)) ?? media;
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       if (syncResult.synced) {
         return {
           photo: this.toStoredPhoto(refreshed),
@@ -446,19 +463,23 @@ export const PhotoCaptureService = {
   },
 
   async deletePhoto(mediaId: string): Promise<{ synced: boolean; syncMessage: string }> {
+    const isCurrent = DatabaseManager.captureContext();
     await MediaRepository.softDeleteMedia(mediaId);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
     const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
-    if (isOnline && hasActiveAuthSession()) {
+    if (isOnline && hasActiveAuthSession() && !MediaSyncEngine.isUploadInFlight(mediaId)) {
       await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const ops = await OutboxRepository.getByEntity('media', mediaId);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
       const deleteOp = [...ops].reverse().find((op) => op.tipoOperacion === 'DELETE');
-      if (!deleteOp || deleteOp.estado === 'confirmado') {
+      if (!deleteOp || deleteOp.estado === 'confirmed') {
         return {
           synced: true,
           syncMessage: 'Fotografía eliminada del dispositivo y sincronizada con el servidor.'
         };
       }
-      if (deleteOp.estado === 'fallido') {
+      if (deleteOp.estado === 'failed') {
         return {
           synced: false,
           syncMessage:

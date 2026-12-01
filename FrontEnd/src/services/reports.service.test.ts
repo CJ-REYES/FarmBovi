@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildReportCsv, buildReportJson } from './reports.export';
+import { buildReportCsv, buildReportJson, escapeCsvCell } from './reports.export';
+
+it('neutraliza fórmulas de texto en CSV y conserva valores numéricos', () => {
+  expect(escapeCsvCell('  =1+1')).toBe('"\'  =1+1"');
+  expect(escapeCsvCell('\t@campo')).toBe('"\'\t@campo"');
+  expect(escapeCsvCell(-25)).toBe('"-25"');
+  expect(escapeCsvCell('Rancho "El Norte"')).toBe('"Rancho ""El Norte"""');
+});
 import { classifyAnimalCategory, ReportsService } from './reports.service';
 import {
   INITIAL_REPORT_FILTERS,
@@ -420,6 +427,91 @@ function buildFixtureDataset(): ReportDataset {
 }
 
 describe('ReportsService — Cálculos reales, filtros y exportación', () => {
+  it('mantiene separadas las cantidades de masa, volumen y unidades sin equivalencia', () => {
+    const dataset = buildFixtureDataset();
+    const sample = dataset.feedingRecords[0];
+    dataset.feedingRecords = [
+      { ...sample, id: 'kg', cantidad: 10, unidad: 'kg' },
+      { ...sample, id: 'L', cantidad: 10, unidad: 'litros' },
+      { ...sample, id: 'g', cantidad: 500, unidad: 'g' },
+      { ...sample, id: 'pacas', cantidad: 2, unidad: 'pacas' },
+      { ...sample, id: 'unknown', cantidad: 3, unidad: '' }
+    ];
+
+    const report = ReportsService.computeReports(dataset, INITIAL_REPORT_FILTERS, REF_DATE);
+    expect(report.alimentacion.totalCantidadKg).toBe(10.5);
+    expect(report.alimentacion.porAlimento[0].detail).toBe('10.5 kg · 10 L · 2 pacas · 3 (unidad desconocida)');
+    expect(buildReportCsv('resumen', report, INITIAL_REPORT_FILTERS).content)
+      .toContain('10.5 kg · 10 L · 2 pacas · 3 (unidad desconocida)');
+  });
+
+  it('atribuye la dieta al lote que el animal ocupaba en la fecha y señala historiales sin evidencia', () => {
+    const dataset = buildFixtureDataset();
+    const sample = dataset.feedingRecords[0];
+    dataset.feedingRecords = [
+      { ...sample, id: 'origin-before', idLote: LOT_SUR, inicio: '2026-10-04T08:00:00Z' },
+      { ...sample, id: 'destination-before', idLote: LOT_NORTE, inicio: '2026-10-04T08:00:00Z' },
+      { ...sample, id: 'origin-after', idLote: LOT_SUR, inicio: '2026-10-06T08:00:00Z' },
+      { ...sample, id: 'destination-after', idLote: LOT_NORTE, inicio: '2026-10-06T08:00:00Z' }
+    ];
+
+    const filters = { ...INITIAL_REPORT_FILTERS, animalId: ANIMAL_VACA };
+    const withoutAdmission = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(withoutAdmission.filteredFeeding.map((item) => item.id)).toEqual(['destination-after']);
+
+    dataset.movements.unshift({
+      ...dataset.movements[0], id: 'm-admission', idMovimiento: 'm-admission', tipo: 'Alta',
+      fecha: '2026-10-03T08:00:00Z', idLoteOrigen: null, idLoteDestino: LOT_SUR
+    });
+    const report = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(report.filteredFeeding.map((item) => item.id)).toEqual(['origin-before', 'destination-after']);
+    const originalLot = ReportsService.computeReports(dataset, { ...filters, loteId: LOT_SUR }, REF_DATE);
+    expect(originalLot.filteredFeeding.map((item) => item.id)).toEqual(['origin-before']);
+
+    dataset.movements = [];
+    const incomplete = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(incomplete.filteredFeeding).toEqual([]);
+    expect(incomplete.alimentacion.registrosSinPertenenciaDemostrada).toBe(4);
+  });
+
+  it.each(['incomplete', 'removed'] as const)(
+    'preserva la ración anterior con historial %s y conserva los totales de lote', (scenario) => {
+      const dataset = buildFixtureDataset();
+      const animal = dataset.cattle[0];
+      const change = dataset.movements[0];
+      const sample = dataset.feedingRecords[0];
+      const entry = {
+        ...change, id: 'm-entry', idMovimiento: 'm-entry', tipo: 'Alta' as const,
+        fecha: animal.fechaIngreso, idLoteOrigen: null, idLoteDestino: LOT_SUR
+      };
+      dataset.movements = [entry];
+      if (scenario === 'incomplete') {
+        animal.idLote = LOT_SUR;
+        dataset.movements.push({ ...change, idLoteDestino: null });
+      } else {
+        dataset.deletedMovements = [{ ...change, deletedAt: '2026-10-07T12:00:00Z', versionRegistro: 2 }];
+      }
+      dataset.feedingRecords = [
+        { ...sample, id: 'before-admission', idLote: LOT_SUR, inicio: '2024-01-08T12:00:00Z' },
+        { ...sample, id: 'origin-before', idLote: LOT_SUR, inicio: '2026-10-04T12:00:00Z' },
+        { ...sample, id: 'origin-after', idLote: LOT_SUR, inicio: '2026-10-06T12:00:00Z' },
+        { ...sample, id: 'destination-after', idLote: LOT_NORTE, inicio: '2026-10-06T12:00:00Z' },
+        { ...sample, id: 'another-ranch', idLote: 'another-lot', idRancho: 'another-ranch', inicio: '2026-10-06T12:00:00Z' }
+      ];
+
+      const filters = { ...INITIAL_REPORT_FILTERS, animalId: ANIMAL_VACA };
+      const reports = ReportsService.computeReports(dataset, filters, REF_DATE);
+      expect(reports.filteredFeeding.map((item) => item.id)).toEqual(['origin-before']);
+      expect(reports.alimentacion.registrosSinPertenenciaDemostrada).toBe(2);
+      expect(reports.filteredMovements.map((item) => item.id)).toEqual(
+        scenario === 'removed' ? [entry.id] : [entry.id, change.id]
+      );
+      expect(buildReportCsv('resumen', reports, filters).content).toContain('"Registros sin pertenencia demostrada","2"');
+      expect(ReportsService.computeReports(dataset, { ...INITIAL_REPORT_FILTERS, loteId: LOT_SUR }, REF_DATE)
+        .filteredFeeding.map((item) => item.id)).toEqual(['before-admission', 'origin-before', 'origin-after']);
+    }
+  );
+
   it('clasifica categorías zootécnicas de forma determinística según sexo y fechaNacimiento', () => {
     expect(classifyAnimalCategory({ sexo: 'Hembra', fechaNacimiento: '2023-01-01' }, REF_DATE)).toBe(
       'Vaca'
@@ -458,11 +550,11 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
 
     // Suma de categorías === total de animales
     expect(result.porCategoria.reduce((s, x) => s + x.count, 0)).toBe(4);
-    // Suma de potreros === total de animales (2 Norte, 1 Sur, 1 Sin potrero)
-    expect(result.porPotrero.reduce((s, x) => s + x.count, 0)).toBe(4);
-    expect(result.porPotrero.find((p) => p.key === LOT_NORTE)?.count).toBe(2);
-    expect(result.porPotrero.find((p) => p.key === LOT_SUR)?.count).toBe(1);
-    expect(result.porPotrero.find((p) => p.key === UNASSIGNED_LOT_FILTER_VALUE)?.count).toBe(1);
+    // Suma de potreros === total de animales (2 Norte, 1 Sur, 1 Sin lote)
+    expect(result.porLote.reduce((s, x) => s + x.count, 0)).toBe(4);
+    expect(result.porLote.find((p) => p.key === LOT_NORTE)?.count).toBe(2);
+    expect(result.porLote.find((p) => p.key === LOT_SUR)?.count).toBe(1);
+    expect(result.porLote.find((p) => p.key === UNASSIGNED_LOT_FILTER_VALUE)?.count).toBe(1);
 
     // Pesajes: 3 registros; último peso por animal: Vaca=450, Becerro=150 -> promedio = 300.0
     expect(result.kpis.totalPesajes).toBe(3);
@@ -481,6 +573,25 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
     // Reproducción y Movimientos
     expect(result.kpis.eventosReproductivos).toBe(2);
     expect(result.kpis.movimientosRegistrados).toBe(2);
+  });
+
+  it('filtra y exporta ubicación y agrupación por separado', () => {
+    const dataset = buildFixtureDataset();
+    const pastureId = 'potrero-nuevo';
+    dataset.pastures = [{
+      id: pastureId, nombre: 'Pasto de descanso', estado: 'Activo',
+      createdAt: REF_DATE.toISOString(), updatedAt: REF_DATE.toISOString(), syncStatus: 'synced'
+    }];
+    dataset.cattle = dataset.cattle.map((animal) =>
+      animal.id === ANIMAL_VACA ? { ...animal, idPotrero: pastureId } : animal);
+    const filters = { ...INITIAL_REPORT_FILTERS, loteId: LOT_NORTE, potreroId: pastureId };
+    const reports = ReportsService.computeReports(dataset, filters, REF_DATE);
+    expect(reports.filteredAnimals.map((animal) => animal.id)).toEqual([ANIMAL_VACA]);
+    expect(reports.porLote[0]).toMatchObject({ key: LOT_NORTE, count: 1 });
+    expect(reports.porPotrero[0]).toMatchObject({ key: pastureId, label: 'Pasto de descanso', count: 1 });
+    const csv = buildReportCsv('animales', reports, filters);
+    expect(csv.content).toContain('"Lote","Potrero"');
+    expect(csv.content).toContain('"Potrero Norte","Pasto de descanso"');
   });
 
   it('filtra correctamente por rango de fechas, animal, categoría y potrero', () => {
@@ -524,10 +635,10 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
     expect(novillaReport.kpis.tratamientosPendientes).toBe(1);
     expect(novillaReport.kpis.actividadesAlimentacion).toBe(1);
 
-    // Filtro por potrero sin asignar
+    // Filtro por lote sin asignar
     const unassignedReport = ReportsService.computeReports(
       dataset,
-      { ...INITIAL_REPORT_FILTERS, potreroId: UNASSIGNED_LOT_FILTER_VALUE },
+      { ...INITIAL_REPORT_FILTERS, loteId: UNASSIGNED_LOT_FILTER_VALUE },
       REF_DATE
     );
     expect(unassignedReport.kpis.totalAnimales).toBe(1);

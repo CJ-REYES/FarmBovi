@@ -4,8 +4,8 @@
  * Evaluación de KDF (Argon2id vs PBKDF2):
  * - En entornos web puros sin binarios WASM externos ni dependencias no auditadas,
  *   Web Crypto API provee nativamente `PBKDF2-HMAC-SHA256` ejecutado en código nativo
- *   del navegador. Siguiendo las recomendaciones vigentes de OWASP (2024/2025),
- *   se utilizan 310,000 iteraciones con salt criptográfico único de 128 bits (16 bytes)
+ *   del navegador. Las envolturas nuevas usan 600,000 iteraciones con salt
+ *   criptográfico único de 128 bits (16 bytes)
  *   por cuenta y por rotación.
  * - NUNCA se utiliza SHA-256 simple como sustituto de KDF.
  * - NUNCA se almacena el PIN en texto plano ni claves maestras sin envolver.
@@ -15,7 +15,7 @@
  *   y AAD vinculado a `userId + keyVersion + purpose`.
  */
 
-export const DEFAULT_PBKDF2_ITERATIONS = 310_000;
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
 export const SALT_BYTES = 16;
 export const AES_GCM_IV_BYTES = 12;
 export const AES_KEY_BITS = 256;
@@ -137,6 +137,44 @@ export async function generateAccountDataKey(): Promise<CryptoKey> {
     true,
     ['encrypt', 'decrypt']
   );
+}
+
+export async function exportAccountDataKey(dataKey: CryptoKey): Promise<string> {
+  const bytes = new Uint8Array(await getSubtle().exportKey('raw', dataKey));
+  try {
+    return bytesToBase64(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export async function importAccountDataKey(encoded: string): Promise<CryptoKey> {
+  const bytes = base64ToBytes(encoded);
+  try {
+    if (bytes.byteLength !== AES_KEY_BITS / 8) throw new Error('La clave de datos local no es válida.');
+    return await getSubtle().importKey('raw', toArrayBuffer(bytes), 'AES-GCM', true, ['encrypt', 'decrypt']);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export interface EncryptedLocalBytes {
+  iv: ArrayBuffer;
+  ciphertext: ArrayBuffer;
+}
+
+export async function encryptLocalBytes(
+  key: CryptoKey, plaintext: ArrayBuffer, userId: string, purpose: string
+): Promise<EncryptedLocalBytes> {
+  const iv = toArrayBuffer(randomBytes(AES_GCM_IV_BYTES));
+  const ciphertext = await getSubtle().encrypt({ name: 'AES-GCM', iv, additionalData: buildAad(userId, 1, purpose) }, key, plaintext);
+  return { iv, ciphertext };
+}
+
+export function decryptLocalBytes(
+  key: CryptoKey, { iv, ciphertext }: EncryptedLocalBytes, userId: string, purpose: string
+): Promise<ArrayBuffer> {
+  return getSubtle().decrypt({ name: 'AES-GCM', iv, additionalData: buildAad(userId, 1, purpose) }, key, ciphertext);
 }
 
 /**

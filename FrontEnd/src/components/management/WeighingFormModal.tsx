@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useRef, useMemo, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, Camera, Info, Loader2, Save, Scale, WifiOff, X } from 'lucide-react';
@@ -49,13 +50,12 @@ export default function WeighingFormModal({
   const isEditMode = mode === 'edit' && Boolean(initialWeighing);
   const navigate = useNavigate();
   const submitLockRef = useRef<boolean>(false);
-  const userEditedWeightRef = useRef<boolean>(isEditMode);
 
   const [formData, setFormData] = useState<WeighingInput>(() => {
     if (initialWeighing) {
       return {
         idAnimal: initialWeighing.idAnimal,
-        pesoRealKg: String(initialWeighing.pesoRealKg),
+        pesoRealKg: initialWeighing.pesoRealKg === null ? '' : String(initialWeighing.pesoRealKg),
         fecha: toDatetimeLocalValue(initialWeighing.fecha),
         fuenteBascula: initialWeighing.fuenteBascula,
         responsable: initialWeighing.responsable,
@@ -94,14 +94,6 @@ export default function WeighingFormModal({
       .then((ref) => {
         if (cancelled) return;
         setBoviScaleState({ animalId, ref });
-        // En creación, si BoviScale ya tiene pesaje registrado y el usuario aún no capturó un peso manual,
-        // precargar automáticamente el dato de BoviScale para agilizar la captura / comparación.
-        if (!isEditMode && ref.hasWeight && ref.pesoKg !== null && !userEditedWeightRef.current) {
-          setFormData((prev) => ({
-            ...prev,
-            pesoRealKg: String(ref.pesoKg)
-          }));
-        }
       })
       .catch(() => {
         // Ignorar errores de lectura de referencia BoviScale
@@ -110,7 +102,7 @@ export default function WeighingFormModal({
     return () => {
       cancelled = true;
     };
-  }, [formData.idAnimal, isEditMode]);
+  }, [formData.idAnimal]);
 
   const boviScaleRef =
     formData.idAnimal && boviScaleState?.animalId === formData.idAnimal
@@ -123,16 +115,6 @@ export default function WeighingFormModal({
       : '?tipo=BoviScaleVision';
     onClose();
     navigate(`/boviscale${query}`);
-  };
-
-  const handleApplyBoviScaleWeight = () => {
-    if (!boviScaleRef?.hasWeight || boviScaleRef.pesoKg === null) return;
-    userEditedWeightRef.current = true;
-    setFormData((prev) => ({
-      ...prev,
-      pesoRealKg: String(boviScaleRef.pesoKg)
-    }));
-    clearFieldError('pesoRealKg');
   };
 
   const boviScaleDiff = useMemo(() => {
@@ -202,12 +184,9 @@ export default function WeighingFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="weighing-form-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="weighing-form-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
@@ -241,7 +220,7 @@ export default function WeighingFormModal({
             >
               <WifiOff size={15} className="text-status-warning shrink-0 mt-0.5" />
               <span>
-                Modo sin conexión: el pesaje se almacenará en IndexedDB y quedará encolado para sincronización posterior.
+                Modo sin conexión: el pesaje se almacenará en este dispositivo y quedará encolado para sincronización posterior.
               </span>
             </div>
           )}
@@ -273,7 +252,6 @@ export default function WeighingFormModal({
             }
             error={fieldErrors.idAnimal}
             onChange={(animalId) => {
-              userEditedWeightRef.current = false;
               setFormData((prev) => ({ ...prev, idAnimal: animalId }));
               clearFieldError('idAnimal');
             }}
@@ -290,17 +268,10 @@ export default function WeighingFormModal({
                   <div className="flex items-center gap-2 text-[13px] font-bold text-brand-forest">
                     <Scale size={16} className="text-brand-primary shrink-0" />
                     <span>
-                      BoviScale vs Báscula: {boviScaleRef.pesoKg.toFixed(1)} kg
+                      Estimación BoviScale: {boviScaleRef.pesoKg.toFixed(1)} kg
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleApplyBoviScaleWeight}
-                      className="px-2.5 py-1 rounded-md bg-brand-primary hover:bg-brand-dark text-white text-[11px] font-semibold transition-colors cursor-pointer"
-                    >
-                      Usar peso BoviScale
-                    </button>
                     <button
                       type="button"
                       onClick={handleGoToBoviScale}
@@ -373,7 +344,6 @@ export default function WeighingFormModal({
                 step="0.1"
                 value={formData.pesoRealKg}
                 onChange={(e) => {
-                  userEditedWeightRef.current = true;
                   setFormData((prev) => ({ ...prev, pesoRealKg: e.target.value }));
                   clearFieldError('pesoRealKg');
                 }}
@@ -537,6 +507,6 @@ export default function WeighingFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

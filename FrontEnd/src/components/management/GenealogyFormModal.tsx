@@ -1,9 +1,12 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, Loader2, Save, WifiOff, X } from 'lucide-react';
 import type { Cattle } from '../../types/cattle';
 import type { GenealogyInput, GenealogyRecord } from '../../types/genealogy';
 import {
+  GENEALOGY_MAX_FUENTE_LENGTH,
   GENEALOGY_MAX_OBSERVACIONES_LENGTH,
+  genealogyDocumentation,
   isValidFatherSex,
   isValidMotherSex,
   validateGenealogyInput,
@@ -45,7 +48,8 @@ export default function GenealogyFormModal({
         idAnimal: initialRecord.idAnimal,
         idPadre: initialRecord.idPadre,
         idMadre: initialRecord.idMadre,
-        observaciones: initialRecord.observaciones ?? ''
+        observaciones: initialRecord.observaciones ?? '',
+        ...genealogyDocumentation(initialRecord)
       };
     }
 
@@ -135,6 +139,49 @@ export default function GenealogyFormModal({
     });
   };
 
+  const renderLinkDocumentation = (relationship: 'Padre' | 'Madre') => {
+    const role = relationship.toLowerCase();
+    const sourceField = `fuente${relationship}` as const;
+    const notesField = `observaciones${relationship}` as const;
+    const fieldClass = 'block w-full rounded-lg border border-border-light px-3 py-2 text-base text-brand-slate';
+
+    return (
+      <div className="space-y-2 pt-2">
+        <label className="block space-y-1 text-[13px] font-semibold text-brand-slate">
+          <span>Fuente del vínculo con {relationship === 'Padre' ? 'el padre' : 'la madre'}</span>
+          <input
+            value={formData[sourceField] ?? ''}
+            className={fieldClass}
+            maxLength={GENEALOGY_MAX_FUENTE_LENGTH}
+            aria-invalid={Boolean(fieldErrors[sourceField])}
+            aria-describedby={fieldErrors[sourceField] ? `gen-${role}-fuente-error` : undefined}
+            onChange={(e) => {
+              setFormData((previous) => ({ ...previous, [sourceField]: e.target.value }));
+              clearFieldError(sourceField);
+            }}
+          />
+        </label>
+        {fieldErrors[sourceField] && <p id={`gen-${role}-fuente-error`} role="alert">{fieldErrors[sourceField]}</p>}
+        <label className="block space-y-1 text-[13px] font-semibold text-brand-slate">
+          <span>Observación del vínculo con {relationship === 'Padre' ? 'el padre' : 'la madre'}</span>
+          <textarea
+            value={formData[notesField] ?? ''}
+            className={fieldClass}
+            maxLength={GENEALOGY_MAX_OBSERVACIONES_LENGTH}
+            rows={2}
+            aria-invalid={Boolean(fieldErrors[notesField])}
+            aria-describedby={fieldErrors[notesField] ? `gen-${role}-observaciones-error` : undefined}
+            onChange={(e) => {
+              setFormData((previous) => ({ ...previous, [notesField]: e.target.value }));
+              clearFieldError(notesField);
+            }}
+          />
+        </label>
+        {fieldErrors[notesField] && <p id={`gen-${role}-observaciones-error`} role="alert">{fieldErrors[notesField]}</p>}
+      </div>
+    );
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (submitLockRef.current || isSubmitting) return;
@@ -179,18 +226,15 @@ export default function GenealogyFormModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="genealogy-modal-title"
-      onClick={() => !isSubmitting && onClose()}
+    <ModalOverlay
+      labelledBy="genealogy-modal-title"
+      onDismiss={() => !isSubmitting && onClose()}
     >
       <div
         className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40 sticky top-0 z-10">
+        <div className="px-6 py-4 border-b border-border-light flex items-center justify-between bg-surface-app/40">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-widest text-brand-slate/60">
               {isEditMode ? 'Edición de Parentesco' : 'Nuevo Vínculo Genealógico'}
@@ -218,7 +262,7 @@ export default function GenealogyFormModal({
             <div className="p-3 rounded-lg bg-status-warning/15 border border-status-warning/40 text-brand-dark text-[12px] flex items-center gap-2">
               <WifiOff size={15} className="text-status-warning shrink-0" />
               <span>
-                Modo sin conexión: el parentesco se guardará localmente en IndexedDB y quedará en
+                Modo sin conexión: el parentesco se guardará localmente en este dispositivo y quedará en
                 cola pendiente hasta recuperar conectividad.
               </span>
             </div>
@@ -248,7 +292,9 @@ export default function GenealogyFormModal({
                   ...prev,
                   idAnimal: animalId,
                   idPadre: prev.idPadre === animalId ? null : prev.idPadre,
-                  idMadre: prev.idMadre === animalId ? null : prev.idMadre
+                  idMadre: prev.idMadre === animalId ? null : prev.idMadre,
+                  ...(prev.idPadre === animalId ? { fuentePadre: null, observacionesPadre: null } : {}),
+                  ...(prev.idMadre === animalId ? { fuenteMadre: null, observacionesMadre: null } : {})
                 }));
                 clearFieldError('idAnimal');
               }}
@@ -272,7 +318,9 @@ export default function GenealogyFormModal({
                 options={fatherOptions}
                 value={formData.idPadre ?? ''}
                 onChange={(padreId) => {
-                  setFormData((prev) => ({ ...prev, idPadre: padreId || null }));
+                  setFormData((prev) => prev.idPadre === padreId ? prev : ({
+                    ...prev, idPadre: padreId || null, fuentePadre: null, observacionesPadre: null
+                  }));
                   clearFieldError('idPadre');
                 }}
                 error={fieldErrors.idPadre}
@@ -284,7 +332,7 @@ export default function GenealogyFormModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setFormData((prev) => ({ ...prev, idPadre: null }));
+                    setFormData((prev) => ({ ...prev, idPadre: null, fuentePadre: null, observacionesPadre: null }));
                     clearFieldError('idPadre');
                   }}
                   className="text-[11px] font-semibold text-brand-slate/70 hover:text-status-danger"
@@ -292,6 +340,7 @@ export default function GenealogyFormModal({
                   Quitar padre seleccionado
                 </button>
               )}
+              {formData.idPadre && renderLinkDocumentation('Padre')}
             </div>
 
             {/* Madre (Hembra) */}
@@ -302,7 +351,9 @@ export default function GenealogyFormModal({
                 options={motherOptions}
                 value={formData.idMadre ?? ''}
                 onChange={(madreId) => {
-                  setFormData((prev) => ({ ...prev, idMadre: madreId || null }));
+                  setFormData((prev) => prev.idMadre === madreId ? prev : ({
+                    ...prev, idMadre: madreId || null, fuenteMadre: null, observacionesMadre: null
+                  }));
                   clearFieldError('idMadre');
                 }}
                 error={fieldErrors.idMadre}
@@ -314,7 +365,7 @@ export default function GenealogyFormModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setFormData((prev) => ({ ...prev, idMadre: null }));
+                    setFormData((prev) => ({ ...prev, idMadre: null, fuenteMadre: null, observacionesMadre: null }));
                     clearFieldError('idMadre');
                   }}
                   className="text-[11px] font-semibold text-brand-slate/70 hover:text-status-danger"
@@ -322,6 +373,7 @@ export default function GenealogyFormModal({
                   Quitar madre seleccionada
                 </button>
               )}
+              {formData.idMadre && renderLinkDocumentation('Madre')}
             </div>
           </div>
 
@@ -384,6 +436,6 @@ export default function GenealogyFormModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

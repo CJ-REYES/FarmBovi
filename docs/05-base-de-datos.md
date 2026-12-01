@@ -1,9 +1,11 @@
 # 05. Base de datos
 
-La persistencia central declarada es MySQL 8.0+ mediante Entity Framework Core 10 y `FarmDbContext`. El README menciona diez entidades y migraciones versionadas.
+La persistencia central usa Entity Framework Core 10 y `FarmDbContext` con MySQL o MariaDB. Las migraciones versionadas establecen las relaciones y restricciones. Los campos `VersionRegistro` y `EliminadoEn` permiten comprobar cambios concurrentes y conservar bajas lógicas.
 
-No se proporcionó el modelo completo ni las migraciones; por tanto, este documento no inventa tablas, columnas o relaciones. Para completarlo desde el código registra por entidad: tabla, PK, FK, cardinalidades, índices, restricciones, campos de auditoría y política de borrado lógico.
+La PWA usa Dexie/IndexedDB para persistencia local y sincroniza con el servidor mediante Push, Pull y Outbox. Consulta el procedimiento de migración en [Integridad de base de datos](16-auditoria-integridad-base-de-datos.md).
 
-La bitácora menciona `VersionRegistro` y `EliminadoEn`; confirma cómo se incrementan y filtran. Revisa SQL de cada migración, respalda antes de producción y define reversión.
+## Lotes, potreros e historial de peso
 
-Dexie/IndexedDB (`FarmBoviLocalDB`) es persistencia local del navegador y no sustituye MySQL. La sincronización define cómo se intercambian cambios entre ambas.
+El lote agrupa bovinos y el potrero representa una ubicación del rancho. La migración agrega asignaciones de potrero opcionales y conserva los lotes existentes y sus UUID. Las ubicaciones de los bovinos históricos quedan sin asignar hasta que se confirme un potrero. El historial físico en los movimientos guarda el origen y el destino, incluso si el catálogo se da de baja después. Un traslado entre ranchos puede seleccionar un potrero del destino.
+
+Las lecturas de báscula, las estimaciones de BoviScale y los pesos antiguos cuyo origen no se pudo verificar tienen campos separados. Cada registro conserva un solo valor. Consulta el tratamiento de registros históricos en [BoviScale Vision](09-boviscale.md).
