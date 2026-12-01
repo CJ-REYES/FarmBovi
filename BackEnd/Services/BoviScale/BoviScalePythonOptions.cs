@@ -18,6 +18,12 @@ public sealed class BoviScalePythonOptions
     /// <summary>Nombre del encabezado HTTP para autenticación servicio-a-servicio.</summary>
     public string ApiKeyHeaderName { get; set; } = "X-Api-Key";
 
+    /// <summary>Esquema opcional de autenticación, por ejemplo <c>Bearer</c>.</summary>
+    public string ApiKeyScheme { get; set; } = string.Empty;
+
+    /// <summary>Contrato del proveedor remoto: <c>legacy</c> o <c>boviscale-ia</c>.</summary>
+    public string ApiContract { get; set; } = "legacy";
+
     /// <summary>Secreto servicio-a-servicio (solo en User Secrets o variable de entorno).</summary>
     public string ApiKey { get; set; } = string.Empty;
 
@@ -50,4 +56,11 @@ public sealed class BoviScalePythonOptions
     public bool SupportsConfiguredImageTransport =>
         string.IsNullOrWhiteSpace(ImageTransportFormat) ||
         string.Equals(ImageTransportFormat.Trim(), "base64", StringComparison.OrdinalIgnoreCase);
+
+    public bool UsesBoviScaleIaContract =>
+        string.Equals(ApiContract?.Trim(), "boviscale-ia", StringComparison.OrdinalIgnoreCase);
+
+    public bool SupportsConfiguredApiContract =>
+        UsesBoviScaleIaContract ||
+        string.Equals(ApiContract?.Trim(), "legacy", StringComparison.OrdinalIgnoreCase);
 }
