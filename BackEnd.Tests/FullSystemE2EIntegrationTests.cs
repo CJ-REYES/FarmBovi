@@ -418,9 +418,17 @@ public sealed class FullSystemE2EIntegrationTests : IAsyncLifetime
         Assert.Equal("Incremento proteico +5%", feedData.GetProperty("cambioDieta").GetString());
 
         var movementsPull = await PullAsync("movements");
-        var movData = Assert.Single(movementsPull.Cambios).Datos!.Value;
+        Assert.Equal(3, movementsPull.Cambios.Count);
+        var movData = Assert.Single(movementsPull.Cambios, change => change.RemoteId == movementId).Datos!.Value;
         Assert.Equal("Alta", movData.GetProperty("tipo").GetString());
         Assert.Equal("Ganadería Sierra Alta", movData.GetProperty("origenExterno").GetString());
+        var entries = movementsPull.Cambios.Where(change => change.RemoteId != movementId).Select(change => change.Datos!.Value).ToList();
+        Assert.All(entries, entry =>
+        {
+            Assert.Equal("Alta", entry.GetProperty("tipo").GetString());
+            Assert.Equal(lotId, entry.GetProperty("destinoLotId").GetGuid());
+        });
+        Assert.Equal(new[] { animalId, sireId }.Order(), entries.Select(entry => entry.GetProperty("cattleId").GetGuid()).Order());
 
         var alertsPull = await PullAsync("alerts");
         var alertData = Assert.Single(alertsPull.Cambios).Datos!.Value;

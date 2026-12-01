@@ -417,6 +417,36 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('conserva el payload íntegro y el UUID del pesaje histórico cuando la API rechaza su procedencia', async () => {
+    const animalId = crypto.randomUUID();
+    const weighingId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await db.cattle.put({
+      id: animalId, remoteId: animalId, ranchId: RANCH_ID, gender: 'Hembra', sexo: 'Hembra',
+      arete: 'LEGADO-2026', areteSiniiga: 'LEGADO-2026', raza: 'Angus', fechaIngreso: '2026-01-01',
+      procedencia: 'PROPIO', estado: 'Activo', createdAt: now, updatedAt: now, syncStatus: 'synced', serverVersion: 1
+    });
+    const payload = { idAnimal: animalId, peso: 388.75, fecha: now, notaHistorica: 'Dato pendiente de acreditar' };
+    const operation = await OutboxRepository.enqueue({
+      entidad: 'weighings', idEntidad: weighingId, tipoOperacion: 'CREATE',
+      idRancho: RANCH_ID, idUsuario: USER_ID, payload
+    });
+
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResponse(400, { errors: { peso: ['Verifica la procedencia.'] } }));
+    const result = await PushSyncEngine.pushPendingOperations();
+    expect(result.validationErrorCount).toBe(1);
+    const sent = transport.mock.calls.find(([url]) => String(url).endsWith('/api/sync/operaciones'));
+    expect(sent).toBeDefined();
+    expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({
+      idOperacion: operation.idOperacion, idRegistro: weighingId, payload: { idAnimal: animalId, peso: 388.75 }
+    });
+    expect((await OutboxRepository.getByOperationId(operation.idOperacion))).toMatchObject({
+      idOperacion: operation.idOperacion, idEntidad: weighingId, payload, estado: 'failed',
+      categoriaError: 'VALIDATION_ERROR', ultimoCodigoHttp: 400, intentos: 0, requiereIntervencion: true
+    });
+  });
+
   it('5. HTTP 422 preserva detalle de validación por campo, HTTP 404 conserva operación para intervención y HTTP 409 entra a flujo de conflictos (todos con 0 reintentos de red)', async () => {
     setOnline(false);
     const lot422 = await LotService.create({

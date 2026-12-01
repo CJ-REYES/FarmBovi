@@ -40,7 +40,7 @@ public sealed class DatabaseIntegrityAuditTests
             "El modelo EF Core tiene cambios pendientes sin migración.");
 
         var migrations = db.Database.GetMigrations().ToList();
-        Assert.Equal(16, migrations.Count);
+        Assert.Equal(18, migrations.Count);
         Assert.Equal("20261116071310_InitialMySqlModels", migrations[0]);
         Assert.Equal("20261116232038_AddSincronizacionYAuditoriaModels", migrations[1]);
         Assert.Equal("20261127085725_ExpandAnimalProcedenciaCatalog", migrations[10]);
@@ -49,6 +49,8 @@ public sealed class DatabaseIntegrityAuditTests
         Assert.Equal("20261129232000_ReservePurgedAnimalEarTags", migrations[13]);
         Assert.Equal("20261130062412_SeparateBoviScaleWeights", migrations[14]);
         Assert.Equal("20261130063731_SeparatePasturesFromLots", migrations[15]);
+        Assert.Equal("20261130070001_AddGenealogyLinkDocumentation", migrations[16]);
+        Assert.Equal("20261201035502_AddRanchPersonnelAndPhotoDocumentation", migrations[17]);
 
         // Orden cronológico estricto sin duplicados
         Assert.Equal(migrations.Count, migrations.Distinct(StringComparer.Ordinal).Count());
@@ -61,7 +63,8 @@ public sealed class DatabaseIntegrityAuditTests
         using var db = CreateMySqlDesignContext();
         var entityTypes = db.Model.GetEntityTypes().ToList();
 
-        Assert.Equal(21, entityTypes.Count);
+        Assert.Equal(22, entityTypes.Count);
+        Assert.Contains(entityTypes, entity => entity.ClrType == typeof(InvitacionPersonalRancho));
 
         // Ninguna tabla duplicada
         var tableNames = entityTypes.Select(e => e.GetTableName()).ToList();

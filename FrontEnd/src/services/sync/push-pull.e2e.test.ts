@@ -109,6 +109,15 @@ class BackendSyncServerSimulator {
     });
   }
 
+  private appendChange(record: ServerEntityRecord, operacion: 'Crear' | 'Actualizar', ocurrioEn: string): string {
+    const idCambio = crypto.randomUUID();
+    this.changeLog.push({
+      seq: ++this.seq, idCambio, idRancho: record.idRancho, entidad: record.entidad, idRegistro: record.id,
+      operacion, version: record.version, datos: { ...record.datos }, ocurrioEn
+    });
+    return idCambio;
+  }
+
   handleFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const url = new URL(rawUrl, 'http://localhost:5173');
@@ -220,19 +229,23 @@ class BackendSyncServerSimulator {
         datos: { ...payload, idRancho }
       };
       this.records.set(key, record);
-      const idCambio = crypto.randomUUID();
-      this.seq++;
-      this.changeLog.push({
-        seq: this.seq,
-        idCambio,
-        idRancho,
-        entidad,
-        idRegistro,
-        operacion: 'Crear',
-        version: 1,
-        datos: { ...record.datos },
-        ocurrioEn: now
-      });
+      const idCambio = this.appendChange(record, 'Crear', now);
+      if (entidad === 'Animal') {
+        const entry: ServerEntityRecord = {
+          id: crypto.randomUUID(), entidad: 'MovimientoAnimal', idRancho, version: 1, eliminadoEn: null,
+          datos: { idRancho, idAnimal: idRegistro, tipo: 'Alta', fecha: payload.fechaIngreso, idLoteDestino: payload.idLote }
+        };
+        this.records.set(`${entry.entidad}:${entry.id}`, entry);
+        this.appendChange(entry, 'Crear', now);
+      }
+      if (entidad === 'MovimientoAnimal' && payload.tipo === 'CambioInterno') {
+        const animal = this.records.get(`Animal:${payload.idAnimal}`);
+        if (animal && animal.datos.idLote !== payload.idLoteDestino) {
+          animal.datos = { ...animal.datos, idLote: payload.idLoteDestino };
+          animal.version++;
+          this.appendChange(animal, 'Actualizar', now);
+        }
+      }
 
       const receipt = {
         idOperacion,
@@ -418,6 +431,7 @@ class BackendSyncServerSimulator {
         return {
           ranchId: raw.idRancho,
           cattleId: raw.idAnimal,
+          tipo: raw.tipo,
           fecha: raw.fecha,
           motivo: raw.motivo ?? '',
           origenLotId: raw.idLoteOrigen ?? null,
@@ -588,8 +602,8 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
     expect(lot1Res.synced).toBe(false);
     expect(cattleRes.synced).toBe(false);
     expect(movRes.synced).toBe(false);
-    // lot1 CREATE + lot2 CREATE + cattle CREATE + movement CREATE (+ posible cattle UPDATE de lote)
-    expect(await db.outbox.count()).toBeGreaterThanOrEqual(4);
+    // Los dos lotes, el bovino y el movimiento tienen una operación cada uno.
+    expect(await db.outbox.count()).toBe(4);
 
     // =========================================================================
     // 2 y 3. ENVÍO PUSH + CONFIRMACIÓN DEL SERVIDOR + REINTENTO CON IDEMPOTENCIA
@@ -673,14 +687,16 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
     expect(pullDeviceB.reduce((sum, p) => sum + (p.retriesPerformed ?? 0), 0)).toBe(1);
     // 2 cambios para el mismo bovino (CREATE v1 + UPDATE de lote por movimiento v2) sin duplicar registro
     expect(cattlePull.appliedCount).toBe(2);
-    expect(movementsPull.appliedCount).toBe(1);
+    expect(movementsPull.appliedCount).toBe(2);
 
     // Comprobar que Dispositivo B recibió exactamente los registros sin duplicados
     expect(await db.lots.count()).toBe(2);
     expect(await db.cattle.count()).toBe(1);
-    expect(await db.movements.count()).toBe(1);
+    const movementsOnB = await db.movements.toArray();
+    expect(movementsOnB.map((movement) => movement.tipo).sort()).toEqual(['Alta', 'CambioInterno']);
     const cattleOnB = await db.cattle.get(cattleRes.animal.id);
     expect(cattleOnB?.arete).toBe('MX-SYNC-001');
+    expect(cattleOnB?.loteId).toBe(lot2Res.lot.id);
     expect(cattleOnB?.serverVersion).toBe(2);
     expect(cattleOnB?.syncStatus).toBe('synced');
 

@@ -872,11 +872,18 @@ public sealed class TenantIsolationIntegrationTests
             using var otherDevice = await world.LoginAsync(world.OperatorA, "tenant-other-device");
 
             var weighingId = Guid.NewGuid();
+            var contradictory = NewOperation(world.RanchA, "tenant-op-a", "Pesaje", weighingId,
+                new { world.AnimalA.IdAnimal, pesoRealKg = 340m, origenPesaje = "boviscale_ia" });
+            using var rejected = await actor.PostAsJsonAsync("/api/sync/operaciones", contradictory);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            Assert.False(await world.Db.Pesajes.AnyAsync(p => p.IdPesaje == weighingId));
+            Assert.False(await world.Db.RegistrosSyncServidor.AnyAsync(r => r.IdOperacion == contradictory.IdOperacion));
+
             var request = NewOperation(world.RanchA, "tenant-op-a", "Pesaje", weighingId, new
             {
                 world.AnimalA.IdAnimal,
                 pesoRealKg = 340m,
-                origenPesaje = "boviscale_ia",
+                origenPesaje = "manual",
                 idAutor = world.OwnerB.IdUsuario,
                 versionRegistro = 42,
                 idArchivoMultimedia = world.MediaB.IdArchivo,

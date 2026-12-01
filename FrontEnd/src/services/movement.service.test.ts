@@ -164,7 +164,8 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
     await seedWorld();
   });
 
-  it('crea un CambioInterno offline, actualiza atómicamente el potrero del animal y encola ambas operaciones', async () => {
+  it('crea un CambioInterno offline y actualiza el lote atómicamente con una sola operación pendiente', async () => {
+    const originalAnimal = await db.cattle.get(ANIMAL_1);
     const created = await MovementService.create(makeMove());
 
     expect(created.synced).toBe(false);
@@ -178,7 +179,7 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
     // Efecto atómico en el animal local
     const updatedAnimal = await db.cattle.get(ANIMAL_1);
     expect(updatedAnimal?.loteId).toBe(LOT_A2);
-    expect(updatedAnimal?.syncStatus).toBe('pending');
+    expect(updatedAnimal?.serverVersion).toBe(originalAnimal?.serverVersion);
 
     // Operaciones encoladas en outbox
     const movementOps = await OutboxRepository.getByEntity('movements', created.movement.id);
@@ -197,8 +198,7 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
     });
 
     const cattleOps = await OutboxRepository.getByEntity('cattle', ANIMAL_1);
-    expect(cattleOps).toHaveLength(1);
-    expect(cattleOps[0].tipoOperacion).toBe('UPDATE');
+    expect(cattleOps).toHaveLength(0);
   });
 
   it('ordena el historial estrictamente de forma cronológica (asc y desc)', async () => {
