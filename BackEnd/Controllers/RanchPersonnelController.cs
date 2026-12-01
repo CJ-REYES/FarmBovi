@@ -2,19 +2,21 @@ using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
 using FarmBovi.Api.Data;
+using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace FarmBovi.Api.Controllers;
 
 public sealed record CuentaElegiblePersonalDto(Guid IdUsuario, string Nombre, string Correo);
 public sealed record CrearInvitacionPersonalRequest(
-    [Required, EmailAddress, MaxLength(254)] string Correo, [Required, MaxLength(30)] string Rol);
+    [Required, NotEmptyGuid] Guid IdDestinatario, [Required, MaxLength(30)] string Rol);
 public sealed record CodigoInvitacionPersonalRequest([Required, StringLength(64, MinimumLength = 64)] string Codigo);
-public sealed record InvitacionPersonalDto(Guid IdInvitacion, string Correo, string Rol, DateTime ExpiraEn, string Estado);
+public sealed record InvitacionPersonalDto(Guid IdInvitacion, Guid? IdDestinatario, string? Correo, string Rol, DateTime ExpiraEn, string Estado);
 public sealed record InvitacionPersonalCreadaDto(InvitacionPersonalDto Invitacion, string Codigo);
 public sealed record ConsultaInvitacionPersonalDto(Guid IdRancho, string NombreRancho, string Rol, DateTime ExpiraEn);
 public sealed record InvitacionPersonalAceptadaDto(Guid IdRancho, bool YaAceptada);
@@ -24,6 +26,7 @@ public sealed record InvitacionPersonalAceptadaDto(Guid IdRancho, bool YaAceptad
 [Route("api/personal-rancho")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [RanchAdministrationContention]
+[EnableRateLimiting(ApiRateLimits.RanchPersonnel)]
 public sealed class RanchPersonnelController(
     FarmDbContext db, RanchAccessService access, IDeviceSessionService sessions) : ControllerBase
 {
@@ -65,26 +68,27 @@ public sealed class RanchPersonnelController(
         if (!RanchAccessService.IsValidRole(request.Rol))
             return this.ValidationError("Elige un rol del catálogo de personal.", "rol");
 
-        var email = request.Correo.Trim().ToLowerInvariant();
-        var recipient = await db.Usuarios.AsNoTracking().Where(user => user.Correo.ToLower() == email)
-            .Select(user => (Guid?)user.IdUsuario).SingleOrDefaultAsync(ct);
-        await using var transaction = await access.BeginRanchAdministrationAsync(ranchId, actor, recipient ?? actor, ct);
+        var recipient = request.IdDestinatario;
+        await using var transaction = await access.BeginRanchAdministrationAsync(ranchId, actor, recipient, ct);
         if (!await access.IsAdminAsync(actor, ranchId, ct)) return this.ForbiddenProblem("No administras este rancho.");
-        if (recipient == actor) return this.ValidationError("Usa el correo de la persona invitada.", "correo");
+        if (recipient == actor || !await access.IsActiveAccountAsync(recipient, ct))
+            return this.NotFoundProblem("La cuenta no está disponible para recibir una invitación.");
 
         var now = DateTime.UtcNow;
         if (await db.InvitacionesPersonalRancho.AnyAsync(row => row.IdRancho == ranchId &&
-            row.CorreoDestinatario == email && row.CanceladaEn == null && row.AceptadaEn == null && row.ExpiraEn > now, ct))
-            return this.ConflictProblem("Ya hay una invitación vigente para ese correo. Cancélala antes de generar otro código.");
+            row.IdDestinatario == recipient && row.CanceladaEn == null && row.AceptadaEn == null && row.ExpiraEn > now, ct))
+            return this.ConflictProblem("Ya hay una invitación vigente para esa cuenta. Cancélala antes de generar otro código.");
 
-        var existingMembership = recipient is null ? null : await FindMembership(ranchId, recipient.Value, ct);
+        var existingMembership = await FindMembership(ranchId, recipient, ct);
+        if (IsActiveMembership(existingMembership))
+            return this.ConflictProblem("La cuenta ya tiene acceso al rancho. Puedes administrar sus permisos.");
+
         var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var invite = new InvitacionPersonalRancho
         {
             IdRancho = ranchId,
             IdEmisor = actor,
             IdDestinatario = recipient,
-            CorreoDestinatario = email,
             Rol = RanchAccessService.NormalizeRole(request.Rol),
             HashCodigo = HashCodeValue(code),
             IdMembresiaPrevista = existingMembership?.IdUsuarioRancho,
@@ -152,7 +156,7 @@ public sealed class RanchPersonnelController(
 
         var member = await FindMembership(invite.IdRancho, actor, ct);
         if (member?.IdUsuarioRancho != invite.IdMembresiaPrevista || member?.VersionRegistro != invite.VersionMembresiaPrevista ||
-            (member is { FechaBaja: null } && string.Equals(member.Estado, "Activo", StringComparison.OrdinalIgnoreCase)))
+            IsActiveMembership(member))
             return this.ConflictProblem("El acceso al rancho cambió. Solicita una nueva invitación si necesitas restablecerlo.");
 
         if (member is null)
@@ -180,11 +184,10 @@ public sealed class RanchPersonnelController(
         db.UsuarioRanchos.SingleOrDefaultAsync(row => row.IdRancho == ranch && row.IdUsuario == user, ct);
 
     private Task<bool> MatchesRecipient(InvitacionPersonalRancho invite, Guid actor, CancellationToken ct) =>
-        invite.IdDestinatario is { } bound && bound != actor
-            ? Task.FromResult(false)
-            : db.Usuarios.AsNoTracking().AnyAsync(user =>
-                user.IdUsuario == actor && user.Estado.ToLower() == "activo" &&
-                user.Correo.ToLower() == invite.CorreoDestinatario, ct);
+        invite.IdDestinatario == actor ? access.IsActiveAccountAsync(actor, ct) : Task.FromResult(false);
+
+    private static bool IsActiveMembership(UsuarioRancho? member) =>
+        member is { FechaBaja: null } && string.Equals(member.Estado, "Activo", StringComparison.OrdinalIgnoreCase);
 
     private async Task<InvitacionPersonalRancho?> FindByCode(string code, CancellationToken ct)
     {
@@ -205,7 +208,8 @@ public sealed class RanchPersonnelController(
     private static DateTime AsUtc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     private static InvitacionPersonalDto ToDto(InvitacionPersonalRancho invite, DateTime now) =>
-        new(invite.IdInvitacion, invite.CorreoDestinatario, invite.Rol, AsUtc(invite.ExpiraEn),
+        new(invite.IdInvitacion, invite.IdDestinatario, invite.IdDestinatario is null ? invite.CorreoDestinatario : null,
+            invite.Rol, AsUtc(invite.ExpiraEn),
             invite.AceptadaEn is not null ? "Aceptada" : invite.CanceladaEn is not null ? "Cancelada" :
             invite.ExpiraEn <= now ? "Vencida" : "Pendiente");
 }

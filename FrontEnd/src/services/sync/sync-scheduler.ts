@@ -881,6 +881,7 @@ export const SyncScheduler = {
         );
         const pushTouchedState =
           cycle.push.confirmedCount > 0 ||
+          (entitySet.has('cattle') && (cycle.push.repairedCattleCount ?? 0) > 0) ||
           cycle.push.conflictCount > 0 ||
           cycle.push.validationErrorCount > 0 ||
           (cycle.push.forbiddenCount ?? 0) > 0 ||

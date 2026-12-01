@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { useIsOnline } from '../../hooks/useSyncStatus';
-import { CattleValidationError } from '../../services/cattle.service';
+import { CattleService, CattleValidationError } from '../../services/cattle.service';
 import {
   ANIMAL_FIELD_LIMITS,
   getTodayDateString,
@@ -71,6 +71,7 @@ export default function CattleForm() {
   const [customBreed, setCustomBreed] = useState<string>('');
   const [loadingRecord, setLoadingRecord] = useState<boolean>(isEditMode);
   const [recordNotFound, setRecordNotFound] = useState<boolean>(false);
+  const [entryDateProtected, setEntryDateProtected] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [fieldErrors, setFieldErrors] = useState<CattleValidationErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -138,6 +139,9 @@ export default function CattleForm() {
             }
           : null;
 
+        const documentedEntry = await CattleService.hasDocumentedEntry(record.id, record.fechaIngreso);
+        if (!active) return;
+        setEntryDateProtected(documentedEntry);
         setFormData({
           idRancho: record.idRancho,
           idLote: record.idLote,
@@ -1148,6 +1152,7 @@ export default function CattleForm() {
                   id="cattle-fecha-ingreso"
                   type="date"
                   name="fechaIngreso"
+                  readOnly={entryDateProtected}
                   required
                   max={today}
                   value={formData.fechaIngreso}
@@ -1159,6 +1164,9 @@ export default function CattleForm() {
                   aria-invalid={Boolean(fieldErrors.fechaIngreso)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none"
                 />
+                {entryDateProtected && (
+                  <p className="text-[11px] text-brand-slate/60">La fecha de ingreso se conserva con el alta del expediente.</p>
+                )}
                 {fieldErrors.fechaIngreso && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
                     {fieldErrors.fechaIngreso}

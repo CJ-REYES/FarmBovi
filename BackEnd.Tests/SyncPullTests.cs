@@ -139,6 +139,61 @@ public sealed class SyncPullTests
     }
 
     [Fact]
+    public async Task GetCambios_ConservaEvidenciaDelMovimientoBorradoSoloEnSuRancho()
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString("N"));
+        var (userA, userB, ranchA, ranchB) = await SeedAsync(db);
+        var timestamp = new DateTime(2026, 11, 17, 10, 0, 0, DateTimeKind.Utc);
+        var effectiveDate = timestamp.AddDays(-2);
+        var origin = Guid.NewGuid();
+        var destination = Guid.NewGuid();
+        MovimientoAnimal CreateDeletedMovement(Guid userId, Guid ranchId)
+        {
+            var animalId = Guid.NewGuid();
+            db.Animales.Add(new Animal
+            {
+                IdAnimal = animalId, IdRancho = ranchId, IdAutor = userId, Arete = $"H08-{animalId:N}",
+                Raza = "Angus", Sexo = "Hembra", Procedencia = "PROPIO", Estado = "Activo"
+            });
+            return new MovimientoAnimal
+            {
+                IdAnimal = animalId, IdAutor = userId, IdLoteOrigen = origin, IdLoteDestino = destination,
+                Tipo = "CambioInterno", Fecha = effectiveDate, CreadoEn = effectiveDate.AddMinutes(5),
+                EliminadoEn = timestamp, VersionRegistro = 2, Motivo = "Texto privado descartado"
+            };
+        }
+
+        var own = CreateDeletedMovement(userA, ranchA);
+        var foreign = CreateDeletedMovement(userB, ranchB);
+        db.MovimientosAnimales.AddRange(own, foreign);
+        await db.SaveChangesAsync();
+        db.CambiosServidor.RemoveRange(db.CambiosServidor);
+        await db.SaveChangesAsync();
+        var ownChange = Change(ranchA, nameof(MovimientoAnimal), own.IdMovimiento, "Eliminar", timestamp, null);
+        ownChange.Version = 2;
+        var foreignChange = Change(ranchA, nameof(MovimientoAnimal), foreign.IdMovimiento, "Eliminar", timestamp, null);
+        foreignChange.Version = 2;
+        var retirement = Change(ranchA, nameof(MovimientoAnimal), own.IdMovimiento, "RetirarAmbito",
+            timestamp.AddMinutes(1), "{}");
+        db.CambiosServidor.AddRange(ownChange, foreignChange, retirement);
+        await db.SaveChangesAsync();
+
+        var response = OkValue(await Controller(db, userA).GetCambios("movements", ranchA, null, 100));
+        Assert.Equal(2, response.Cambios.Count);
+        var deleted = response.Cambios[0];
+        Assert.Equal(own.IdMovimiento, deleted.RemoteId);
+        Assert.True(deleted.Eliminado);
+        var data = Assert.IsType<JsonElement>(deleted.Datos);
+        Assert.Equal(own.IdAnimal, data.GetProperty("cattleId").GetGuid());
+        Assert.Equal(origin, data.GetProperty("origenLotId").GetGuid());
+        Assert.Equal(destination, data.GetProperty("destinoLotId").GetGuid());
+        Assert.Equal(effectiveDate, data.GetProperty("fecha").GetDateTime());
+        Assert.False(data.TryGetProperty("motivo", out _));
+        Assert.True(response.Cambios[1].RetiradoDelRancho);
+        Assert.Null(response.Cambios[1].Datos);
+    }
+
+    [Fact]
     public async Task GetCambios_ResuelveRanchoCuandoElUsuarioSoloTieneUno()
     {
         await using var db = CreateDb(Guid.NewGuid().ToString("N"));

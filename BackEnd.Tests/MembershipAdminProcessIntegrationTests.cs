@@ -63,10 +63,19 @@ public sealed partial class MembershipMutationIntegrationTests
                 using var ownProfile = await reducedClient.GetAsync("/api/usuarios/me");
                 Assert.Equal(HttpStatusCode.OK, ownProfile.StatusCode);
 
-                using var restoration = await remainingClient.PutAsJsonAsync(
-                    $"/api/usuario-ranchos/{reduced.Membership.IdUsuarioRancho}",
-                    new { reduced.Membership.IdUsuario, reduced.Membership.IdRancho, Rol = "Admin", Estado = "Activo" });
-                Assert.Equal(HttpStatusCode.NoContent, restoration.StatusCode);
+                if (change == MembershipChange.Demote)
+                {
+                    using var promotion = await remainingClient.ConditionalAsync(HttpMethod.Put,
+                        $"/api/usuario-ranchos/{reduced.Membership.IdUsuarioRancho}", reduced.Membership.VersionRegistro + 1,
+                        new { reduced.Membership.IdUsuario, reduced.Membership.IdRancho, Rol = "Admin", Estado = "Activo" });
+                    Assert.Equal(HttpStatusCode.NoContent, promotion.StatusCode);
+                }
+                else
+                {
+                    var code = await remainingClient.IssueInvitationAsync(ranch.IdRancho, reduced.User.IdUsuario, "Admin");
+                    using var restoration = await reducedClient.AcceptInvitationAsync(code);
+                    Assert.Equal(HttpStatusCode.OK, restoration.StatusCode);
+                }
                 Assert.Equal(2, (await EffectiveAdminIdsAsync(db, ranch.IdRancho)).Count);
                 using var restoredAccess = await reducedClient.GetAsync($"/api/ranchos/{ranch.IdRancho}");
                 Assert.Equal(HttpStatusCode.OK, restoredAccess.StatusCode);

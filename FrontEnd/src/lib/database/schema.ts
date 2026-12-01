@@ -202,8 +202,9 @@ export interface LocalPasture extends BaseLocalEntity {
 
 export interface LocalMovement extends BaseLocalEntity {
   cattleId: string;
-  origenLotId?: string;
-  destinoLotId?: string;
+  origenLotId?: string | null;
+  destinoLotId?: string | null;
+  esTransicionAplicada?: boolean | null;
   origenPotreroId?: string;
   destinoPotreroId?: string;
   /** Tipo de movimiento real del Backend (`Alta` | `CambioInterno` | `Traslado` | `Venta` | `Baja`). */
@@ -283,6 +284,7 @@ export interface LocalWeighingAnalysisJob {
   confianzaModelo?: number | null;
   versionModelo?: string | null;
   observacionesModelo?: string | null;
+  observacionesSolicitud?: string;
   metadatosCaptura?: {
     angulo?: string;
     distanciaEstimadaCm?: number;
@@ -345,6 +347,9 @@ export interface LocalOutboxQueue {
   erroresValidacion?: Record<string, string[]> | null;
   /** Indica si la operación requiere acción explícita del usuario/administrador (403, 404, 409, 422 o reintentos agotados). */
   requiereIntervencion?: boolean;
+  /** La ubicación provisional de una creación de movimiento rechazada ya se contrastó con el servidor. */
+  proyeccionAnimalReconciliada?: boolean;
+  ultimaConsultaProyeccionAnimal?: string;
   /** Indica si la operación agotó el límite de reintentos automáticos y está lista para reconciliación manual/recuperación. */
   reintentosAgotados?: boolean;
 }

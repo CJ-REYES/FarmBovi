@@ -328,7 +328,8 @@ export const MediaRepository = {
       .anyOf('pendiente_de_analisis', 'error_analisis', 'cuota_excedida')
       .sortBy('fechaCreacion');
 
-    return candidates.filter((job) => !job.proximoIntento || job.proximoIntento <= nowIso);
+    return candidates.filter((job) => job.estado === 'pendiente_de_analisis' ||
+      (job.proximoIntento != null && job.proximoIntento <= nowIso));
   },
 
   async recoverInterruptedJobs(activeInFlightIds: ReadonlySet<string>): Promise<number> {
@@ -339,19 +340,12 @@ export const MediaRepository = {
   },
 
   async markJobAnalyzing(idTrabajo: string): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
-      const job = await db.weighingAnalysisJobs.get(idTrabajo);
-      if (!job) return;
-      const now = new Date().toISOString();
-      await db.weighingAnalysisJobs.update(idTrabajo, {
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => job.estado !== 'confirmado' && job.estado !== 'cancelado')
+      .modify({
         estado: 'enviando_analisis',
-        actualizadoEn: now
+        actualizadoEn: new Date().toISOString()
       });
-      await db.media.update(job.idMedia, {
-        estadoArchivo: 'subiendo',
-        updatedAt: now
-      });
-    });
   },
 
   async saveJobAnalysisResult(
@@ -400,7 +394,7 @@ export const MediaRepository = {
       nextRetryIso: string | null;
     }
   ): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
+    await db.transaction('rw', db.weighingAnalysisJobs, async () => {
       const job = await db.weighingAnalysisJobs.get(idTrabajo);
       if (!job || job.estado === 'confirmado' || job.estado === 'cancelado') return;
 
@@ -417,16 +411,6 @@ export const MediaRepository = {
         proximoIntento: params.nextRetryIso,
         actualizadoEn: now
       });
-
-      const media = await db.media.get(job.idMedia);
-      if (media) {
-        await db.media.update(job.idMedia, {
-          estadoArchivo: 'error_subida',
-          intentosSubida: media.intentosSubida + 1,
-          ultimoErrorSubida: params.errorMsg,
-          updatedAt: now
-        });
-      }
     });
   },
 
@@ -437,20 +421,13 @@ export const MediaRepository = {
   },
 
   async cancelAnalysisJob(idTrabajo: string): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
-      const job = await db.weighingAnalysisJobs.get(idTrabajo);
-      if (!job || job.estado === 'cancelado' || job.estado === 'confirmado') return;
-
-      const now = new Date().toISOString();
-      await db.weighingAnalysisJobs.update(idTrabajo, {
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => job.estado !== 'cancelado' && job.estado !== 'confirmado')
+      .modify({
         estado: 'cancelado',
-        actualizadoEn: now
+        proximoIntento: null,
+        actualizadoEn: new Date().toISOString()
       });
-      await db.media.update(job.idMedia, {
-        deletedAt: now,
-        updatedAt: now
-      });
-    });
   },
   async getPendingUploads(): Promise<LocalMedia[]> {
     return await db.media

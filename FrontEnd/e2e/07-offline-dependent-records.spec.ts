@@ -19,6 +19,7 @@ const eventName = 'Revisión de ingreso';
 const reminderText = 'Control veterinario posterior a la revisión';
 const photoView = 'Lateral izquierda';
 const photoConditions = 'Luz natural en el corral';
+const feedingName = 'Silo de ingreso';
 
 async function selectAnimal(page: Page, arete: string) {
   const dialog = page.getByRole('dialog');
@@ -32,9 +33,25 @@ for (const collision of [false, true]) {
     page, context, browser, request
   }) => {
     test.setTimeout(120_000);
-    const account = await provisionIsolatedAccount(request, { prefix: 'dependent-case' });
+    const account = await provisionIsolatedAccount(request, { prefix: 'dependent-case', createLot: !collision });
     const arete = `EXP-${crypto.randomUUID().slice(0, 8)}`;
     const auth = { Authorization: `Bearer ${account.token}` };
+    const pastureId = crypto.randomUUID();
+    const destinationLot = crypto.randomUUID();
+    if (!collision) {
+      const pasture = await request.post(`${E2E_API_URL}/api/sync/operaciones`, {
+        headers: auth, data: {
+          idOperacion: crypto.randomUUID(), idRancho: account.idRancho, idDispositivo: account.idDispositivo,
+          entidad: 'Potrero', idRegistro: pastureId, operacion: 'Crear',
+          payload: { nombre: 'Agostadero de ingreso', estado: 'Activo' }
+        }
+      });
+      expect(pasture.status(), await pasture.text()).toBe(201);
+      const lot = await request.post(`${E2E_API_URL}/api/lotes`, {
+        headers: auth, data: { idLote: destinationLot, idRancho: account.idRancho, nombre: 'Lote de seguimiento', estado: 'Activo' }
+      });
+      expect(lot.status(), await lot.text()).toBe(201);
+    }
 
     if (collision) {
       const owner = await provisionIsolatedAccount(request, { prefix: 'dependent-owner' });
@@ -63,6 +80,10 @@ for (const collision of [false, true]) {
     await page.locator('#cattle-arete').fill(arete);
     await page.locator('#cattle-sexo').selectOption('Hembra');
     await page.locator('#cattle-raza-select').selectOption('Angus');
+    if (!collision) {
+      await page.locator('#cattle-lote').selectOption(account.idLote!);
+      await page.locator('#cattle-potrero').selectOption(pastureId);
+    }
     await page.getByRole('button', { name: 'Registrar Animal' }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
     const detailPath = new URL(page.url()).pathname;
@@ -94,9 +115,45 @@ for (const collision of [false, true]) {
     await health.getByRole('button', { name: 'Registrar Evento' }).click();
     await expect(health).toBeHidden();
 
+    if (!collision) {
+      await page.getByRole('link', { name: 'Alimentación', exact: true }).click();
+      await page.getByRole('button', { name: 'Registrar Alimentación' }).first().click();
+      const feeding = page.getByRole('dialog');
+      await feeding.getByText('Animal Individual', { exact: true }).click();
+      await selectAnimal(page, arete);
+      await feeding.locator('#feeding-alimento').fill(feedingName);
+      await feeding.locator('#feeding-racion').fill('Ingreso');
+      await feeding.locator('#feeding-cantidad').fill('12');
+      await feeding.locator('#feeding-unidad').fill('kg');
+      await feeding.locator('#feeding-frecuencia').fill('Diaria');
+      await feeding.getByRole('button', { name: 'Registrar Alimentación' }).click();
+      await expect(feeding).toBeHidden();
+
+      await page.getByRole('link', { name: /^Alertas/ }).click();
+      await page.getByRole('button', { name: 'Nuevo Recordatorio' }).first().click();
+      const alert = page.getByRole('dialog');
+      await alert.getByRole('button', { name: 'Por Animal' }).click();
+      await selectAnimal(page, arete);
+      await alert.locator('#alert-tipo').fill('Sanidad');
+      await alert.locator('#alert-descripcion').fill(reminderText);
+      await alert.getByRole('button', { name: 'Guardar Recordatorio' }).click();
+      await expect(alert).toBeHidden();
+
+      await page.getByRole('link', { name: 'Trazabilidad', exact: true }).click();
+      await page.getByRole('button', { name: 'Registrar Movimiento' }).first().click();
+      const movement = await selectAnimal(page, arete);
+      await movement.getByLabel('Lote de destino').selectOption(destinationLot);
+      await movement.getByLabel(/Motivo/).fill('Cambio de lote de seguimiento');
+      await movement.getByRole('button', { name: 'Registrar Movimiento' }).click();
+      await expect(movement).toBeHidden();
+    }
+
     const before = await readUserIndexedDb(page, account.idUsuario);
     const operations = before.outbox.filter((op) => op.estado === 'pending');
-    expect(operations.map((op) => op.entidad).sort()).toEqual(['cattle', 'healthRecords', 'media', 'weighings']);
+    const expectedEntities = collision
+      ? ['cattle', 'healthRecords', 'media', 'weighings']
+      : ['alerts', 'cattle', 'feedingRecords', 'healthRecords', 'media', 'movements', 'weighings'];
+    expect(operations.map((op) => op.entidad).sort()).toEqual(expectedEntities);
     const animalOperation = operations.find((op) => op.entidad === 'cattle');
     const mediaId = operations.find((op) => op.entidad === 'media')!.idEntidad;
     expect(await fetchServerAnimals(request, account.token)).toEqual([]);
@@ -110,6 +167,10 @@ for (const collision of [false, true]) {
     await expect(reopened).toHaveURL(new RegExp(`${detailPath}$`));
     await expect(reopened.getByText(eventName).first()).toBeVisible();
     await expect(reopened.getByText(/375\.5 kg/).first()).toBeVisible();
+    if (!collision) {
+      await expect(reopened.getByText(feedingName).first()).toBeVisible();
+      await expect(reopened.getByText(`${reminderText} · Pendiente`)).toBeVisible();
+    }
     await expect.poll(() => reopened.getByRole('img', { name: `Foto de perfil de ${arete}` })
       .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     const readOutbox = async () => (await readUserIndexedDb(reopened, account.idUsuario)).outbox;
@@ -157,7 +218,20 @@ for (const collision of [false, true]) {
     expect((await readOutbox()).filter((op) => op.estado !== 'confirmed')).toEqual([]);
     await expect(reopened.locator('header [data-record-sync-status="synced"]')).toBeVisible();
     const savedArete = collision ? `${arete}-R` : arete;
-    expect(await fetchServerAnimals(request, account.token)).toMatchObject([{ idAnimal: animalId, arete: savedArete, versionRegistro: 1 }]);
+    const expectedAnimal = collision ? { versionRegistro: 1 } : {
+      idLote: destinationLot, idPotrero: pastureId, versionRegistro: 2
+    };
+    expect(await fetchServerAnimals(request, account.token))
+      .toMatchObject([{ idAnimal: animalId, arete: savedArete, ...expectedAnimal }]);
+    if (!collision) {
+      expect(queryIsolatedE2EDatabase(`SELECT IdLote,IdPotrero,VersionRegistro FROM Animal WHERE IdAnimal='${animalId}'`))
+        .toBe(`${destinationLot}\t${pastureId}\t2`);
+      expect(queryIsolatedE2EDatabase(
+        `SELECT Tipo,IdLoteDestino,EsTransicionAplicada FROM MovimientoAnimal WHERE IdAnimal='${animalId}' ORDER BY Fecha`
+      )).toBe(`Alta\t${account.idLote}\t1\nCambioInterno\t${destinationLot}\t1`);
+      expect(queryIsolatedE2EDatabase(`SELECT Alimento,Cantidad,Unidad FROM Alimentacion WHERE IdAnimal='${animalId}'`))
+        .toBe(`${feedingName}\t12.000\tkg`);
+    }
 
     const weighings = await request.get(`${E2E_API_URL}/api/sync/cambios`, {
       headers: auth, params: { entidad: 'weighings', idRancho: account.idRancho }
@@ -187,13 +261,17 @@ for (const collision of [false, true]) {
     expect(content.status()).toBe(200);
     expect(await content.body()).toEqual(photo);
 
-    const reminder = await request.post(`${E2E_API_URL}/api/recordatorios`, {
-      headers: auth,
-      data: { idRancho: account.idRancho, idAnimal: animalId, tipo: 'Sanidad', descripcion: reminderText,
-        fechaProgramada: '2026-12-03T18:00:00Z', estado: 'Pendiente' }
-    });
-    expect(reminder.status(), await reminder.text()).toBe(201);
-    const { idRecordatorio } = await reminder.json();
+    let idRecordatorio = operations.find((op) => op.entidad === 'alerts')?.idEntidad;
+    if (collision) {
+      const reminder = await request.post(`${E2E_API_URL}/api/recordatorios`, {
+        headers: auth,
+        data: { idRancho: account.idRancho, idAnimal: animalId, tipo: 'Sanidad', descripcion: reminderText,
+          fechaProgramada: '2026-12-03T18:00:00Z', estado: 'Pendiente' }
+      });
+      expect(reminder.status(), await reminder.text()).toBe(201);
+      ({ idRecordatorio } = await reminder.json());
+    }
+    expect(idRecordatorio).toBeTruthy();
     await triggerManualSyncUi(reopened);
     await expect(reopened.getByText(`${reminderText} · Pendiente`)).toBeVisible();
     expect((await readUserIndexedDb(reopened, account.idUsuario)).alerts)
@@ -207,6 +285,10 @@ for (const collision of [false, true]) {
       await otherPage.goto(detailPath);
       await expect(otherPage.getByText(savedArete, { exact: true }).first()).toBeVisible();
       await expect(otherPage.getByText(eventName).first()).toBeVisible();
+      if (!collision) {
+        await expect(otherPage.getByText(feedingName).first()).toBeVisible();
+        await expect(otherPage.getByText('Lote de seguimiento').first()).toBeVisible();
+      }
       await expect(otherPage.getByText(/375\.5 kg/).first()).toBeVisible();
       await expect.poll(() => otherPage.getByRole('img', { name: `Foto de perfil de ${savedArete}` })
         .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);

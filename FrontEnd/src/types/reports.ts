@@ -101,6 +101,7 @@ export interface ReportDataset {
   feedingRecords: FeedingRecord[];
   reproductionEvents: ReproductionEvent[];
   movements: Movement[];
+  deletedMovements?: Movement[];
   dataSource: 'server' | 'mixed' | 'cache';
   isOffline: boolean;
   warnings: string[];

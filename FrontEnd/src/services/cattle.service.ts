@@ -11,6 +11,7 @@ import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
+import { MovementRepository } from '../lib/database/repositories/movement.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import type { LocalCattle, LocalLot, LocalRanch } from '../lib/database/schema';
@@ -155,6 +156,12 @@ function mapBackendAnimalToLocal(remote: BackendAnimalDto, existing?: LocalCattl
 }
 
 export const CattleService = {
+  async hasDocumentedEntry(animalId: string, entryDate: string): Promise<boolean> {
+    const movements = await MovementRepository.getByCattleId(animalId);
+    return movements.some(movement => movement.tipo?.trim().toLowerCase() === 'alta' &&
+      movement.esTransicionAplicada !== false && movement.fecha.slice(0, 10) === entryDate.slice(0, 10));
+  },
+
   toCattle(local: LocalCattle): Cattle {
     const arete = local.arete || local.areteSiniiga || '';
     const sexo = normalizeAnimalSex(local.sexo || local.gender);

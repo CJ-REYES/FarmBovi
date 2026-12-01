@@ -341,6 +341,11 @@ export default function ProfilePage() {
                   <Mail size={14} className="text-brand-primary" />
                   <span>{session.correo}</span>
                 </p>
+                <label className="mt-2 grid gap-1 text-[13px] text-brand-slate">
+                  Identificador de mi cuenta
+                  <input readOnly value={session.idUsuario} onFocus={(event) => event.currentTarget.select()}
+                    className="w-full max-w-xs rounded-md border border-border-light bg-surface-white px-2 py-1 font-mono text-xs" />
+                </label>
                 <div className="flex flex-wrap items-center gap-3 mt-2 text-[12px] text-brand-slate/65">
                   <span className="inline-flex items-center gap-1">
                     <Shield size={13} className="text-brand-primary" />

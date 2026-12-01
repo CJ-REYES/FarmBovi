@@ -393,21 +393,16 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 
         // La baja se aplica en el servidor con el mismo JWT del operador.
-        var delMemberRes = await adminClient.DeleteAsync($"/api/usuario-ranchos/{_workerMembershipId}");
+        var delMemberRes = await adminClient.ConditionalAsync(HttpMethod.Delete, $"/api/usuario-ranchos/{_workerMembershipId}", 1);
         Assert.Equal(HttpStatusCode.NoContent, delMemberRes.StatusCode);
 
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 
         // Reincorporar a un usuario histórico devuelve acceso al rancho en su sesión vigente.
-        var restoreRes = await adminClient.PostAsJsonAsync("/api/usuario-ranchos", new UsuarioRanchoCreateDto
-        {
-            IdUsuario = _workerId,
-            IdRancho = _ranchAId,
-            Rol = "Operador",
-            Estado = "Activo"
-        });
-        Assert.Equal(HttpStatusCode.Created, restoreRes.StatusCode);
+        var invitation = await adminClient.IssueInvitationAsync(_ranchAId, _workerId, "Operador");
+        using var restoreRes = await workerClient.AcceptInvitationAsync(invitation);
+        Assert.Equal(HttpStatusCode.OK, restoreRes.StatusCode);
 
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 

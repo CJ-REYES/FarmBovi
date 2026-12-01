@@ -242,18 +242,7 @@ export const SyncPullEngine = {
         }
 
         if (isRemoteDelete) {
-          if (existing) {
-            const tombstonePatch: Partial<BaseLocalEntity> = {
-              remoteId: change.remoteId,
-              deletedAt: existing.deletedAt || change.actualizadoEnServidor,
-              updatedAt: change.actualizadoEnServidor,
-              serverVersion: change.versionServidor,
-              syncStatus: 'synced'
-            };
-            await entityTable.update(
-              existing.id,
-              tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
-            );
+          if (await this.applyRemoteDelete(params.entidad, entityTable, change, existing)) {
             deletedCount++;
           }
           continue;
@@ -289,6 +278,30 @@ export const SyncPullEngine = {
         committedCheckpoint: nextCheckpoint
       };
     });
+  },
+
+  async applyRemoteDelete(
+    entidad: SyncEntityName,
+    entityTable: Table<BaseLocalEntity, string>,
+    change: SyncRemoteChangeItemDto<Record<string, unknown>>,
+    existing?: BaseLocalEntity
+  ): Promise<boolean> {
+    if (entidad === 'movements' && change.datos && !change.retiradoDelRancho) {
+      const movement = await mapRemoteChangeToLocalEntity(entidad, change, existing);
+      await entityTable.put({ ...movement, deletedAt: change.actualizadoEnServidor });
+      return true;
+    }
+
+    if (!existing) return false;
+    const tombstonePatch: Partial<BaseLocalEntity> = {
+      remoteId: change.remoteId,
+      deletedAt: existing.deletedAt || change.actualizadoEnServidor,
+      updatedAt: change.actualizadoEnServidor,
+      serverVersion: change.versionServidor,
+      syncStatus: 'synced'
+    };
+    await entityTable.update(existing.id, tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>);
+    return true;
   },
 
   async findExistingLocalRecord(
@@ -413,17 +426,7 @@ export const SyncPullEngine = {
 
       if (remainingOps.length === 0) {
         if (isRemoteDelete) {
-          const tombstonePatch: Partial<BaseLocalEntity> = {
-            remoteId: change.remoteId,
-            deletedAt: existing.deletedAt || change.actualizadoEnServidor,
-            updatedAt: change.actualizadoEnServidor,
-            serverVersion: change.versionServidor,
-            syncStatus: 'synced'
-          };
-          await entityTable.update(
-            existing.id,
-            tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
-          );
+          await this.applyRemoteDelete(entidad, entityTable, change, existing);
         } else {
           const mappedRecord = await mapRemoteChangeToLocalEntity(entidad, change, existing);
           await entityTable.put({
@@ -450,17 +453,7 @@ export const SyncPullEngine = {
 
     // 2. Caso convergente: ambos dispositivos eliminaron el mismo registro
     if (isRemoteDelete && (existing.deletedAt || headOp?.tipoOperacion === 'DELETE')) {
-      const tombstonePatch: Partial<BaseLocalEntity> = {
-        remoteId: change.remoteId,
-        deletedAt: existing.deletedAt || change.actualizadoEnServidor,
-        updatedAt: change.actualizadoEnServidor,
-        serverVersion: change.versionServidor,
-        syncStatus: 'synced'
-      };
-      await entityTable.update(
-        existing.id,
-        tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
-      );
+      await this.applyRemoteDelete(entidad, entityTable, change, existing);
 
       for (const op of pendingOps) {
         if (op.tipoOperacion === 'DELETE') {

@@ -199,7 +199,8 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
     const fecha2 = within(d2).getByLabelText(/Fecha y Hora/i);
     await user.clear(fecha2);
     await user.type(fecha2, '2026-03-10T15:30');
-    await user.selectOptions(within(d2).getByLabelText(/Lote de Destino/i), LOT_ENGORDA);
+    await user.selectOptions(within(d2).getByLabelText(/Tipo de Movimiento/i), 'Traslado');
+    await user.type(within(d2).getByLabelText(/Destino Externo/i), 'Exposición regional');
     await user.type(within(d2).getByLabelText(/Motivo/i), 'Segundo traslado marzo');
     await user.click(within(d2).getByRole('button', { name: /Registrar Movimiento/i }));
 
@@ -233,6 +234,10 @@ describe('TraceabilityPage — Historial cronológico, validaciones, CRUD y pers
 
     const allStored = await db.movements.toArray();
     const marchMove = allStored.find((m) => m.motivo.includes('marzo'))!;
+    const applied = allStored.find((m) => m.motivo.includes('febrero'))!;
+    expect(screen.queryByRole('button', { name: `Editar movimiento ${applied.id}` })).toBeNull();
+    expect(screen.queryByRole('button', { name: `Desactivar movimiento ${applied.id}` })).toBeNull();
+    expect((await db.cattle.get(ANIMAL_1))?.loteId).toBe(LOT_SUR);
 
     // 5. Consultar detalle y editar el movimiento (animal inmutable)
     await user.click(screen.getByRole('button', { name: `Ver detalle del movimiento ${marchMove.id}` }));

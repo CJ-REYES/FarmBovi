@@ -196,7 +196,34 @@ public sealed partial class SincronizacionController
         JsonElement? data = null;
         if (deleted)
         {
-            if (string.Equals(change.Entidad, nameof(Pesaje), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(change.Entidad, nameof(MovimientoAnimal), StringComparison.OrdinalIgnoreCase))
+            {
+                var movement = await (from m in db.MovimientosAnimales.AsNoTracking()
+                                      join a in db.Animales.AsNoTracking() on m.IdAnimal equals a.IdAnimal
+                                      where m.IdMovimiento == change.IdRegistro && a.IdRancho == ranchId &&
+                                            m.VersionRegistro == change.Version && m.EliminadoEn != null
+                                      select new
+                                      {
+                                          m.IdAnimal, m.IdLoteOrigen, m.IdLoteDestino, m.Tipo, m.Fecha,
+                                          m.CreadoEn, m.EsTransicionAplicada
+                                      }).FirstOrDefaultAsync(ct);
+                if (movement is not null)
+                {
+                    // El historial offline necesita el límite efectivo, incluso si nunca descargó el alta de la fila.
+                    data = JsonSerializer.SerializeToElement(new
+                    {
+                        ranchId,
+                        cattleId = movement.IdAnimal,
+                        origenLotId = movement.IdLoteOrigen,
+                        destinoLotId = movement.IdLoteDestino,
+                        tipo = movement.Tipo,
+                        fecha = ApiProblemResults.EnsureUtc(movement.Fecha),
+                        createdAt = ApiProblemResults.EnsureUtc(movement.CreadoEn),
+                        esTransicionAplicada = movement.EsTransicionAplicada
+                    });
+                }
+            }
+            else if (string.Equals(change.Entidad, nameof(Pesaje), StringComparison.OrdinalIgnoreCase))
             {
                 var weighingAnimal = await (from pesaje in db.Pesajes.AsNoTracking()
                                             join animal in db.Animales.AsNoTracking()
@@ -775,6 +802,7 @@ public sealed partial class SincronizacionController
                 Copy("tipo", "Tipo", "tipo");
                 Copy("fecha", "Fecha", "fecha", "date");
                 Copy("motivo", "Motivo", "motivo", "reason");
+                Copy("esTransicionAplicada", "EsTransicionAplicada");
                 Copy("origenLotId", "IdLoteOrigen", "origenLotId", "originLotId");
                 Copy("destinoLotId", "IdLoteDestino", "destinoLotId", "destinationLotId");
                 Copy("origenPotreroId", "IdPotreroOrigen", "origenPotreroId");

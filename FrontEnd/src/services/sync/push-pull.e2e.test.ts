@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cattleApi } from '../../lib/api';
 import { db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
+import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import type {
   LocalCattle,
   LocalLot,
@@ -9,6 +11,7 @@ import type {
   LocalSyncCheckpoint,
   LocalSyncConflict
 } from '../../lib/database/schema';
+import type { BackendAnimalDto } from '../../types/cattle';
 import { CattleService } from '../cattle.service';
 import { LotService } from '../lot.service';
 import { MovementService } from '../movement.service';
@@ -16,6 +19,7 @@ import { ConnectivityService } from '../connectivity.service';
 import { ConflictResolver } from './conflict-resolver';
 import { PushSyncEngine } from './push-sync.engine';
 import { SyncEngine } from './sync-engine';
+import { SyncHttpClient } from './sync-http.client';
 import { SyncPullEngine } from './sync-pull.engine';
 import { SyncScheduler } from './sync-scheduler';
 
@@ -554,6 +558,120 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
       httpStatus: navigator.onLine ? 200 : null,
       checkedAt: new Date().toISOString()
     }));
+  });
+
+  it.each(['nuevo rechazo', 'reinicio con rechazo previo'] as const)(
+    'repara la ubicación provisional al conservar la operación de un %s', async (scenario) => {
+      const animalId = crypto.randomUUID();
+      const lotId = crypto.randomUUID();
+      const pastureId = crypto.randomUUID();
+      const movementId = crypto.randomUUID();
+      const date = '2026-10-17T10:00:00Z';
+      const remote: BackendAnimalDto = {
+        idAnimal: animalId, idRancho: RANCH_ID, idLote: lotId, idPotrero: pastureId, arete: 'H08-1234',
+        raza: 'Angus', sexo: 'Hembra', fechaNacimiento: null, fechaIngreso: '2026-01-01', procedencia: 'PROPIO',
+        estado: 'Activo', fechaSalida: null, observaciones: null, versionRegistro: 2, eliminadoEn: null
+      };
+      const localPayload = { idAnimal: animalId, tipo: 'Venta', fecha: date, idLoteOrigen: lotId, idLoteDestino: null };
+      const operation = OutboxRepository.createOperationRecord({
+        idRancho: RANCH_ID, idEntidad: movementId, entidad: 'movements', tipoOperacion: 'CREATE', payload: localPayload
+      });
+      await seedRanchOnActiveDevice('device-H08');
+      await db.cattle.put({
+        id: animalId, remoteId: animalId, ranchId: RANCH_ID, arete: remote.arete, areteSiniiga: remote.arete,
+        raza: remote.raza, sexo: remote.sexo, gender: remote.sexo, fechaIngreso: remote.fechaIngreso,
+        procedencia: remote.procedencia, estado: 'Vendido', fechaSalida: '2026-10-17', observaciones: 'Nota local existente',
+        createdAt: date, updatedAt: date, syncStatus: 'synced', serverVersion: 2
+      });
+      await db.movements.put({
+        id: movementId, cattleId: animalId, ranchId: RANCH_ID, tipo: 'Venta', origenLotId: lotId,
+        motivo: 'Venta pendiente que se conserva', fecha: date, createdAt: date, updatedAt: date, syncStatus: 'pending'
+      });
+      await db.outbox.add(operation);
+      const send = vi.spyOn(SyncHttpClient, 'sendOperation').mockResolvedValue({
+        idOperacion: operation.idOperacion, entidad: 'movements', idEntidad: movementId,
+        resultado: 'VALIDATION_ERROR', codigoHttp: 400, mensaje: 'La fecha es anterior a otro movimiento.'
+      });
+      const read = vi.spyOn(cattleApi, 'getById').mockResolvedValue(remote);
+
+      if (scenario === 'reinicio con rechazo previo') {
+        await OutboxRepository.markInterventionRequired({
+          idOperacion: operation.idOperacion, categoriaError: 'VALIDATION_ERROR', codigoHttp: 400, mensaje: 'Movimiento rechazado.'
+        });
+        const laterEdit = OutboxRepository.createOperationRecord({
+          idRancho: RANCH_ID, idEntidad: animalId, entidad: 'cattle', tipoOperacion: 'UPDATE',
+          payload: { observaciones: 'Edición posterior' }, versionBase: 2
+        });
+        await db.outbox.add({ ...laterEdit, estado: 'conflict' });
+        expect((await PushSyncEngine.pushPendingOperations()).repairedCattleCount).toBe(0);
+        expect(read).not.toHaveBeenCalled();
+        expect((await db.cattle.get(animalId))?.estado).toBe('Vendido');
+        expect((await db.outbox.get(laterEdit.idOperacion))?.payload).toEqual({ observaciones: 'Edición posterior' });
+        await db.outbox.update(laterEdit.idOperacion, { estado: 'confirmed' });
+      }
+
+      expect((await PushSyncEngine.pushPendingOperations()).repairedCattleCount).toBe(1);
+      expect(await db.cattle.get(animalId)).toMatchObject({
+        loteId: lotId, potreroId: pastureId, estado: 'Activo', fechaSalida: null, observaciones: 'Nota local existente', serverVersion: 2
+      });
+      expect(await db.movements.get(movementId)).toMatchObject({ motivo: 'Venta pendiente que se conserva', syncStatus: 'error' });
+      expect(await db.outbox.get(operation.idOperacion)).toMatchObject({
+        payload: localPayload, estado: 'failed', proyeccionAnimalReconciliada: true
+      });
+      expect((await PushSyncEngine.pushPendingOperations()).repairedCattleCount).toBe(0);
+      expect(read).toHaveBeenCalledExactlyOnceWith(animalId);
+      expect(send).toHaveBeenCalledTimes(scenario === 'nuevo rechazo' ? 1 : 0);
+    }
+  );
+
+  it.each([false, true])('conserva la evidencia remota de una baja de movimiento con edición local pendiente %s', async (pending) => {
+    const remoteId = crypto.randomUUID();
+    const animalId = crypto.randomUUID();
+    const origin = crypto.randomUUID();
+    const destination = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    const effective = '2026-10-02T10:00:00Z';
+    const removed = '2026-11-07T12:30:00Z';
+    const localPayload = { idAnimal: animalId, fecha: '2026-10-02T20:00:00Z' };
+    if (pending) {
+      await db.movements.add({
+        id: remoteId, remoteId, cattleId: animalId, ranchId: RANCH_ID,
+        tipo: 'CambioInterno', fecha: localPayload.fecha, createdAt: effective, updatedAt: removed,
+        motivo: 'Edición local pendiente', syncStatus: 'pending', serverVersion: 1
+      });
+      await db.outbox.add(OutboxRepository.createOperationRecord({
+        idOperacion: operationId, idRancho: RANCH_ID, idEntidad: remoteId,
+        entidad: 'movements', tipoOperacion: 'UPDATE', versionBase: 1, payload: localPayload
+      }));
+    }
+
+    const response = {
+      entidad: 'movements' as const,
+      siguienteCursorOpaco: 'cursor-evidencia-movimiento',
+      hayMasPaginas: false,
+      cambios: [{
+        remoteId, operacion: 'DELETE' as const, versionServidor: 2,
+        eliminado: true, actualizadoEnServidor: removed,
+        datos: {
+          cattleId: animalId, ranchId: RANCH_ID, origenLotId: origin, destinoLotId: destination,
+          tipo: 'CambioInterno', fecha: effective, createdAt: effective, esTransicionAplicada: null
+        }
+      }]
+    };
+    const result = await SyncPullEngine.applyBatchAtomically({ entidad: 'movements', ranchId: RANCH_ID, response });
+
+    if (pending) {
+      expect(result.conflictCount).toBe(1);
+      expect(await db.movements.get(remoteId)).toMatchObject({ fecha: localPayload.fecha, syncStatus: 'conflict' });
+      expect(await db.outbox.get(operationId)).toMatchObject({ payload: localPayload, estado: 'conflict' });
+      expect((await db.syncConflicts.toArray())[0]).toMatchObject({ tipoConflicto: 'DELETED_ON_SERVER' });
+    } else {
+      expect(result.deletedCount).toBe(1);
+      expect(await db.movements.get(remoteId)).toMatchObject({
+        cattleId: animalId, origenLotId: origin, destinoLotId: destination, fecha: effective,
+        deletedAt: removed, esTransicionAplicada: null, syncStatus: 'synced', serverVersion: 2
+      });
+    }
   });
 
   it('cubre el ciclo completo con 2 dispositivos: offline -> Push -> confirmación + idempotencia -> Pull paginado -> actualización -> conflictos (VERSION_MISMATCH y DELETED_ON_SERVER) -> eliminaciones -> reintentos -> reconexión', async () => {

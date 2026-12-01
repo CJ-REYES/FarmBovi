@@ -181,7 +181,7 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task MembershipIfMatch_RejectsStaleRoleChangesAndRevocation_AndPreservesExistingClients()
+    public async Task MembershipIfMatch_RequiresSpecificVersion_AndRestorationRequiresConsent()
     {
         using var client = Client(_adminA);
         var path = $"/api/usuario-ranchos/{_membershipOperadorA}";
@@ -192,12 +192,29 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         var originalTag = Assert.IsType<EntityTagHeaderValue>(initialResponse.Headers.ETag);
         Assert.Equal($"\"{listed.VersionRegistro}\"", originalTag.Tag);
 
-        using var removal = await client.DeleteAsync(path);
-        Assert.Equal(HttpStatusCode.NoContent, removal.StatusCode);
         var edit = new UsuarioRanchoUpdateDto
         {
             IdUsuario = _operadorA, IdRancho = _ranchA, Rol = "Veterinario", Estado = "Activo"
         };
+        using var unversionedRevoke = await client.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.PreconditionRequired, unversionedRevoke.StatusCode);
+        using var wildcard = new HttpRequestMessage(HttpMethod.Delete, path);
+        wildcard.Headers.IfMatch.Add(EntityTagHeaderValue.Any);
+        using var wildcardResult = await client.SendAsync(wildcard);
+        Assert.Equal(HttpStatusCode.BadRequest, wildcardResult.StatusCode);
+        using var weakEdit = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(edit) };
+        weakEdit.Headers.IfMatch.Add(new EntityTagHeaderValue(originalTag.Tag, isWeak: true));
+        using var weakResult = await client.SendAsync(weakEdit);
+        Assert.Equal(HttpStatusCode.BadRequest, weakResult.StatusCode);
+        using var alternatives = new HttpRequestMessage(HttpMethod.Delete, path);
+        alternatives.Headers.IfMatch.Add(originalTag);
+        alternatives.Headers.IfMatch.Add(new EntityTagHeaderValue("\"99\""));
+        using var alternativesResult = await client.SendAsync(alternatives);
+        Assert.Equal(HttpStatusCode.BadRequest, alternativesResult.StatusCode);
+        using var removal = await client.ConditionalAsync(HttpMethod.Delete, path, listed.VersionRegistro);
+        Assert.Equal(HttpStatusCode.NoContent, removal.StatusCode);
+        using var unversionedEdit = await client.PutAsJsonAsync(path, edit);
+        Assert.Equal(HttpStatusCode.PreconditionRequired, unversionedEdit.StatusCode);
         using var staleEdit = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(edit) };
         staleEdit.Headers.IfMatch.Add(originalTag);
         using var staleEditResponse = await client.SendAsync(staleEdit);
@@ -210,11 +227,22 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         Assert.NotNull(removed.FechaBaja);
         Assert.Equal(listed.VersionRegistro + 1, removed.VersionRegistro);
 
+        using var unchanged = await client.ConditionalAsync(HttpMethod.Put, path, removed.VersionRegistro,
+            new { removed.IdUsuario, removed.IdRancho, removed.Rol, removed.Estado });
+        Assert.Equal(HttpStatusCode.NoContent, unchanged.StatusCode);
+        var sameRemoval = await client.GetFromJsonAsync<UsuarioRanchoResponseDto>(path);
+        Assert.Equal(removed.FechaBaja, sameRemoval!.FechaBaja);
+        Assert.Equal(removed.VersionRegistro, sameRemoval.VersionRegistro);
+
         var removedTag = Assert.IsType<EntityTagHeaderValue>(removedResponse.Headers.ETag);
         using var restore = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(edit) };
         restore.Headers.IfMatch.Add(removedTag);
         using var restoredResponse = await client.SendAsync(restore);
-        Assert.Equal(HttpStatusCode.NoContent, restoredResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, restoredResponse.StatusCode);
+        using var recipient = Client(_operadorA);
+        var code = await client.IssueInvitationAsync(_ranchA, _operadorA, "Veterinario");
+        using var accepted = await recipient.AcceptInvitationAsync(code);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
 
         using var staleRevoke = new HttpRequestMessage(HttpMethod.Delete, path);
         staleRevoke.Headers.IfMatch.Add(removedTag);
@@ -564,11 +592,11 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         var adminA = Client(_adminA);
 
         // 8a. DELETE del último Admin de Rancho A -> 409 Conflict
-        var delLastAdmin = await adminA.DeleteAsync($"/api/usuario-ranchos/{_membershipAdminA}");
+        var delLastAdmin = await adminA.ConditionalAsync(HttpMethod.Delete, $"/api/usuario-ranchos/{_membershipAdminA}", 1);
         Assert.Equal(HttpStatusCode.Conflict, delLastAdmin.StatusCode);
 
         // 8b. PUT degradando rol a Operador -> 409 Conflict
-        var demoteLastAdmin = await adminA.PutAsJsonAsync($"/api/usuario-ranchos/{_membershipAdminA}", new
+        var demoteLastAdmin = await adminA.ConditionalAsync(HttpMethod.Put, $"/api/usuario-ranchos/{_membershipAdminA}", 1, new
         {
             idUsuario = _adminA,
             idRancho = _ranchA,
@@ -578,7 +606,7 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, demoteLastAdmin.StatusCode);
 
         // 8c. PUT desactivando estado a Inactivo -> 409 Conflict
-        var deactivateLastAdmin = await adminA.PutAsJsonAsync($"/api/usuario-ranchos/{_membershipAdminA}", new
+        var deactivateLastAdmin = await adminA.ConditionalAsync(HttpMethod.Put, $"/api/usuario-ranchos/{_membershipAdminA}", 1, new
         {
             idUsuario = _adminA,
             idRancho = _ranchA,
@@ -595,7 +623,7 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         Assert.Null(adminMembershipDb.FechaBaja);
 
         // 8d. Cuando existe un segundo Admin activo (promovemos a _operadorA), sí permite degradar al primero
-        var promoteSecond = await adminA.PutAsJsonAsync($"/api/usuario-ranchos/{_membershipOperadorA}", new
+        var promoteSecond = await adminA.ConditionalAsync(HttpMethod.Put, $"/api/usuario-ranchos/{_membershipOperadorA}", 1, new
         {
             idUsuario = _operadorA,
             idRancho = _ranchA,
@@ -604,7 +632,7 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.NoContent, promoteSecond.StatusCode);
 
-        var demoteNowAllowed = await adminA.PutAsJsonAsync($"/api/usuario-ranchos/{_membershipAdminA}", new
+        var demoteNowAllowed = await adminA.ConditionalAsync(HttpMethod.Put, $"/api/usuario-ranchos/{_membershipAdminA}", 1, new
         {
             idUsuario = _adminA,
             idRancho = _ranchA,
@@ -634,7 +662,7 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, badRoleCreate.StatusCode);
 
         // 9b. Rol fuera del catálogo en PUT -> 400 BadRequest
-        var badRoleUpdate = await adminA.PutAsJsonAsync($"/api/usuario-ranchos/{_membershipOperadorA}", new
+        var badRoleUpdate = await adminA.ConditionalAsync(HttpMethod.Put, $"/api/usuario-ranchos/{_membershipOperadorA}", 1, new
         {
             idUsuario = _operadorA,
             idRancho = _ranchA,

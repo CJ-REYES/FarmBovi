@@ -114,16 +114,19 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
     {
         var id = dto.IdMovimiento ?? Guid.NewGuid();
 
-        var existing = await db.MovimientosAnimales.AsNoTracking().FirstOrDefaultAsync(m => m.IdMovimiento == id, ct);
-        if (existing is not null)
+        async Task<ActionResult<MovimientoAnimalResponseDto>> ReplayAsync(MovimientoAnimal existing)
         {
-            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.MovimientoAnimal, id, ct))
+            var userId = RanchAccessService.GetUserId(User);
+            if (!await access.CanWriteResourceAsync(userId, RanchResource.MovimientoAnimal, id, ct))
                 return this.IdentifierUnavailable();
 
-            return existing.EliminadoEn is null && MatchesMovimiento(existing, dto)
+            return existing.EliminadoEn is null && existing.IdAutor == userId && MatchesMovimiento(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un movimiento con el identificador proporcionado y contenido diferente o eliminado.");
         }
+
+        var existing = await db.MovimientosAnimales.AsNoTracking().FirstOrDefaultAsync(m => m.IdMovimiento == id, ct);
+        if (existing is not null) return await ReplayAsync(existing);
 
         var (authorId, authorError) = await validator.ResolveAuthorAsync(User, dto.IdAutor ?? Guid.Empty, ct);
         if (authorError is not null) return this.ValidationError(authorError, nameof(dto.IdAutor));
@@ -144,15 +147,23 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             VersionRegistro = 1
         };
 
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, movimiento.IdLoteOrigen, movimiento.IdLoteDestino);
+        await AnimalTraceability.LockAnimalAsync(db, movimiento.IdAnimal, ct);
+        var concurrent = await db.MovimientosAnimales.AsNoTracking().FirstOrDefaultAsync(m => m.IdMovimiento == id, ct);
+        if (concurrent is not null) return await ReplayAsync(concurrent);
+
         var (animal, validationError) = await validator.ValidateAndPrepareMovimientoAsync(movimiento, ct);
         if (validationError is not null || animal is null)
             return this.ValidationError(validationError ?? "No se pudo validar el movimiento.");
+        if (RanchAccessService.GetUserId(User) is not { } actor ||
+            !await access.CanWriteAsync(actor, animal.IdRancho, ct))
+            return this.ForbiddenProblem("No tiene autorización para mover animales en este rancho.");
 
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
-
-        AnimalTraceability.ApplyDeclaredMovement(animal, movimiento);
+        var transitionError = await AnimalTraceability.ApplyDeclaredMovementAsync(db, animal, movimiento, DateTime.UtcNow, ct);
+        if (transitionError is not null) return this.ValidationError(transitionError);
 
         db.MovimientosAnimales.Add(movimiento);
 
@@ -166,20 +177,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             if (tx is not null) await tx.RollbackAsync(ct);
 
             var collision = await db.MovimientosAnimales.AsNoTracking().FirstOrDefaultAsync(m => m.IdMovimiento == id, ct);
-            if (collision is not null)
-            {
-                var userId = RanchAccessService.GetUserId(User);
-                var collisionRanch = await access.RanchOfAnimalAsync(collision.IdAnimal, ct);
-                if (userId is { } uid && collisionRanch is { } ranchId &&
-                    await access.CanWriteAsync(uid, ranchId, ct))
-                {
-                    return collision.EliminadoEn is null && MatchesMovimiento(collision, dto)
-                        ? Ok(ToResponseDto(collision))
-                        : this.ConflictProblem("Ya existe un movimiento con el identificador proporcionado y contenido diferente o eliminado.");
-                }
-
-                return this.IdentifierUnavailable();
-            }
+            if (collision is not null) return await ReplayAsync(collision);
 
             return this.ConflictProblem("No se pudo registrar el movimiento; verifica las referencias.");
         }
@@ -201,8 +199,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
 
         if (item.EliminadoEn is not null)
             return this.ConflictProblem("No se puede actualizar un movimiento eliminado.");
-        if (item.IdPotreroOrigen.HasValue || item.IdPotreroDestino.HasValue)
-            return this.ForbiddenProblem("El historial de ubicación se registra desde el expediente.");
+        if (!AnimalTraceability.IsDocumentary(item))
+            return this.ForbiddenProblem(AnimalTraceability.ProtectedMovement, "MOVEMENT_HISTORY_PROTECTED");
 
         if (dto.EliminadoEn.HasValue)
             return this.ValidationError("Para eliminar un movimiento utiliza el endpoint DELETE.", nameof(dto.EliminadoEn));
@@ -226,7 +224,12 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             Motivo = dto.Motivo?.Trim(),
             IdAutor = authorId
         };
-        var (_, validationError) = await validator.ValidateAndPrepareMovimientoAsync(candidate, ct);
+        if (!AnimalTraceability.HasSameDocumentaryIdentity(item, candidate))
+            return this.ValidationError(AnimalTraceability.DocumentaryFields);
+        var animal = await db.Animales.AsNoTracking().SingleOrDefaultAsync(a => a.IdAnimal == item.IdAnimal, ct);
+        if (animal is null) return this.NotFoundProblem("El animal especificado no existe.");
+        var validationError = AnimalTraceability.ValidateDate(animal, candidate.Fecha, DateTime.UtcNow)
+            ?? AnimalTraceability.ValidateDocumentaryFields(candidate);
         if (validationError is not null) return this.ValidationError(validationError);
 
         item.IdLoteOrigen = candidate.IdLoteOrigen;
@@ -260,8 +263,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
     {
         var item = await db.MovimientosAnimales.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El movimiento de animal solicitado no existe.");
-        if (item.IdPotreroOrigen.HasValue || item.IdPotreroDestino.HasValue)
-            return this.ForbiddenProblem("Los movimientos de ubicación del expediente no admiten eliminación.");
+        if (!AnimalTraceability.IsDocumentary(item))
+            return this.ForbiddenProblem(AnimalTraceability.ProtectedMovement, "MOVEMENT_HISTORY_PROTECTED");
 
         if (item.EliminadoEn is null)
         {
@@ -295,6 +298,13 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         var (authorId, authorError) = await validator.ResolveAuthorAsync(User, Guid.Empty, ct);
         if (authorError is not null) return this.ValidationError(authorError);
 
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, dto.IdLoteDestino);
+        await AnimalTraceability.LockPasturesAsync(db, ct, dto.IdPotreroDestino);
+        await AnimalTraceability.LockAnimalAsync(db, dto.IdAnimal, ct);
+
         var animal = await db.Animales.FirstOrDefaultAsync(
             a => a.IdAnimal == dto.IdAnimal && a.EliminadoEn == null, ct);
         if (animal is null)
@@ -310,8 +320,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 "Se requieren privilegios de administrador activo tanto en el rancho de origen como en el rancho de destino para trasladar ganado entre ranchos.");
         }
 
-        if (animal.Estado.Equals("Vendido", StringComparison.OrdinalIgnoreCase) ||
-            animal.Estado.Equals("Baja", StringComparison.OrdinalIgnoreCase))
+        if (!AnimalTraceability.IsActive(animal))
         {
             return this.ValidationError($"No se puede trasladar un animal con estado '{animal.Estado}'.", nameof(dto.IdAnimal));
         }
@@ -337,14 +346,12 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
 
         var ahora = DateTime.UtcNow;
         var fecha = dto.Fecha.HasValue ? ApiProblemResults.EnsureUtc(dto.Fecha.Value) : ahora;
+        var dateError = await AnimalTraceability.ValidateTransitionDateAsync(db, animal, fecha, ahora, ct);
+        if (dateError is not null) return this.ValidationError(dateError, nameof(dto.Fecha));
         var pastureError = await ValidateDestinationPastureAsync(dto.IdPotreroDestino, dto.IdRanchoDestino, ct);
         if (pastureError is not null) return pastureError;
         var loteOrigenId = animal.IdLote;
         var potreroOrigenId = animal.IdPotrero;
-
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
 
         animal.IdRancho = ranchoDestino.IdRancho;
         animal.IdLote = dto.IdLoteDestino;
@@ -358,11 +365,9 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         var recordatoriosAnimal = await db.Recordatorios
             .Where(r => r.IdAnimal == animal.IdAnimal && r.EliminadoEn == null && r.IdRancho == ranchoOrigen.IdRancho)
             .ToListAsync(ct);
+        PublishTransferredHistory(recordatoriosAnimal, ranchoOrigen.IdRancho, authorId, ahora);
         foreach (var rec in recordatoriosAnimal)
-        {
             rec.IdRancho = ranchoDestino.IdRancho;
-            rec.VersionRegistro++;
-        }
 
         var archivosAnimal = await db.ArchivosMultimedia
             .Where(m => m.IdAnimal == animal.IdAnimal && m.EliminadoEn == null && m.IdRancho == ranchoOrigen.IdRancho)
@@ -386,6 +391,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             IdPotreroOrigen = potreroOrigenId,
             IdPotreroDestino = dto.IdPotreroDestino,
             Tipo = "Traslado",
+            EsTransicionAplicada = true,
             Fecha = fecha,
             OrigenExterno = $"Rancho: {ranchoOrigen.Nombre}",
             DestinoExterno = $"Rancho: {ranchoDestino.Nombre}",
@@ -450,6 +456,12 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             ? "ReubicarAnimalesEnLoteDestino"
             : "MoverLoteCompleto";
 
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, dto.IdLote, dto.IdLoteDestino);
+        await AnimalTraceability.LockPasturesAsync(db, ct, dto.IdPotreroDestino);
+
         var lote = await db.Lotes.FirstOrDefaultAsync(
             l => l.IdLote == dto.IdLote && l.EliminadoEn == null, ct);
         if (lote is null)
@@ -472,9 +484,18 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         if (ranchoOrigen is null || ranchoDestino is null)
             return this.NotFoundProblem("El rancho de origen o destino no existe o fue eliminado.");
 
+        if (db.Database.IsRelational())
+        {
+            await db.Database.SqlQuery<Guid>(
+                $"SELECT `IdAnimal` AS `Value` FROM `Animal` WHERE `IdLote` = {lote.IdLote.ToString("D")} AND `IdRancho` = {lote.IdRancho.ToString("D")} AND `EliminadoEn` IS NULL ORDER BY `IdAnimal` FOR UPDATE")
+                .ToListAsync(ct);
+        }
+
         var animalesEnLote = await db.Animales
-            .Where(a => a.IdLote == lote.IdLote && a.EliminadoEn == null)
+            .Where(a => a.IdLote == lote.IdLote && a.IdRancho == lote.IdRancho && a.EliminadoEn == null)
             .ToListAsync(ct);
+        if (animalesEnLote.Any(animal => !AnimalTraceability.IsActive(animal)))
+            return this.ValidationError("El lote contiene animales con una salida administrativa que deben revisarse antes del traslado.");
 
         if (modoNormalizado == "MoverLoteCompleto")
         {
@@ -515,10 +536,11 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         var ahora = DateTime.UtcNow;
         var fecha = dto.Fecha.HasValue ? ApiProblemResults.EnsureUtc(dto.Fecha.Value) : ahora;
         var targetLotId = modoNormalizado == "MoverLoteCompleto" ? lote.IdLote : dto.IdLoteDestino;
-
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
+        var affectedIds = animalesEnLote.Select(animal => animal.IdAnimal).ToArray();
+        if (fecha > ahora || animalesEnLote.Any(animal => AnimalTraceability.ValidateDate(animal, fecha, ahora) is not null) ||
+            await AnimalTraceability.LocationChronology(db).AnyAsync(m =>
+                affectedIds.Contains(m.IdAnimal) && m.Fecha > fecha, ct))
+            return this.ValidationError("La fecha del traslado debe ser compatible con el historial de los animales.", nameof(dto.Fecha));
 
         Lote? movedLot = null;
         if (modoNormalizado == "MoverLoteCompleto")
@@ -533,11 +555,14 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             var recordatoriosLote = await db.Recordatorios
                 .Where(r => r.IdLote == lote.IdLote && r.EliminadoEn == null && r.IdRancho == ranchoOrigen.IdRancho)
                 .ToListAsync(ct);
+            PublishTransferredHistory(recordatoriosLote, ranchoOrigen.IdRancho, authorId, ahora);
             foreach (var rec in recordatoriosLote)
-            {
                 rec.IdRancho = ranchoDestino.IdRancho;
-                rec.VersionRegistro++;
-            }
+
+            var dietasDelLote = await db.Alimentaciones
+                .Where(f => f.IdLote == lote.IdLote && f.EliminadoEn == null)
+                .ToListAsync(ct);
+            PublishTransferredHistory(dietasDelLote, ranchoOrigen.IdRancho, authorId, ahora);
         }
 
         var animalIdList = animalesEnLote.Select(a => a.IdAnimal).ToList();
@@ -547,11 +572,9 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 .Where(r => r.IdAnimal != null && animalIdList.Contains(r.IdAnimal.Value) &&
                             r.EliminadoEn == null && r.IdRancho == ranchoOrigen.IdRancho)
                 .ToListAsync(ct);
+            PublishTransferredHistory(recordatoriosAnimales, ranchoOrigen.IdRancho, authorId, ahora);
             foreach (var rec in recordatoriosAnimales)
-            {
                 rec.IdRancho = ranchoDestino.IdRancho;
-                rec.VersionRegistro++;
-            }
 
             var archivosAnimales = await db.ArchivosMultimedia
                 .Where(m => m.IdAnimal != null && animalIdList.Contains(m.IdAnimal.Value) &&
@@ -596,6 +619,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
                 IdPotreroOrigen = potreroOrigen,
                 IdPotreroDestino = dto.IdPotreroDestino,
                 Tipo = "Traslado",
+                EsTransicionAplicada = true,
                 Fecha = fecha,
                 OrigenExterno = $"Rancho: {ranchoOrigen.Nombre}",
                 DestinoExterno = $"Rancho: {ranchoDestino.Nombre}",
@@ -663,22 +687,8 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
     {
         if (animalIds.Length == 0) return;
 
-        // Estas entidades pertenecen al expediente por clave foránea. Actualizar su versión
-        // publica la instantánea en el ámbito actual y el retiro en el anterior en la misma transacción.
-        void RecordTransfer<T>(IEnumerable<T> records) where T : class
-        {
-            foreach (var record in records)
-            {
-                var entry = db.Entry(record);
-                var primaryKey = entry.Metadata.FindPrimaryKey()!.Properties[0].Name;
-                var recordId = entry.Property<Guid>(primaryKey).CurrentValue;
-                var version = entry.Property<long>("VersionRegistro");
-                var sourceSnapshot = JsonSerializer.Serialize(record, HistoryJson);
-                version.CurrentValue++;
-                RegistrarRetiroDeRancho(entry.Metadata.ClrType.Name, recordId, version.CurrentValue,
-                    previousRanch, authorId, now, sourceSnapshot);
-            }
-        }
+        void RecordTransfer<T>(IEnumerable<T> records) where T : class =>
+            PublishTransferredHistory(records, previousRanch, authorId, now);
 
         RecordTransfer(await db.MovimientosAnimales
             .Where(m => animalIds.Contains(m.IdAnimal) && m.EliminadoEn == null).ToListAsync(ct));
@@ -695,6 +705,22 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
             .Where(h => animalIds.Contains(h.IdAnimal) && h.EliminadoEn == null).ToListAsync(ct));
     }
 
+    private void PublishTransferredHistory<T>(IEnumerable<T> records, Guid previousRanch, Guid authorId, DateTime now)
+        where T : class
+    {
+        foreach (var record in records)
+        {
+            var entry = db.Entry(record);
+            var primaryKey = entry.Metadata.FindPrimaryKey()!.Properties[0].Name;
+            var recordId = entry.Property<Guid>(primaryKey).CurrentValue;
+            var version = entry.Property<long>("VersionRegistro");
+            var sourceSnapshot = JsonSerializer.Serialize(record, HistoryJson);
+            version.CurrentValue++;
+            RegistrarRetiroDeRancho(entry.Metadata.ClrType.Name, recordId, version.CurrentValue,
+                previousRanch, authorId, now, sourceSnapshot);
+        }
+    }
+
     private async Task<ActionResult?> ValidateDestinationPastureAsync(Guid? pastureId, Guid ranchId, CancellationToken ct)
     {
         var error = await validator.ValidateAnimalPastureAsync(new Animal { IdRancho = ranchId, IdPotrero = pastureId }, ct);
@@ -703,9 +729,7 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
 
     private static bool MatchesMovimiento(MovimientoAnimal existing, MovimientoAnimalCreateDto dto) =>
         existing.IdAnimal == dto.IdAnimal &&
-        (existing.IdLoteOrigen == dto.IdLoteOrigen || dto.IdLoteOrigen is null &&
-            (existing.Tipo.Equals("Venta", StringComparison.OrdinalIgnoreCase) ||
-             existing.Tipo.Equals("Baja", StringComparison.OrdinalIgnoreCase))) &&
+        (dto.IdLoteOrigen is null || existing.IdLoteOrigen == dto.IdLoteOrigen) &&
         existing.IdLoteDestino == dto.IdLoteDestino &&
         ApiProblemResults.SameText(existing.Tipo, dto.Tipo) &&
         ApiProblemResults.SameUtcInstant(existing.Fecha, dto.Fecha) &&
@@ -722,13 +746,14 @@ public sealed class MovimientoAnimalController(FarmDbContext db, FarmDomainValid
         IdPotreroOrigen = m.IdPotreroOrigen,
         IdPotreroDestino = m.IdPotreroDestino,
         Tipo = m.Tipo,
-        Fecha = m.Fecha,
+        Fecha = ApiProblemResults.EnsureUtc(m.Fecha),
         OrigenExterno = m.OrigenExterno,
         DestinoExterno = m.DestinoExterno,
         Motivo = m.Motivo,
         IdAutor = m.IdAutor,
         CreadoEn = m.CreadoEn,
         VersionRegistro = m.VersionRegistro,
+        EsTransicionAplicada = m.EsTransicionAplicada,
         EliminadoEn = m.EliminadoEn
     };
 }

@@ -809,7 +809,7 @@ export default function TraceabilityPage() {
                           >
                             <Eye size={17} />
                           </button>
-                          {!mov.deletedAt && !mov.idPotreroOrigen && !mov.idPotreroDestino && (
+                          {!mov.deletedAt && mov.esTransicionAplicada === false && (
                             <>
                               <button
                                 type="button"
@@ -946,7 +946,7 @@ export default function TraceabilityPage() {
                   <Filter size={13} /> Filtrar historial de este animal
                 </button>
 
-                {!selectedMovement.deletedAt && !selectedMovement.idPotreroOrigen && !selectedMovement.idPotreroDestino && (
+                {!selectedMovement.deletedAt && selectedMovement.esTransicionAplicada === false && (
                   <div className="flex gap-2">
                     <button
                       type="button"

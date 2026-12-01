@@ -114,7 +114,8 @@ public sealed partial class MembershipMutationIntegrationTests
             await AssertProblemCodeAsync(prematureRemoval, "LAST_ACTIVE_RANCH_ADMIN");
             Assert.Equal(incumbent.IdUsuario, Assert.Single(await EffectiveAdminIdsAsync(db, firstRanch.IdRancho)));
 
-            using var promote = await incumbentClient.PutAsJsonAsync($"/api/usuario-ranchos/{replacementMembership.IdUsuarioRancho}",
+            using var promote = await incumbentClient.ConditionalAsync(HttpMethod.Put,
+                $"/api/usuario-ranchos/{replacementMembership.IdUsuarioRancho}", replacementMembership.VersionRegistro,
                 new { replacementMembership.IdUsuario, replacementMembership.IdRancho, Rol = "Admin", Estado = "Activo" });
             Assert.Equal(HttpStatusCode.NoContent, promote.StatusCode);
             var requests = new AdministrationLockRequests("Usuario");
@@ -300,9 +301,9 @@ public sealed partial class MembershipMutationIntegrationTests
     {
         var url = $"/api/usuario-ranchos/{membership.IdUsuarioRancho}";
         if (change == MembershipChange.Remove)
-            return client.DeleteAsync(url);
+            return client.ConditionalAsync(HttpMethod.Delete, url, membership.VersionRegistro);
 
-        return client.PutAsJsonAsync(url, new
+        return client.ConditionalAsync(HttpMethod.Put, url, membership.VersionRegistro, new
         {
             membership.IdUsuario,
             membership.IdRancho,

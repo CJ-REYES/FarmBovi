@@ -191,7 +191,7 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
       idLoteOrigen: LOT_A1,
       idLoteDestino: LOT_A2,
       tipo: 'CambioInterno',
-      fecha: '2026-03-10T08:30:00',
+      fecha: new Date('2026-03-10T08:30').toISOString(),
       origenExterno: null,
       destinoExterno: null,
       motivo: 'Rotación de potrero'
@@ -320,7 +320,9 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
   });
 
   it('mantiene inmutable idAnimal al editar, gestiona conflicto 409 y permite borrado lógico conservando auditoría', async () => {
-    const created = await MovementService.create(makeMove());
+    const created = await MovementService.create(makeMove({
+      tipo: 'Traslado', idLoteDestino: null, destinoExterno: 'Exhibición temporal'
+    }));
 
     await db.movements.update(created.movement.id, {
       syncStatus: 'synced',
@@ -346,7 +348,7 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
           estadoServidor: {
             idMovimiento: created.movement.id,
             idAnimal: ANIMAL_1,
-            tipo: 'CambioInterno',
+            tipo: 'Traslado',
             motivo: 'Motivo remoto v4'
           }
         }),
@@ -358,17 +360,17 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
     try {
       const updated = await MovementService.update(created.movement.id, {
         idAnimal: ANIMAL_2, // Debe ignorarse por inmutabilidad
-        tipo: 'CambioInterno',
+        tipo: 'Traslado',
         fecha: '2026-03-10T09:00',
         idLoteOrigen: LOT_A1,
         idLoteDestino: LOT_A3,
         origenExterno: null,
-        destinoExterno: null,
-        motivo: 'Ajuste de potrero destino'
+        destinoExterno: 'Exposición regional actualizada',
+        motivo: 'Corrección de la nota documental'
       });
 
       expect(updated.movement.idAnimal).toBe(ANIMAL_1);
-      expect(updated.movement.idLoteDestino).toBe(LOT_A3);
+      expect(updated.movement.idLoteDestino).toBeNull();
       expect(updated.movement.syncStatus).toBe('conflict');
 
       const conflicts = await ConflictRepository.getPendingConflicts();
@@ -389,6 +391,15 @@ describe('MovementService — CRUD offline-first, cronología y sincronización 
     const withDeleted = await MovementService.getAll({ includeDeleted: true });
     expect(withDeleted.data).toHaveLength(1);
     expect(withDeleted.data[0].deletedAt).toBeTruthy();
+  });
+
+  it('conserva los hechos de una transición y su intención original en Outbox', async () => {
+    const created = await MovementService.create(makeMove());
+    await expect(MovementService.update(created.movement.id, makeMove({ motivo: 'Cambio posterior' })))
+      .rejects.toThrow(/historial aplicado/i);
+    await expect(MovementService.deactivate(created.movement.id)).rejects.toThrow(/historial aplicado/i);
+    expect(await db.outbox.count()).toBe(1);
+    expect(await db.movements.get(created.movement.id)).toMatchObject({ deletedAt: null });
   });
 
   it('hidrata desde GET /api/movimientos-animales y hace fallback limpio a IndexedDB ante error 401', async () => {

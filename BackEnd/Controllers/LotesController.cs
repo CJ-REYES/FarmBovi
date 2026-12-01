@@ -166,10 +166,16 @@ public sealed class LotesController(FarmDbContext db, FarmDomainValidationServic
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    public async Task<IActionResult> Delete(Guid id, [FromServices] RanchAccessService access, CancellationToken ct)
     {
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, id);
         var item = await db.Lotes.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El lote solicitado no existe.");
+        if (RanchAccessService.GetUserId(User) is not { } actor || !await access.CanWriteAsync(actor, item.IdRancho, ct))
+            return this.ForbiddenProblem("No tiene autorización para dar de baja lotes en este rancho.");
 
         var hasActiveAnimals = await db.Animales.AsNoTracking()
             .AnyAsync(a => a.IdLote == id && a.EliminadoEn == null, ct);
@@ -183,6 +189,7 @@ public sealed class LotesController(FarmDbContext db, FarmDomainValidationServic
             await db.SaveChangesAsync(ct);
         }
 
+        if (tx is not null) await tx.CommitAsync(ct);
         return NoContent();
     }
 

@@ -474,6 +474,44 @@ describe('ReportsService — Cálculos reales, filtros y exportación', () => {
     expect(incomplete.alimentacion.registrosSinPertenenciaDemostrada).toBe(4);
   });
 
+  it.each(['incomplete', 'removed'] as const)(
+    'preserva la ración anterior con historial %s y conserva los totales de lote', (scenario) => {
+      const dataset = buildFixtureDataset();
+      const animal = dataset.cattle[0];
+      const change = dataset.movements[0];
+      const sample = dataset.feedingRecords[0];
+      const entry = {
+        ...change, id: 'm-entry', idMovimiento: 'm-entry', tipo: 'Alta' as const,
+        fecha: animal.fechaIngreso, idLoteOrigen: null, idLoteDestino: LOT_SUR
+      };
+      dataset.movements = [entry];
+      if (scenario === 'incomplete') {
+        animal.idLote = LOT_SUR;
+        dataset.movements.push({ ...change, idLoteDestino: null });
+      } else {
+        dataset.deletedMovements = [{ ...change, deletedAt: '2026-10-07T12:00:00Z', versionRegistro: 2 }];
+      }
+      dataset.feedingRecords = [
+        { ...sample, id: 'before-admission', idLote: LOT_SUR, inicio: '2024-01-08T12:00:00Z' },
+        { ...sample, id: 'origin-before', idLote: LOT_SUR, inicio: '2026-10-04T12:00:00Z' },
+        { ...sample, id: 'origin-after', idLote: LOT_SUR, inicio: '2026-10-06T12:00:00Z' },
+        { ...sample, id: 'destination-after', idLote: LOT_NORTE, inicio: '2026-10-06T12:00:00Z' },
+        { ...sample, id: 'another-ranch', idLote: 'another-lot', idRancho: 'another-ranch', inicio: '2026-10-06T12:00:00Z' }
+      ];
+
+      const filters = { ...INITIAL_REPORT_FILTERS, animalId: ANIMAL_VACA };
+      const reports = ReportsService.computeReports(dataset, filters, REF_DATE);
+      expect(reports.filteredFeeding.map((item) => item.id)).toEqual(['origin-before']);
+      expect(reports.alimentacion.registrosSinPertenenciaDemostrada).toBe(2);
+      expect(reports.filteredMovements.map((item) => item.id)).toEqual(
+        scenario === 'removed' ? [entry.id] : [entry.id, change.id]
+      );
+      expect(buildReportCsv('resumen', reports, filters).content).toContain('"Registros sin pertenencia demostrada","2"');
+      expect(ReportsService.computeReports(dataset, { ...INITIAL_REPORT_FILTERS, loteId: LOT_SUR }, REF_DATE)
+        .filteredFeeding.map((item) => item.id)).toEqual(['before-admission', 'origin-before', 'origin-after']);
+    }
+  );
+
   it('clasifica categorías zootécnicas de forma determinística según sexo y fechaNacimiento', () => {
     expect(classifyAnimalCategory({ sexo: 'Hembra', fechaNacimiento: '2023-01-01' }, REF_DATE)).toBe(
       'Vaca'

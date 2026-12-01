@@ -32,7 +32,8 @@ export interface MovementFormModalProps {
 }
 
 function toDatetimeLocalValue(iso?: string): string {
-  const date = iso ? new Date(iso) : new Date();
+  const serverInstant = iso && /^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(iso) ? `${iso}Z` : iso;
+  const date = serverInstant ? new Date(serverInstant) : new Date();
   if (Number.isNaN(date.getTime())) {
     return toDatetimeLocalValue();
   }
@@ -49,7 +50,7 @@ function getMovementTypeHelp(tipo: MovementType): string {
     case 'Alta':
       return 'Registra el ingreso del animal al rancho o a un lote inicial.';
     case 'Traslado':
-      return 'Registra el traslado hacia un destino externo. Usa Trasladar entre Ranchos para movimientos entre tus ranchos.';
+      return 'Registra un traslado de lote dentro del rancho o documenta un destino externo. Para mover el expediente a otro rancho, usa Trasladar entre ranchos.';
     case 'Venta':
       return 'Registra la salida comercial del animal y actualiza su estado a Vendido.';
     case 'Baja':
@@ -76,8 +77,8 @@ export default function MovementFormModal({
         idAnimal: initialMovement.idAnimal,
         tipo: initialMovement.tipo,
         fecha: toDatetimeLocalValue(initialMovement.fecha),
-        idLoteOrigen: initialMovement.idLoteOrigen,
-        idLoteDestino: initialMovement.idLoteDestino,
+        idLoteOrigen: initialMovement.idLoteOrigen ?? null,
+        idLoteDestino: initialMovement.idLoteDestino ?? null,
         origenExterno: initialMovement.origenExterno,
         destinoExterno: initialMovement.destinoExterno,
         motivo: initialMovement.motivo
@@ -210,7 +211,15 @@ export default function MovementFormModal({
     setFieldErrors({});
 
     try {
-      await onSubmit(formData);
+      const now = new Date();
+      let fecha = formData.fecha;
+      if (initialMovement && fecha === toDatetimeLocalValue(initialMovement.fecha)) {
+        const raw = initialMovement.fecha;
+        fecha = /^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(raw) ? `${raw}Z` : raw;
+      } else if (!isEditMode && fecha === toDatetimeLocalValue(now.toISOString())) {
+        fecha = now.toISOString();
+      }
+      await onSubmit({ ...formData, fecha });
       onClose();
     } catch (err) {
       if (err instanceof MovementValidationError) {
@@ -235,7 +244,7 @@ export default function MovementFormModal({
     formData.tipo === 'Traslado';
   const showExternalDestination = formData.tipo === 'Traslado' || formData.tipo === 'Venta';
 
-  const destinationLots = formData.tipo === 'Traslado' ? lots : sameRanchLots;
+  const destinationLots = sameRanchLots;
 
   return (
     <ModalOverlay
@@ -319,6 +328,7 @@ export default function MovementFormModal({
               <select
                 id="movement-tipo"
                 name="tipo"
+                disabled={isEditMode}
                 required
                 value={formData.tipo}
                 onChange={(e) => handleTipoChange(e.target.value as MovementType)}
@@ -384,6 +394,7 @@ export default function MovementFormModal({
                 <select
                   id="movement-origen-lote"
                   name="idLoteOrigen"
+                  disabled={isEditMode}
                   value={formData.idLoteOrigen ?? ''}
                   onChange={(e) => {
                     setFormData((prev) => ({
@@ -458,6 +469,7 @@ export default function MovementFormModal({
                 <select
                   id="movement-destino-lote"
                   name="idLoteDestino"
+                  disabled={isEditMode}
                   required={formData.tipo === 'CambioInterno'}
                   value={formData.idLoteDestino ?? ''}
                   onChange={(e) => {

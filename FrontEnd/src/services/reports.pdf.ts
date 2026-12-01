@@ -979,10 +979,13 @@ function drawVectorHorizontalBarChart(
 }
 
 function feedingQuantitiesNote(summary: FeedingReportSummary): string {
-  const units = summary.cantidadesPorUnidad.map(({ unidad, cantidad }) => `${cantidad} ${unidad ?? '(unidad desconocida)'}`);
-  if (summary.registrosSinPertenenciaDemostrada > 0)
-    units.push(`${summary.registrosSinPertenenciaDemostrada} reg. sin evidencia de lote`);
-  return units.join(' | ');
+  const notes: string[] = [];
+  if (summary.registrosSinPertenenciaDemostrada > 0) {
+    notes.push(`${summary.registrosSinPertenenciaDemostrada} reg. sin evidencia de lote`);
+  }
+  return notes.concat(summary.cantidadesPorUnidad.map(
+    ({ unidad, cantidad }) => `${cantidad} ${unidad ?? '(unidad desconocida)'}`
+  )).join(' | ');
 }
 
 function drawVectorGenealogyBox(
@@ -1355,7 +1358,7 @@ async function renderIndividualAnimalPage(
       title: 'Alimentacion y Raciones',
       badge: `${animalReports.alimentacion.totalActividades} reg.`,
       barColor: COLORS.emerald,
-      emptyText: 'Sin actividades de alimentacion registradas para este bovino o su potrero.',
+      emptyText: 'Sin actividades de alimentacion acreditadas para este bovino.',
       maxBars: 4,
       footerNote: feedingQuantitiesNote(animalReports.alimentacion)
     }

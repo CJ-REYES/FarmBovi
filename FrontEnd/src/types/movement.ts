@@ -35,6 +35,7 @@ export interface BackendMovimientoAnimalDto {
   origenExterno: string | null;
   destinoExterno: string | null;
   motivo: string | null;
+  esTransicionAplicada?: boolean | null;
   idAutor?: string;
   creadoEn?: string;
   versionRegistro?: number;
@@ -74,10 +75,11 @@ export interface Movement {
   remoteId?: string | number | null;
   idRancho: string;
   idAnimal: string;
-  idLoteOrigen: string | null;
-  idLoteDestino: string | null;
+  idLoteOrigen?: string | null;
+  idLoteDestino?: string | null;
   idPotreroOrigen?: string | null;
   idPotreroDestino?: string | null;
+  esTransicionAplicada?: boolean | null;
   tipo: MovementType;
   fecha: string;
   origenExterno: string | null;

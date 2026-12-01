@@ -158,14 +158,12 @@ export function validateMovementInput(
     errors.fecha = 'La fecha ingresada no tiene un formato válido.';
   } else {
     const now = context.now ?? new Date();
-    const endOfToday = new Date(now);
-    endOfToday.setHours(23, 59, 59, 999);
-    if (parsedFecha.getTime() > endOfToday.getTime()) {
+    if (parsedFecha.getTime() > now.getTime()) {
       errors.fecha = 'La fecha del movimiento no puede estar en el futuro.';
-    } else if (selectedAnimal?.fechaNacimiento) {
-      const birthDate = new Date(`${selectedAnimal.fechaNacimiento.slice(0, 10)}T00:00:00`);
-      if (!Number.isNaN(birthDate.getTime()) && parsedFecha.getTime() < birthDate.getTime()) {
-        errors.fecha = 'La fecha del movimiento no puede ser anterior a la fecha de nacimiento del animal.';
+    } else if (selectedAnimal) {
+      const dateFloor = selectedAnimal.fechaIngreso || selectedAnimal.fechaNacimiento;
+      if (dateFloor && parsedFecha.getTime() < Date.parse(dateFloor.slice(0, 10))) {
+        errors.fecha = 'La fecha del movimiento no puede ser anterior al ingreso del animal.';
       }
     }
   }
@@ -177,12 +175,12 @@ export function validateMovementInput(
   if (idLoteOrigen) {
     if (!isValidGuid(idLoteOrigen)) {
       errors.idLoteOrigen = 'El identificador del lote de origen no es un UUID válido.';
-    } else if (context.lots) {
+    } else if (context.lots && !context.isEditMode) {
       origenLot = context.lots.find((l) => l.id === idLoteOrigen);
       if (!origenLot) {
         errors.idLoteOrigen = 'El lote de origen seleccionado no existe o fue desactivado.';
       } else if (
-        tipo === 'CambioInterno' &&
+        !context.isEditMode &&
         selectedAnimal &&
         origenLot.idRancho &&
         origenLot.idRancho !== selectedAnimal.idRancho
@@ -195,12 +193,12 @@ export function validateMovementInput(
   if (idLoteDestino) {
     if (!isValidGuid(idLoteDestino)) {
       errors.idLoteDestino = 'El identificador del lote de destino no es un UUID válido.';
-    } else if (context.lots) {
+    } else if (context.lots && !context.isEditMode) {
       destinoLot = context.lots.find((l) => l.id === idLoteDestino);
       if (!destinoLot) {
         errors.idLoteDestino = 'El lote de destino seleccionado no existe o fue desactivado.';
       } else if (
-        (tipo === 'Alta' || tipo === 'CambioInterno') &&
+        !context.isEditMode &&
         selectedAnimal &&
         destinoLot.idRancho &&
         destinoLot.idRancho !== selectedAnimal.idRancho
@@ -212,6 +210,9 @@ export function validateMovementInput(
   }
 
   // Regla Backend: origen y destino nunca pueden ser el mismo lote
+  if (!context.isEditMode && idLoteOrigen && selectedAnimal && idLoteOrigen !== selectedAnimal.idLote) {
+    errors.idLoteOrigen = 'El lote de origen debe coincidir con la asignación actual.';
+  }
   if (idLoteOrigen && idLoteDestino && idLoteOrigen === idLoteDestino) {
     errors.idLoteDestino = 'El lote de destino no puede ser igual al lote de origen.';
   }
@@ -232,12 +233,17 @@ export function validateMovementInput(
         'El animal ya se encuentra asignado a ese lote. Selecciona un destino diferente.';
     }
   } else if (tipo === 'Alta') {
-    if (!idLoteDestino && !origenExterno) {
+    if (!context.isEditMode && selectedAnimal?.estado === 'Activo' && selectedAnimal.idLote &&
+        idLoteDestino && idLoteDestino !== selectedAnimal.idLote) {
+      errors.idLoteDestino = 'Usa un cambio de lote para un animal que ya tiene una asignación.';
+    } else if (!idLoteDestino && !origenExterno) {
       errors.idLoteDestino =
         'Para registrar un Alta, indica el lote de destino o el origen externo del animal.';
     }
   } else if (tipo === 'Traslado') {
-    if (!idLoteDestino && !destinoExterno) {
+    if (!context.isEditMode && idLoteDestino && idLoteDestino === selectedAnimal?.idLote) {
+      errors.idLoteDestino = 'Selecciona un lote de destino distinto al lote actual.';
+    } else if (!idLoteDestino && !destinoExterno) {
       errors.destinoExterno =
         'Para registrar un Traslado, indica un lote de destino o un destino externo.';
     }

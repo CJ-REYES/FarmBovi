@@ -28,7 +28,7 @@ export async function loadAnimalHistory(animal: Cattle) {
   const id = animal.id;
   const [movements, weighings, health, treatments, individualDiet, reproduction, genealogy, descendants, photos] =
     await Promise.all([
-      MovementRepository.getByCattleId(id),
+      MovementRepository.getAllWithOptions({ cattleId: id, includeDeleted: true }),
       WeighingRepository.getByCattleId(id),
       HealthRepository.getByCattleId(id),
       TreatmentRepository.getAllWithOptions({ cattleId: id }),
@@ -39,16 +39,20 @@ export async function loadAnimalHistory(animal: Cattle) {
       MediaRepository.getByCattleId(id)
     ]);
   const lotHistory = buildAnimalLotHistory(movements.map((move) => ({
-    ...move, idLoteOrigen: move.origenLotId, idLoteDestino: move.destinoLotId
-  })), animal.fechaIngreso);
+    ...move,
+    idLoteOrigen: move.origenLotId,
+    idLoteDestino: move.destinoLotId,
+    versionRegistro: Number(move.serverVersion ?? 1)
+  })), animal);
   const [dietByLot, reminders] = await Promise.all([
     Promise.all(Array.from(lotHistory.lots, (lotId) => FeedingRepository.getByLotId(lotId))),
     AlertRepository.getByCattleId(id, animal.idRancho, treatments.filter((item) => item.ranchId === animal.idRancho)
       .flatMap((item) => typeof item.remoteId === 'string' && item.remoteId !== item.id ? [item.id, item.remoteId] : [item.id]))
   ]);
-  const recordedLotDiet = dietByLot.flat();
-  const lotDiet = recordedLotDiet.filter((feeding) => feeding.lotId && feeding.lotId === lotHistory.at(feeding.fecha));
-  const lotHistoryIncomplete = !lotHistory.hasEntry || recordedLotDiet.some((feeding) => lotHistory.at(feeding.fecha) === undefined);
+  const lotDiet = dietByLot.flat().filter((feeding) => (
+    (!feeding.ranchId || feeding.ranchId === animal.idRancho) && feeding.lotId === lotHistory.at(feeding.fecha)
+  ));
+  const visibleMovements = movements.filter((move) => !move.deletedAt);
 
   const event = (
     category: string,
@@ -64,7 +68,7 @@ export async function loadAnimalHistory(animal: Cattle) {
   });
 
   const events = [
-    ...movements.map((move) =>
+    ...visibleMovements.map((move) =>
       event('Movimiento', move, move.fecha, [
         MOVEMENT_TYPE_LABELS[move.tipo as MovementType] ?? move.tipo,
         move.motivo
@@ -103,7 +107,7 @@ export async function loadAnimalHistory(animal: Cattle) {
       summary: 'Fecha registrada en el expediente'
     });
   }
-  if (animal.fechaIngreso && !movements.some((move) => move.tipo === 'Alta')) {
+  if (animal.fechaIngreso && !visibleMovements.some((move) => move.tipo === 'Alta')) {
     events.push({
       key: 'ingreso',
       date: animal.fechaIngreso,
@@ -116,5 +120,5 @@ export async function loadAnimalHistory(animal: Cattle) {
   }
 
   events.sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.key.localeCompare(b.key));
-  return { events, genealogy, descendantsCount: descendants.length, photos, lotHistoryIncomplete };
+  return { events, genealogy, descendantsCount: descendants.length, photos, lotHistoryIncomplete: lotHistory.hasGaps };
 }

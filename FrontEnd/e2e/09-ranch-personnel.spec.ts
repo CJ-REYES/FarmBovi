@@ -22,7 +22,7 @@ test('una cuenta nueva acepta su invitación y el administrador controla solo su
   await page.getByRole('button', { name: `Administrar personal de ${admin.nombreRancho}` }).click();
   const panel = page.getByRole('dialog', { name: 'Personal del rancho' });
   const inviteForm = panel.getByRole('heading', { name: 'Agregar trabajador' }).locator('..');
-  await inviteForm.getByLabel('Correo del trabajador').fill(correo);
+  await inviteForm.getByLabel('Identificador de cuenta del trabajador').fill(idUsuario);
   await inviteForm.getByLabel('Rol').selectOption('Operador');
   await inviteForm.getByRole('button', { name: 'Generar invitación' }).click();
   await expect(panel.getByLabel('Código generado')).toHaveValue(/^[a-f0-9]{64}$/);
@@ -38,6 +38,8 @@ test('una cuenta nueva acepta su invitación y el administrador controla solo su
   try {
     const worker = await second.newPage();
     await loginViaUi(worker, correo, contrasena);
+    await worker.goto('/profile');
+    await expect(worker.getByLabel('Identificador de mi cuenta')).toHaveValue(idUsuario);
     await worker.goto('/ranches');
     await worker.getByText('Tengo una invitación', { exact: true }).click();
     await worker.getByLabel('Código de invitación').fill(code);
@@ -64,9 +66,26 @@ test('una cuenta nueva acepta su invitación y el administrador controla solo su
     await expect(revoked).toBeVisible();
     expect(membership()).toBe('Consulta\tInactivo\t3');
     await revoked.getByRole('button', { name: 'Restablecer acceso' }).click();
+    await expect(inviteForm.getByLabel('Identificador de cuenta del trabajador')).toHaveValue(idUsuario);
+    await expect(inviteForm.getByLabel('Rol')).toHaveValue('Consulta');
+    await inviteForm.getByRole('button', { name: 'Generar invitación' }).click();
+    const restoreCodeInput = panel.getByLabel('Código generado');
+    await expect(restoreCodeInput).toHaveValue(/^[a-f0-9]{64}$/);
+    const restoreCode = await restoreCodeInput.inputValue();
+    expect(restoreCode).not.toBe(code);
+    expect(membership()).toBe('Consulta\tInactivo\t3');
+
+    await worker.goto('/ranches');
+    await worker.getByText('Tengo una invitación', { exact: true }).click();
+    await worker.getByLabel('Código de invitación').fill(restoreCode);
+    await worker.getByRole('button', { name: 'Consultar invitación' }).click();
+    await worker.getByRole('button', { name: 'Aceptar acceso al rancho' }).click();
+    await expect(worker.getByText('Invitación aceptada.')).toBeVisible();
+    await panel.getByRole('button', { name: 'Cerrar', exact: true }).click();
+    await page.getByRole('button', { name: `Administrar personal de ${admin.nombreRancho}` }).click();
     await expect(row.getByText('Activa · Consulta')).toBeVisible();
     expect(membership()).toBe('Consulta\tActivo\t4');
-    expect(queryIsolatedE2EDatabase(`SELECT COUNT(*) FROM InvitacionPersonalRancho WHERE IdAceptadaPor='${idUsuario}' AND AceptadaEn IS NOT NULL`)).toBe('1');
+    expect(queryIsolatedE2EDatabase(`SELECT COUNT(*) FROM InvitacionPersonalRancho WHERE IdDestinatario='${idUsuario}' AND IdAceptadaPor='${idUsuario}' AND AceptadaEn IS NOT NULL`)).toBe('2');
   } finally {
     await second.close();
   }

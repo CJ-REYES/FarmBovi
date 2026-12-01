@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.Models;
@@ -30,10 +32,13 @@ public sealed class RanchPersonnelApiTests
         using var workerClient = Client(api, worker);
         using var strangerClient = Client(api, stranger);
         var url = $"/api/personal-rancho/{ranch.IdRancho}/invitaciones";
-        using var created = await adminClient.PostAsJsonAsync(url, new { worker.Correo, Rol = "Operador" });
+        using var created = await adminClient.PostAsJsonAsync(url, new { IdDestinatario = worker.IdUsuario, Rol = "Operador" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        var code = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("codigo").GetString();
+        var invitation = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var code = invitation.GetProperty("codigo").GetString();
         Assert.False(string.IsNullOrWhiteSpace(code));
+        Assert.Equal(worker.IdUsuario, invitation.GetProperty("invitacion").GetProperty("idDestinatario").GetGuid());
+        Assert.Equal(JsonValueKind.Null, invitation.GetProperty("invitacion").GetProperty("correo").ValueKind);
 
         using var noAccessYet = await workerClient.GetAsync($"/api/ranchos/{ranch.IdRancho}");
         Assert.Equal(HttpStatusCode.NotFound, noAccessYet.StatusCode);
@@ -54,7 +59,8 @@ public sealed class RanchPersonnelApiTests
         Assert.Equal("Operador", member.Rol);
         Assert.Equal(1, member.VersionRegistro);
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/ranchos/{ranch.IdRancho}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await adminClient.DeleteAsync($"/api/usuario-ranchos/{member.IdUsuarioRancho}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await adminClient.ConditionalAsync(HttpMethod.Delete,
+            $"/api/usuario-ranchos/{member.IdUsuarioRancho}", member.VersionRegistro)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await workerClient.PostAsJsonAsync("/api/personal-rancho/invitaciones/aceptar", proof)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await workerClient.GetAsync($"/api/ranchos/{ranch.IdRancho}")).StatusCode);
         Assert.Equal(worker.Correo, (await db.Usuarios.AsNoTracking().SingleAsync(u => u.IdUsuario == worker.IdUsuario)).Correo);
@@ -77,7 +83,7 @@ public sealed class RanchPersonnelApiTests
         using var administrator = Client(api, admin);
         using var recipient = Client(api, worker);
         var url = $"/api/personal-rancho/{ranch.IdRancho}/invitaciones";
-        using var issued = await administrator.PostAsJsonAsync(url, new { worker.Correo, Rol = "Operador" });
+        using var issued = await administrator.PostAsJsonAsync(url, new { IdDestinatario = worker.IdUsuario, Rol = "Operador" });
         Assert.Equal(HttpStatusCode.Created, issued.StatusCode);
         var payload = await issued.Content.ReadFromJsonAsync<JsonElement>();
         var id = payload.GetProperty("invitacion").GetProperty("idInvitacion").GetGuid();
@@ -107,6 +113,63 @@ public sealed class RanchPersonnelApiTests
         var state = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
         Assert.False(await state.UsuarioRanchos.AnyAsync(row => row.IdUsuario == worker.IdUsuario));
         Assert.Null((await state.InvitacionesPersonalRancho.SingleAsync()).AceptadaEn);
+    }
+
+    [Fact]
+    public async Task InvitacionHistoricaSinUuid_SePuedeCancelarYSustituir_SinVincularPorCorreo()
+    {
+        using var api = new FarmBoviApiFactory();
+        var admin = NewUser();
+        var worker = NewUser();
+        var ranch = NewRanch(admin);
+        var legacyCode = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var legacy = new InvitacionPersonalRancho
+        {
+            IdRancho = ranch.IdRancho, IdEmisor = admin.IdUsuario, CorreoDestinatario = worker.Correo,
+            Rol = "Operador", CreadaEn = DateTime.UtcNow, ExpiraEn = DateTime.UtcNow.AddDays(3),
+            HashCodigo = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(legacyCode)))
+        };
+        await api.SeedAsync(db =>
+        {
+            db.AddRange(admin, worker, ranch, Membership(admin, ranch, "Admin"), legacy);
+            return Task.CompletedTask;
+        });
+        using var administrator = Client(api, admin);
+        using var recipient = Client(api, worker);
+        var url = $"/api/personal-rancho/{ranch.IdRancho}/invitaciones";
+
+        using var emailOnly = await administrator.PostAsJsonAsync(url, new { worker.Correo, Rol = "Operador" });
+        Assert.Equal(HttpStatusCode.BadRequest, emailOnly.StatusCode);
+        using var unknown = await administrator.PostAsJsonAsync(url, new { IdDestinatario = Guid.NewGuid(), Rol = "Operador" });
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        var pending = await administrator.GetFromJsonAsync<JsonElement[]>(url);
+        var historical = Assert.Single(pending!);
+        Assert.Equal(legacy.IdInvitacion, historical.GetProperty("idInvitacion").GetGuid());
+        Assert.Equal(JsonValueKind.Null, historical.GetProperty("idDestinatario").ValueKind);
+        using var legacyPreview = await recipient.PostAsJsonAsync("/api/personal-rancho/invitaciones/consultar", new { Codigo = legacyCode });
+        using var legacyAccept = await recipient.AcceptInvitationAsync(legacyCode);
+        Assert.Equal(HttpStatusCode.NotFound, legacyPreview.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, legacyAccept.StatusCode);
+        using var cancelled = await administrator.DeleteAsync($"{url}/{legacy.IdInvitacion}");
+        Assert.Equal(HttpStatusCode.NoContent, cancelled.StatusCode);
+
+        var issued = await administrator.IssueInvitationAsync(ranch.IdRancho, worker.IdUsuario, "Operador");
+        var newEmail = $"{Guid.NewGuid():N}@example.test";
+        await api.SeedAsync(async db =>
+        {
+            var account = await db.Usuarios.SingleAsync(user => user.IdUsuario == worker.IdUsuario);
+            account.Correo = newEmail;
+        });
+        using var accepted = await recipient.AcceptInvitationAsync(issued);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        await using var scope = api.Services.CreateAsyncScope();
+        var state = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+        var legacyStored = await state.InvitacionesPersonalRancho.SingleAsync(row => row.IdInvitacion == legacy.IdInvitacion);
+        Assert.Null(legacyStored.IdDestinatario);
+        Assert.Null(legacyStored.IdAceptadaPor);
+        Assert.NotNull(legacyStored.CanceladaEn);
+        Assert.Single(await state.UsuarioRanchos.Where(row => row.IdUsuario == worker.IdUsuario).ToListAsync());
+        Assert.Equal(newEmail, (await state.Usuarios.SingleAsync(row => row.IdUsuario == worker.IdUsuario)).Correo);
     }
 
     [Fact]

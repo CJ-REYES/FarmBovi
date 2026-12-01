@@ -51,7 +51,7 @@ public sealed partial class MembershipMutationIntegrationTests
             Assert.Equal(HttpStatusCode.Created, initialPush.StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/lotes/{lotInEast.IdRegistro}")).StatusCode);
 
-            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.PutAsJsonAsync(eastMembershipUrl,
+            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.ConditionalAsync(HttpMethod.Put, eastMembershipUrl, 1,
                 new { eastMembership.IdUsuario, eastMembership.IdRancho, Rol = "Consulta", Estado = "Activo" })).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.PostAsJsonAsync("/api/lotes",
                 new { eastMembership.IdRancho, Nombre = "Potrero Este", Estado = "Activo" })).StatusCode);
@@ -61,8 +61,8 @@ public sealed partial class MembershipMutationIntegrationTests
             Assert.Equal(HttpStatusCode.Forbidden, pushAsReader.StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync(eastPull)).StatusCode);
 
-            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.DeleteAsync(eastMembershipUrl)).StatusCode);
-            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.DeleteAsync(eastMembershipUrl)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.ConditionalAsync(HttpMethod.Delete, eastMembershipUrl, 2)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.ConditionalAsync(HttpMethod.Delete, eastMembershipUrl, 3)).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await workerClient.GetAsync($"/api/lotes/{lotInEast.IdRegistro}")).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync(eastPull)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync(westPull)).StatusCode);
@@ -89,16 +89,40 @@ public sealed partial class MembershipMutationIntegrationTests
                 eastMembership.IdUsuarioRancho, eastMembership.IdUsuario, eastMembership.IdRancho,
                 Rol = "Operador", Estado = "Activo"
             };
-            Assert.Equal(HttpStatusCode.Forbidden, (await eastClient.PostAsJsonAsync("/api/usuario-ranchos", reincorporation)).StatusCode);
-            Assert.Equal(HttpStatusCode.Forbidden, (await eastClient.PutAsJsonAsync(eastMembershipUrl, reincorporation)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await eastClient.PostAsJsonAsync("/api/usuario-ranchos", reincorporation)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await eastClient.ConditionalAsync(HttpMethod.Put, eastMembershipUrl, 3, reincorporation)).StatusCode);
+            Assert.Equal(HttpStatusCode.PreconditionFailed,
+                (await eastClient.ConditionalAsync(HttpMethod.Put, eastMembershipUrl, 2, reincorporation)).StatusCode);
+            Assert.Equal(HttpStatusCode.PreconditionRequired, (await eastClient.PutAsJsonAsync(eastMembershipUrl, reincorporation)).StatusCode);
 
-            Assert.Equal(HttpStatusCode.NoContent, (await westClient.DeleteAsync($"/api/usuario-ranchos/{westMembership.IdUsuarioRancho}")).StatusCode);
-            Assert.Equal(HttpStatusCode.Created, (await eastClient.PostAsJsonAsync("/api/usuario-ranchos", reincorporation)).StatusCode);
+            var invitation = await eastClient.IssueInvitationAsync(east.IdRancho, worker.IdUsuario, "Operador");
+            var acceptances = await Task.WhenAll(workerClient.AcceptInvitationAsync(invitation), secondDevice.AcceptInvitationAsync(invitation));
+            var alreadyAccepted = new List<bool>();
+            foreach (var acceptance in acceptances)
+            {
+                using (acceptance)
+                {
+                    Assert.Equal(HttpStatusCode.OK, acceptance.StatusCode);
+                    var result = await acceptance.Content.ReadFromJsonAsync<JsonElement>();
+                    alreadyAccepted.Add(result.GetProperty("yaAceptada").GetBoolean());
+                }
+            }
+            Assert.Single(alreadyAccepted, value => value);
+            Assert.Single(alreadyAccepted, value => !value);
+            Assert.Equal(1, await db.UsuarioRanchos.CountAsync(row => row.IdUsuario == worker.IdUsuario && row.IdRancho == east.IdRancho));
+            Assert.Equal(HttpStatusCode.OK, (await secondDevice.GetAsync(westPull)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent,
+                (await westClient.ConditionalAsync(HttpMethod.Delete, $"/api/usuario-ranchos/{westMembership.IdUsuarioRancho}", 1)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await eastClient.PostAsJsonAsync("/api/usuario-ranchos", reincorporation)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await eastClient.PostAsJsonAsync("/api/usuario-ranchos",
                 new { eastMembership.IdUsuario, eastMembership.IdRancho, Rol = "Operador", Estado = "Activo" })).StatusCode);
-            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.DeleteAsync(eastMembershipUrl)).StatusCode);
-            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.PutAsJsonAsync(eastMembershipUrl, reincorporation)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await eastClient.ConditionalAsync(HttpMethod.Delete, eastMembershipUrl, 4)).StatusCode);
+            using var replay = await workerClient.AcceptInvitationAsync(invitation);
+            Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync(eastPull)).StatusCode);
+            var newInvitation = await eastClient.IssueInvitationAsync(east.IdRancho, worker.IdUsuario, "Operador");
+            using var acceptedReplacement = await secondDevice.AcceptInvitationAsync(newInvitation);
+            Assert.Equal(HttpStatusCode.OK, acceptedReplacement.StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync(eastPull)).StatusCode);
 
             using var sessionsResponse = await workerClient.GetAsync("/api/auth/sessions");
@@ -170,9 +194,12 @@ public sealed partial class MembershipMutationIntegrationTests
             var activation = new { membership.IdUsuario, membership.IdRancho, Rol = "Operador", Estado = "Activo" };
 
             using var post = await adminClient.PostAsJsonAsync("/api/usuario-ranchos", activation);
-            Assert.Equal(HttpStatusCode.Forbidden, post.StatusCode);
-            using var put = await adminClient.PutAsJsonAsync(membershipUrl, activation);
-            Assert.Equal(HttpStatusCode.Forbidden, put.StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, post.StatusCode);
+            using var put = await adminClient.ConditionalAsync(HttpMethod.Put, membershipUrl, initialVersion, activation);
+            Assert.Equal(HttpStatusCode.Conflict, put.StatusCode);
+            using var invite = await adminClient.PostAsJsonAsync($"/api/personal-rancho/{ranch.IdRancho}/invitaciones",
+                new { IdDestinatario = former.IdUsuario, Rol = "Operador" });
+            Assert.Equal(HttpStatusCode.NotFound, invite.StatusCode);
 
             using var nonActivationEdit = await adminClient.PostAsJsonAsync("/api/usuario-ranchos",
                 new { membership.IdUsuario, membership.IdRancho, Rol = "Operador", Estado = "Inactivo" });

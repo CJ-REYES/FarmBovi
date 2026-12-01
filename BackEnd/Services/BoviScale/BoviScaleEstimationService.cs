@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Data.Common;
 using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
@@ -16,28 +15,56 @@ namespace FarmBovi.Api.Services.BoviScale;
 /// </summary>
 public sealed class BoviScaleIdempotencyCoordinator
 {
-    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _locks = new();
+    private readonly Dictionary<Guid, PendingRequest> _requests = new();
+    private readonly Lock _gate = new();
 
     public async Task<IDisposable> AcquireAsync(Guid requestId, CancellationToken ct)
     {
-        var semaphore = _locks.GetOrAdd(requestId, _ => new SemaphoreSlim(1, 1));
-        await semaphore.WaitAsync(ct);
-        return new Releaser(this, requestId, semaphore);
+        PendingRequest request;
+        lock (_gate)
+        {
+            if (!_requests.TryGetValue(requestId, out request!))
+            {
+                request = new PendingRequest();
+                _requests.Add(requestId, request);
+            }
+            request.Participants++;
+        }
+
+        try
+        {
+            await request.Semaphore.WaitAsync(ct);
+            return new Releaser(this, requestId, request);
+        }
+        catch (OperationCanceledException)
+        {
+            ReleaseReference(requestId, request);
+            throw;
+        }
     }
 
-    private void Release(Guid requestId, SemaphoreSlim semaphore)
+    private void ReleaseReference(Guid requestId, PendingRequest request)
     {
-        semaphore.Release();
-        if (semaphore.CurrentCount == 1)
+        lock (_gate)
         {
-            _locks.TryRemove(new KeyValuePair<Guid, SemaphoreSlim>(requestId, semaphore));
+            if (--request.Participants == 0)
+            {
+                _requests.Remove(requestId);
+                request.Semaphore.Dispose();
+            }
         }
+    }
+
+    private sealed class PendingRequest
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int Participants { get; set; }
     }
 
     private sealed class Releaser(
         BoviScaleIdempotencyCoordinator owner,
         Guid requestId,
-        SemaphoreSlim semaphore) : IDisposable
+        PendingRequest request) : IDisposable
     {
         private int _disposed;
 
@@ -45,7 +72,8 @@ public sealed class BoviScaleIdempotencyCoordinator
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
             {
-                owner.Release(requestId, semaphore);
+                request.Semaphore.Release();
+                owner.ReleaseReference(requestId, request);
             }
         }
     }
@@ -252,10 +280,6 @@ public sealed class BoviScaleEstimationService(
         }
 
         var opts = optionsAccessor.Value;
-        var transportFormat = string.IsNullOrWhiteSpace(opts.ImageTransportFormat)
-            ? "base64"
-            : opts.ImageTransportFormat.Trim().ToLowerInvariant();
-
         var pythonRequest = new PythonEstimateWeightRequestDto(
             RequestId: request.IdSolicitud,
             RanchId: animal.IdRancho,
@@ -266,7 +290,7 @@ public sealed class BoviScaleEstimationService(
                 Sex: animal.Sexo,
                 AgeMonths: CalculateAgeMonths(animal.FechaNacimiento)),
             Image: new PythonImagePayloadDto(
-                Format: transportFormat,
+                Format: "base64",
                 MimeType: media.MimeType,
                 Data: encodedImageBase64),
             ImageMetadata: new PythonImageMetadataDto(
@@ -295,6 +319,17 @@ public sealed class BoviScaleEstimationService(
         }
 
         // Una inferencia lenta puede terminar después de una revocación, un traslado o una baja.
+        await using var persistence = await access.BeginRanchAdministrationAsync(
+            animal.IdRancho, userId, userId, ct);
+        if (persistence is not null)
+        {
+            await db.Database.SqlQuery<Guid>(
+                    $"SELECT `IdAnimal` AS `Value` FROM `Animal` WHERE `IdAnimal` = {animal.IdAnimal.ToString("D")} FOR UPDATE")
+                .ToListAsync(ct);
+            await db.Database.SqlQuery<Guid>(
+                    $"SELECT `IdArchivo` AS `Value` FROM `ArchivoMultimedia` WHERE `IdArchivo` = {media.IdArchivo.ToString("D")} FOR UPDATE")
+                .ToListAsync(ct);
+        }
         if (!await access.CanWriteAsync(userId, animal.IdRancho, ct) ||
             !await db.Animales.AsNoTracking().AnyAsync(a =>
                 a.IdAnimal == animal.IdAnimal && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct) ||
@@ -352,6 +387,8 @@ public sealed class BoviScaleEstimationService(
         try
         {
             await db.SaveChangesAsync(ct);
+            if (persistence is not null)
+                await persistence.CommitAsync(ct);
         }
         catch (DbUpdateException ex)
         {
@@ -424,7 +461,7 @@ public sealed class BoviScaleEstimationService(
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
                               where p.IdSolicitud == request.IdSolicitud
-                              select new { Pesaje = p, a.IdRancho })
+                              select new { Pesaje = p, a.IdRancho, AnimalEliminadoEn = a.EliminadoEn })
             .FirstOrDefaultAsync(ct);
 
         if (existing is null)
@@ -434,10 +471,11 @@ public sealed class BoviScaleEstimationService(
             return new BoviScaleServiceOutcome(StatusCodes.Status409Conflict,
                 ErrorTitle: "Conflicto de solicitud.", ErrorDetail: "No se pudo usar el identificador solicitado.");
 
-        if (existing.Pesaje.EliminadoEn is not null ||
+        if (existing.AnimalEliminadoEn is not null ||
+            existing.Pesaje.EliminadoEn is not null ||
             existing.Pesaje.OrigenPesaje != Pesaje.OrigenBoviScale ||
             existing.Pesaje.IdAnimal != request.IdAnimal ||
-            (existing.Pesaje.IdArchivoMultimedia.HasValue && existing.Pesaje.IdArchivoMultimedia.Value != request.IdArchivo) ||
+            existing.Pesaje.IdArchivoMultimedia != request.IdArchivo ||
             (request.IdRancho.HasValue && request.IdRancho.Value != existing.IdRancho))
         {
             return new BoviScaleServiceOutcome(

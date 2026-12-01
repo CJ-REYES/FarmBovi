@@ -846,6 +846,9 @@ namespace FarmBovi.Api.Migrations
                     b.Property<DateTime?>("EliminadoEn")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<bool?>("EsTransicionAplicada")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("datetime(6)");
 

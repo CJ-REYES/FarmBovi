@@ -28,6 +28,50 @@ public sealed class RecoverableMigrationsTests
             "ALTER TABLE `MovimientoAnimal` ADD COLUMN `IdPotreroDestino` char(36) NULL;");
 
     [MySqlIntegrationFact]
+    public async Task PublishedMigrator_RecoversMovementProtectionWithoutClassifyingHistory()
+    {
+        const string prior = "20261201035502_AddRanchPersonnelAndPhotoDocumentation";
+        foreach (var (ddl, compatible) in new[]
+        {
+            ("ALTER TABLE MovimientoAnimal ADD COLUMN EsTransicionAplicada tinyint(1) NULL", true),
+            ("ALTER TABLE MovimientoAnimal ADD COLUMN EsTransicionAplicada varchar(20) NULL", false)
+        })
+        {
+            var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("retry_movement");
+            try
+            {
+                await using var db = MySqlTestHelper.CreateContext(connection);
+                await db.GetService<IMigrator>().MigrateAsync(prior);
+                await SeedPreviousRowsAsync(db);
+                await db.Database.ExecuteSqlRawAsync(ddl);
+                using var output = new StringWriter();
+                var result = await DatabaseMigrationCommand.RunAsync(db, ["--migrate-database"], output, output);
+                var applied = await db.Database.GetAppliedMigrationsAsync();
+                if (compatible)
+                {
+                    Assert.True(result == 0, output.ToString());
+                    Assert.Contains("20261201052008_ProtectAppliedAnimalMovements", applied);
+                    var movement = Assert.Single(await db.MovimientosAnimales.AsNoTracking().ToListAsync());
+                    Assert.Equal(AnimalId, movement.IdAnimal);
+                    Assert.Equal(LotId, movement.IdLoteDestino);
+                    Assert.Null(movement.EsTransicionAplicada);
+                    Assert.Equal(0, await DatabaseMigrationCommand.RunAsync(db, ["--migrate-database"], output, output));
+                }
+                else
+                {
+                    Assert.Equal(1, result);
+                    Assert.DoesNotContain("20261201052008_ProtectAppliedAnimalMovements", applied);
+                    Assert.Contains("definición incompatible", output.ToString());
+                }
+            }
+            finally
+            {
+                await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+            }
+        }
+    }
+
+    [MySqlIntegrationFact]
     public async Task PublishedMigrator_RecoversEachPersistentStepAndPreservesRows()
     {
         await using var reference = MySqlTestHelper.CreateContext(MySqlTestHelper.GetBaseConnectionString());

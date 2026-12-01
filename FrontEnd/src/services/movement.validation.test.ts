@@ -157,7 +157,7 @@ describe('movement.validation', () => {
     expect(crossRanchErrors.idLoteDestino).toMatch(/mismo rancho/i);
   });
 
-  it('valida fechas futuras y fechas anteriores al nacimiento del animal', () => {
+  it('valida fechas futuras y fechas anteriores al ingreso del animal', () => {
     const futureErrors = validateMovementInput(
       validInternalMove({ fecha: '2026-03-20T10:00' }),
       { animals: ANIMALS, lots: LOTS, now: new Date('2026-03-15T12:00:00Z') }
@@ -168,7 +168,7 @@ describe('movement.validation', () => {
       validInternalMove({ fecha: '2024-01-01T10:00' }),
       { animals: ANIMALS, lots: LOTS, now: new Date('2026-03-15T12:00:00Z') }
     );
-    expect(beforeBirthErrors.fecha).toMatch(/nacimiento/i);
+    expect(beforeBirthErrors.fecha).toMatch(/ingreso/i);
   });
 
   it('valida reglas específicas de Traslado, Venta, Baja y longitudes máximas', () => {

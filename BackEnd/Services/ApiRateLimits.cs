@@ -13,6 +13,7 @@ internal static class ApiRateLimits
     public const string Sync = "sync";
     public const string Media = "media";
     public const string BoviScale = "boviscale";
+    public const string RanchPersonnel = "ranch-personnel";
 
     private static readonly TimeSpan PolicyWindow = TimeSpan.FromMinutes(1);
 
@@ -45,6 +46,7 @@ internal static class ApiRateLimits
             AddWindow(options, Sync, 300, AccountOrSourceAddress);
             AddWindow(options, Media, 120, AccountOrSourceAddress);
             AddWindow(options, BoviScale, 60, AccountOrSourceAddress);
+            AddWindow(options, RanchPersonnel, 40, AccountOrSourceAddress);
         });
 
     private static void AddWindow(

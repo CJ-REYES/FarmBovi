@@ -1064,7 +1064,8 @@ export const usuarioRanchosApi = {
 
 export interface RanchInvitation {
   idInvitacion: string;
-  correo: string;
+  idDestinatario: string | null;
+  correo: string | null;
   rol: string;
   expiraEn: string;
 }
@@ -1090,9 +1091,9 @@ export const ranchPersonnelApi = {
     return res.data;
   },
 
-  async invite(ranchId: string, correo: string, rol: string) {
+  async invite(ranchId: string, idDestinatario: string, rol: string) {
     const res = await apiRequest<{ invitacion: RanchInvitation; codigo: string }>(
-      `${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { method: 'POST', body: { correo, rol } });
+      `${RANCH_PERSONNEL}/${ranchId}/invitaciones`, { method: 'POST', body: { idDestinatario, rol } });
     return res.data;
   },
 

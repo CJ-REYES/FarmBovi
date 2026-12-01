@@ -160,6 +160,7 @@ export const SyncEngine = {
 
             const pushHasDataChanges =
               push.confirmedCount > 0 ||
+              (push.repairedCattleCount ?? 0) > 0 ||
               push.conflictCount > 0 ||
               push.validationErrorCount > 0 ||
               (push.forbiddenCount ?? 0) > 0 ||

@@ -85,7 +85,7 @@ export default function CattleDetailPage() {
     try {
       const [{ ReportsPdfService }, dataset] = await Promise.all([
         import('../../services/reports.pdf'),
-        ReportsService.loadDataset({ includeDeleted: false })
+        ReportsService.loadDataset({ includeDeleted: false, ranchId: animal.idRancho })
       ]);
       const result = await ReportsPdfService.generateIndividualAnimalPdf(dataset, animal.id);
       ReportsPdfService.downloadPdfResult(result);
@@ -103,18 +103,20 @@ export default function CattleDetailPage() {
     if (!id) return;
 
     let active = true;
+    let latestRequest = 0;
 
     const loadDetail = async () => {
+      const request = ++latestRequest;
+      const isLatest = () => active && request === latestRequest;
       try {
         const record = await getById(id);
-        if (!active) return;
+        if (!isLatest()) return;
 
         if (!record) {
           setAnimal(null);
           return;
         }
 
-        setAnimal(record);
         setErrorMsg(null);
 
         if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -125,18 +127,21 @@ export default function CattleDetailPage() {
             MediaSyncEngine.pullRemoteMedia({ cattleId: record.id, ranchId: record.idRancho }).catch(() => undefined),
             AlertService.hydrateAnimalReminders(record.id, record.idRancho).catch(() => undefined)
           ]);
-          if (!active) return;
+          if (!isLatest()) return;
         }
 
         const localHistory = await loadAnimalHistory(record);
-        if (active) setHistory(localHistory);
+        if (isLatest()) {
+          setAnimal(record);
+          setHistory(localHistory);
+        }
       } catch (err) {
-        if (!active) return;
+        if (!isLatest()) return;
         setErrorMsg(
           err instanceof Error ? err.message : 'Error al cargar el expediente del animal.'
         );
       } finally {
-        if (active) {
+        if (isLatest()) {
           setLoading(false);
         }
       }
@@ -705,7 +710,7 @@ export default function CattleDetailPage() {
             <div className="p-4">
               {history.lotHistoryIncomplete && (
                 <p className="mb-2 text-[12px] text-brand-slate/80">
-                  La cronología solo incluye alimentación del lote cuando hay evidencia de pertenencia para esa fecha.
+                  El historial de lotes tiene periodos sin evidencia suficiente. Esos periodos se excluyen al atribuir raciones de lote.
                 </p>
               )}
               {history.events.length === 0 ? (

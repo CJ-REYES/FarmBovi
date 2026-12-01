@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERSISTED_SESSION_META_KEY, registerUnauthorizedHandler } from '../lib/api';
 import { db } from '../lib/database/db';
+import { MediaRepository } from '../lib/database/repositories/media.repository';
 import type { LocalRanch } from '../lib/database/schema';
 import type { BoviScaleEstimationStep } from '../types/weighing';
 import { BoviScaleAnalysisService } from './boviscale-analysis.service';
@@ -332,6 +333,26 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     });
     expect(resUnit.ok).toBe(false);
 
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        idPesaje: crypto.randomUUID(),
+        idSolicitud: crypto.randomUUID(),
+        idAnimal: ANIMAL_ID,
+        idRancho: RANCH_ID,
+        idArchivoMultimedia: mediaId,
+        origenPesaje: 'boviscale_ia',
+        pesoEstimadoKg: 480,
+        unidadPeso: 'kg'
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } })
+    );
+    const wrongResponse = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId,
+      idSolicitud: crypto.randomUUID()
+    });
+    expect(wrongResponse.ok).toBe(false);
+    expect(wrongResponse.httpStatus).toBe(502);
+
     // Escenario 12: Error de persistencia MySQL (500)
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
@@ -384,7 +405,7 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     // 1. 503 Python no responde
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ detail: 'No fue posible establecer conexión con el servicio de estimación.' }),
+        JSON.stringify({ detail: 'El servicio BoviScale no está configurado en el servidor.' }),
         { status: 503, headers: { 'Content-Type': 'application/json' } }
       )
     );
@@ -397,7 +418,7 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(res503.step).toBe('error_procesamiento');
     expect(res503.httpStatus).toBe(503);
     expect(res503.retryable).toBe(true);
-    expect(res503.error).toMatch(/no pudo completarse/i);
+    expect(res503.error).toMatch(/BoviScale no está configurado/i);
 
     // 2. 422 Modelo rechaza fotografía
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
@@ -415,6 +436,34 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(res422.httpStatus).toBe(422);
     expect(res422.retryable).toBe(false);
     expect(res422.error).toMatch(/No se detectó un bovino/i);
+    expect(await db.weighingAnalysisJobs.get(res422.idSolicitud)).toMatchObject({
+      estado: 'error_analisis', intentos: 1, proximoIntento: null
+    });
+    expect((await MediaRepository.getPendingAnalysisJobs()).some((job) =>
+      job.idTrabajo === res422.idSolicitud)).toBe(false);
+    expect(await db.media.get(mediaId)).toMatchObject({
+      estadoArchivo: 'subido', intentosSubida: 0, deletedAt: null
+    });
+    await MediaRepository.cancelAnalysisJob(res422.idSolicitud);
+    expect((await db.weighingAnalysisJobs.get(res422.idSolicitud))?.estado).toBe('cancelado');
+    expect(await db.media.get(mediaId)).toMatchObject({
+      estadoArchivo: 'subido', intentosSubida: 0, deletedAt: null
+    });
+
+    const start = Date.now();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(
+      JSON.stringify({ detail: 'Cuota temporal agotada.' }),
+      { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '600' } }
+    ));
+    const quota = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId
+    });
+    const quotaJob = await db.weighingAnalysisJobs.get(quota.idSolicitud);
+    expect(quotaJob).toMatchObject({ estado: 'cuota_excedida', intentos: 1 });
+    expect(Date.parse(quotaJob?.proximoIntento || '')).toBeGreaterThanOrEqual(start + 600_000);
+    expect((await MediaRepository.getPendingAnalysisJobs()).some((job) =>
+      job.idTrabajo === quota.idSolicitud)).toBe(false);
 
     expect(await db.weighings.count()).toBe(0);
   });
@@ -678,10 +727,18 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     const failed = await BoviScaleAnalysisService.requestWeightEstimation({
       cattleId: ANIMAL_ID,
       existingMediaId: mediaId,
-      idSolicitud: requestId
+      idSolicitud: requestId,
+      observaciones: 'Foto lateral sin obstáculos'
     });
     expect(failed.ok).toBe(false);
     expect(await db.weighings.count()).toBe(0);
+    db.close();
+    await db.open();
+    expect(await db.weighingAnalysisJobs.get(requestId)).toMatchObject({
+      estado: 'error_analisis',
+      idMedia: mediaId,
+      observacionesSolicitud: 'Foto lateral sin obstáculos'
+    });
 
     // Intento 2: reintento con el mismo idSolicitud -> éxito
     const successDto = {
@@ -704,19 +761,19 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
       duplicadoIgnorado: false,
       tiempoProcesamientoMs: 900
     };
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify(successDto), {
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toContain('/api/boviscale/estimaciones');
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        idSolicitud: requestId, idArchivo: mediaId, observaciones: 'Foto lateral sin obstáculos'
+      });
+      return new Response(JSON.stringify(successDto), {
         status: 201,
         headers: { 'Content-Type': 'application/json' }
-      })
-    );
-
-    const retryOk = await BoviScaleAnalysisService.requestWeightEstimation({
-      cattleId: ANIMAL_ID,
-      existingMediaId: mediaId,
-      idSolicitud: requestId
+      });
     });
-    expect(retryOk.ok).toBe(true);
+
+    const retryOk = await BoviScaleAnalysisService.retryImmediately(requestId);
+    expect(retryOk?.ok).toBe(true);
     expect(await db.weighings.count()).toBe(1);
 
     // Intento 3: respuesta duplicada del servidor (duplicadoIgnorado=true) -> sigue existiendo exactamente 1 pesaje

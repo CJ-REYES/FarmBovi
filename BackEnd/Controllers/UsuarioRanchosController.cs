@@ -11,6 +11,7 @@ namespace FarmBovi.Api.Controllers;
 
 [ApiController]
 [Route("api/usuario-ranchos")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [RanchScope(RanchResource.UsuarioRancho, AdminForCreate = true, AdminForUpdateDelete = true)]
 [RanchAdministrationContention]
 public sealed class UsuarioRanchosController(
@@ -120,8 +121,7 @@ public sealed class UsuarioRanchosController(
             if (MatchesUsuarioRancho(existingPair, dto))
                 return Ok(ToResponseDto(existingPair));
 
-            if (IsActiveMembership(existingPair) || !IsActiveMembership(canonicalStatus, dto.FechaBaja))
-                return this.ConflictProblem("La membresía ya existe. Usa PUT para modificarla o solicita una reactivación.");
+            return this.ConflictProblem("La membresía ya existe. Administra sus permisos o genera una invitación para restablecer el acceso.");
         }
 
         // Protección anti-BOLA cross-tenant: impedir vinculación unilateral de usuarios externos o inexistentes
@@ -129,23 +129,7 @@ public sealed class UsuarioRanchosController(
         if (!await access.CanAssignUserToRanchAsync(actorId.Value, dto.IdUsuario, dto.IdRancho, ct))
         {
             return this.ForbiddenProblem(
-                "No tienes autorización para vincular o reactivar al usuario especificado en este rancho.");
-        }
-
-        if (existingPair is not null)
-        {
-            try
-            {
-                await ApplyMembershipChangeAsync(
-                    existingPair, canonicalRole, canonicalStatus, dto.FechaAlta, dto.FechaBaja, ct);
-                if (transaction is not null) await transaction.CommitAsync(ct);
-            }
-            catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
-            {
-                return this.ConflictProblem("No se pudo reactivar la membresía por un conflicto con un registro existente.");
-            }
-
-            return CreatedAtAction(nameof(Get), new { id = existingPair.IdUsuarioRancho }, ToResponseDto(existingPair));
+                "No tienes autorización para vincular al usuario especificado en este rancho.");
         }
 
         var id = dto.IdUsuarioRancho ?? Guid.NewGuid();
@@ -196,6 +180,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status412PreconditionFailed)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status428PreconditionRequired)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Update(
         [FromServices] RanchAccessService access,
@@ -216,13 +201,13 @@ public sealed class UsuarioRanchosController(
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Solo un administrador del rancho puede modificar membresías.");
 
+        if (CheckMembershipVersion(item) is { } versionError) return versionError;
+
         if (dto.IdUsuario != item.IdUsuario)
             return this.ValidationError("No se permite cambiar el usuario de una asignación usuario-rancho.", nameof(dto.IdUsuario));
 
         if (dto.IdRancho != item.IdRancho)
             return this.ValidationError("No se permite cambiar el rancho de una asignación usuario-rancho.", nameof(dto.IdRancho));
-
-        if (CheckMembershipVersion(item) is { } versionError) return versionError;
 
         if (!RanchAccessService.IsValidRole(dto.Rol))
         {
@@ -243,10 +228,10 @@ public sealed class UsuarioRanchosController(
 
         var wasActive = IsActiveMembership(item);
         var willBeActive = IsActiveMembership(canonicalStatus, dto.FechaBaja);
-        if (!wasActive && willBeActive &&
-            !await access.CanAssignUserToRanchAsync(actorId.Value, item.IdUsuario, item.IdRancho, ct))
+        if (!wasActive && willBeActive)
         {
-            return this.ForbiddenProblem("No tienes autorización para reactivar esta membresía.");
+            return this.ConflictProblem("Genera una invitación para que la persona acepte el restablecimiento del acceso.",
+                "RANCH_INVITATION_REQUIRED");
         }
 
         var willRemainActiveAdmin = willBeActive && RanchAccessService.IsAdminRole(canonicalRole);
@@ -258,9 +243,19 @@ public sealed class UsuarioRanchosController(
                 "No se puede degradar ni desactivar al último administrador activo del rancho.", "LAST_ACTIVE_RANCH_ADMIN");
         }
 
+        var nextFechaAlta = ApiProblemResults.EnsureUtc(dto.FechaAlta ?? item.FechaAlta);
+        var nextFechaBaja = ApiProblemResults.EnsureUtc(dto.FechaBaja ?? item.FechaBaja);
+        if (wasActive && !willBeActive && nextFechaBaja is null)
+        {
+            var now = DateTime.UtcNow;
+            nextFechaBaja = nextFechaAlta > now ? nextFechaAlta : now;
+        }
+        if (nextFechaBaja < nextFechaAlta)
+            return this.ValidationError("La fecha de baja no puede ser anterior a la fecha de alta.", nameof(dto.FechaBaja));
+
         try
         {
-            await ApplyMembershipChangeAsync(item, canonicalRole, canonicalStatus, dto.FechaAlta, dto.FechaBaja, ct);
+            await ApplyMembershipChangeAsync(item, canonicalRole, canonicalStatus, nextFechaAlta, nextFechaBaja, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException ex) when (!RanchAdministrationContentionAttribute.IsLockContention(ex))
@@ -279,6 +274,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status412PreconditionFailed)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status428PreconditionRequired)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Delete(
         [FromServices] RanchAccessService access,
@@ -336,12 +332,14 @@ public sealed class UsuarioRanchosController(
     private ActionResult? CheckMembershipVersion(UsuarioRancho membership)
     {
         var header = Request?.Headers.IfMatch ?? default;
-        if (header.Count == 0) return null;
-        if (!EntityTagHeaderValue.TryParseStrictList(header, out var tags) || tags.Count == 0)
-            return this.ValidationError("La cabecera If-Match debe contener etiquetas de entidad válidas.", "If-Match");
+        if (header.Count == 0)
+            return Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "Se requiere la versión de la membresía.",
+                detail: "Consulta la membresía y envía su ETag en la cabecera If-Match.");
+        if (!EntityTagHeaderValue.TryParseStrictList(header, out var tags) || tags.Count != 1 ||
+            tags[0].IsWeak || tags[0].Equals(EntityTagHeaderValue.Any))
+            return this.ValidationError("La cabecera If-Match debe contener una única etiqueta fuerte de la membresía.", "If-Match");
 
-        var current = MembershipTag(membership);
-        if (tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(current, useStrongComparison: true)))
+        if (tags[0].Compare(MembershipTag(membership), useStrongComparison: true))
             return null;
 
         return Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "La membresía cambió.",
@@ -349,10 +347,8 @@ public sealed class UsuarioRanchosController(
     }
 
     private async Task ApplyMembershipChangeAsync(
-        UsuarioRancho item, string role, string status, DateTime? fechaAlta, DateTime? fechaBaja, CancellationToken ct)
+        UsuarioRancho item, string role, string status, DateTime nextFechaAlta, DateTime? nextFechaBaja, CancellationToken ct)
     {
-        var nextFechaAlta = ApiProblemResults.EnsureUtc(fechaAlta ?? item.FechaAlta);
-        var nextFechaBaja = ApiProblemResults.EnsureUtc(fechaBaja);
         if (item.Rol == role && item.Estado == status &&
             ApiProblemResults.SameUtcInstant(item.FechaAlta, nextFechaAlta) &&
             ApiProblemResults.SameUtcInstant(item.FechaBaja, nextFechaBaja))
@@ -371,8 +367,6 @@ public sealed class UsuarioRanchosController(
 
         if (wasActive && !willBeActive)
             await LogMembershipChangeAsync(item, "RANCH_PERMISSION_REVOKED", "Membresía revocada", ct);
-        else if (!wasActive && willBeActive)
-            await LogMembershipChangeAsync(item, "RANCH_PERMISSION_CHANGED", "Membresía reactivada", ct);
         else if (roleChanged)
             await LogMembershipChangeAsync(item, "RANCH_PERMISSION_CHANGED", "Permisos actualizados", ct);
         else

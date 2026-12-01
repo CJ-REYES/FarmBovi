@@ -67,6 +67,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
             return "Arete, raza, sexo, procedencia y estado del animal son obligatorios.";
         }
 
+        var dateError = AnimalTraceability.ValidateAnimalLifecycle(animal, DateTime.UtcNow);
+        if (dateError is not null) return dateError;
+
         if (!ProcedenciaAnimalCatalog.TryNormalize(animal.Procedencia, out var canonicalProcedencia))
         {
             return "La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.";
@@ -128,6 +131,7 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
         IdPotreroOrigen = previousPastureId,
         IdPotreroDestino = animal.IdPotrero,
         Tipo = "CambioPotrero",
+        EsTransicionAplicada = true,
         Fecha = now,
         Motivo = "Actualización de ubicación en el expediente",
         IdAutor = actorId,

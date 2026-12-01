@@ -734,10 +734,17 @@ public sealed partial class SincronizacionController(
 
         // Diagnóstico explícito previo a guardar para evitar 409 opacos en duplicados de PK/Arete/Lote
         var preCreateConflict = await DetectPreCreateConflictAsync(entidadNormalizada, entidadNueva, idRegistro, request, ct);
-        if (preCreateConflict is not null) return preCreateConflict;
+        if (preCreateConflict is not null)
+        {
+            var receipt = await db.RegistrosSyncServidor.AsNoTracking()
+                .SingleOrDefaultAsync(r => r.IdOperacion == request.IdOperacion, ct);
+            return receipt is null
+                ? preCreateConflict
+                : await BuildIdempotentResultAsync(receipt, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
+        }
 
         await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
             : null;
 
         // Reverificación transaccional entre instancias
@@ -749,18 +756,49 @@ public sealed partial class SincronizacionController(
             return await BuildIdempotentResultAsync(yaRegistrada, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
         }
 
+        if (entidadNueva is Animal admittedAnimal)
+        {
+            await AnimalTraceability.LockLotsAsync(db, ct, admittedAnimal.IdLote);
+            await AnimalTraceability.LockPasturesAsync(db, ct, admittedAnimal.IdPotrero);
+        }
+        else if (entidadNueva is MovimientoAnimal requestedMovement)
+        {
+            await AnimalTraceability.LockLotsAsync(db, ct, requestedMovement.IdLoteOrigen, requestedMovement.IdLoteDestino);
+            await AnimalTraceability.LockAnimalAsync(db, requestedMovement.IdAnimal, ct);
+        }
+
+        if (entidadNueva is Alimentacion feeding)
+            await AnimalTraceability.LockFeedingTargetsAsync(db, ct, default, (feeding.IdLote, feeding.IdAnimal));
+
+        if (entidadNueva is Animal or MovimientoAnimal or Alimentacion)
+        {
+            var receipt = await db.RegistrosSyncServidor.AsNoTracking()
+                .SingleOrDefaultAsync(r => r.IdOperacion == request.IdOperacion, ct);
+            if (receipt is not null)
+            {
+                if (tx is not null) await tx.RollbackAsync(ct);
+                return await BuildIdempotentResultAsync(receipt, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
+            }
+
+            var authorization = await ValidateRanchWriteAccessAsync(idUsuarioJwt, request.IdRancho, ct);
+            if (authorization is not null) return authorization;
+            var validation = await ValidateEntityBelongsToRanchAsync(entidadNueva, request.IdRancho, isCreate: true, ct);
+            if (validation is not null) return validation;
+        }
+
         if (entidadNueva is MovimientoAnimal movement)
         {
             var animal = await db.Animales.FirstOrDefaultAsync(a => a.IdAnimal == movement.IdAnimal &&
                 a.IdRancho == request.IdRancho && a.EliminadoEn == null, ct);
             if (animal is null) return SyncRecordNotFound();
-            AnimalTraceability.ApplyDeclaredMovement(animal, movement);
+            var transitionError = await AnimalTraceability.ApplyDeclaredMovementAsync(db, animal, movement, ahora, ct);
+            if (transitionError is not null) return this.ValidationError(transitionError);
         }
 
-        var despuesJson = JsonSerializer.Serialize(entidadNueva, entidadNueva.GetType(), JsonOptions);
         db.Add(entidadNueva);
         if (entidadNueva is Animal newAnimal)
             AnimalTraceability.StageEntry(db, newAnimal, idUsuarioJwt, ahora);
+        var despuesJson = JsonSerializer.Serialize(entidadNueva, entidadNueva.GetType(), JsonOptions);
         if (entidadNueva is Rancho nuevoRancho)
         {
             db.UsuarioRanchos.Add(new UsuarioRancho
@@ -862,7 +900,7 @@ public sealed partial class SincronizacionController(
         await using var tx = isRanchClosure
             ? await access.BeginRanchAdministrationAsync(request.IdRancho, idUsuarioJwt, idUsuarioJwt, ct)
             : db.Database.IsRelational()
-                ? await db.Database.BeginTransactionAsync(ct)
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
                 : null;
 
         if (isRanchClosure && !await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
@@ -880,9 +918,15 @@ public sealed partial class SincronizacionController(
         if (await ResolveSyncRecordRanchAsync(entidadNormalizada, idRegistro, ct) != request.IdRancho)
             return SyncRecordNotFound();
 
+        if (entidadNormalizada == nameof(Potrero))
+            await AnimalTraceability.LockPasturesAsync(db, ct, idRegistro);
+
         var existente = await FindEntityByIdAsync(entidadNormalizada, idRegistro, ct);
         if (existente is null)
             return SyncRecordNotFound();
+
+        if (existente is MovimientoAnimal historicalMovement && !AnimalTraceability.IsDocumentary(historicalMovement))
+            return this.ForbiddenProblem(AnimalTraceability.ProtectedMovement, "MOVEMENT_HISTORY_PROTECTED");
 
         var versionServidor = GetEntityVersion(existente);
         var eliminadoEnServidor = GetEntityDeletedAt(existente);
@@ -987,10 +1031,6 @@ public sealed partial class SincronizacionController(
             if (existente is Pesaje { OrigenPesaje: not Pesaje.OrigenManual })
                 return this.ForbiddenProblem("Solo los pesajes de báscula admiten edición manual.");
 
-            if (existente is MovimientoAnimal movOriginal &&
-                (movOriginal.IdPotreroOrigen.HasValue || movOriginal.IdPotreroDestino.HasValue))
-                return this.ForbiddenProblem("El historial de ubicación se registra desde el expediente.");
-
             if (payload.ValueKind != JsonValueKind.Object)
             {
                 if (tx is not null) await tx.RollbackAsync(ct);
@@ -998,6 +1038,10 @@ public sealed partial class SincronizacionController(
             }
 
             var previous = existente is Animal animalBefore ? AnimalTraceability.Position.From(animalBefore) : default;
+            var priorFeeding = existente is Alimentacion feedingBefore ? (feedingBefore.IdLote, feedingBefore.IdAnimal) : default;
+            var priorMovement = existente is MovimientoAnimal documentary
+                ? (MovimientoAnimal)db.Entry(documentary).OriginalValues.ToObject()
+                : null;
             try
             {
                 ApplyPartialUpdate(existente, payload);
@@ -1005,6 +1049,25 @@ public sealed partial class SincronizacionController(
             catch (JsonException)
             {
                 return this.ValidationError("El payload contiene campos repetidos o valores incompatibles.", nameof(OperacionSyncRequest.Payload));
+            }
+
+            if (existente is MovimientoAnimal changedMovement && priorMovement is not null &&
+                !AnimalTraceability.HasSameDocumentaryIdentity(priorMovement, changedMovement))
+                return this.ValidationError(AnimalTraceability.DocumentaryFields);
+
+            if (existente is Animal positionCandidate)
+            {
+                await AnimalTraceability.LockLotsAsync(db, ct, previous.LotId, positionCandidate.IdLote);
+                await AnimalTraceability.LockPasturesAsync(db, ct, previous.PastureId, positionCandidate.IdPotrero);
+                var authorization = await ValidateRanchWriteAccessAsync(idUsuarioJwt, request.IdRancho, ct);
+                if (authorization is not null) return authorization;
+            }
+
+            if (existente is Alimentacion feedingCandidate)
+            {
+                await AnimalTraceability.LockFeedingTargetsAsync(db, ct, priorFeeding, (feedingCandidate.IdLote, feedingCandidate.IdAnimal));
+                if (await ResolveSyncRecordRanchAsync(entidadNormalizada, idRegistro, ct) != request.IdRancho)
+                    return SyncRecordNotFound();
             }
 
             var postUpdateIsolation = await ValidateEntityBelongsToRanchAsync(existente, request.IdRancho, isCreate: false, ct);
@@ -1015,6 +1078,9 @@ public sealed partial class SincronizacionController(
                 return postUpdateIsolation;
             }
 
+            if (existente is MovimientoAnimal editedDocument)
+                editedDocument.IdAutor = idUsuarioJwt;
+
             if (existente is Animal animal && await AnimalEarTag.IsUnavailableAsync(db, animal.Arete, idRegistro, ct))
             {
                 if (tx is not null) await tx.RollbackAsync(ct);
@@ -1023,7 +1089,11 @@ public sealed partial class SincronizacionController(
             }
 
             if (existente is Animal updatedAnimal)
-                AnimalTraceability.StageUpdate(db, updatedAnimal, previous, idUsuarioJwt, ahora, request.FechaLocal);
+            {
+                var traceError = await AnimalTraceability.StageUpdateAsync(db, updatedAnimal, previous, idUsuarioJwt, ahora, ct, request.FechaLocal);
+                if (traceError is not null) return this.ValidationError(traceError);
+                updatedAnimal.IdAutor = idUsuarioJwt;
+            }
         }
         else
         {
@@ -1538,9 +1608,16 @@ public sealed partial class SincronizacionController(
                 if (a.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
                 a.Arete = AnimalEarTag.Normalize(a.Arete);
+                a.FechaIngreso = ApiProblemResults.EnsureUtcDate(a.FechaIngreso);
+                a.FechaNacimiento = ApiProblemResults.EnsureUtcDate(a.FechaNacimiento);
+                a.FechaSalida = ApiProblemResults.EnsureUtcDate(a.FechaSalida);
+                var dateError = AnimalTraceability.ValidateAnimalLifecycle(a, DateTime.UtcNow);
+                if (dateError is not null) return this.ValidationError(dateError);
                 if (string.IsNullOrWhiteSpace(a.Arete) || AnimalEarTag.ExceedsMaxLength(a.Arete))
                     return this.ValidationError($"El arete es obligatorio y admite hasta {AnimalEarTag.MaxLength} caracteres.", "arete");
-                if (a.IdLote.HasValue && a.IdLote.Value != Guid.Empty)
+                if (a.IdLote == Guid.Empty)
+                    return this.ValidationError("El identificador de lote (idLote) no es válido.", "idLote");
+                if (a.IdLote.HasValue)
                 {
                     var loteOk = await db.Lotes.AsNoTracking()
                         .AnyAsync(l => l.IdLote == a.IdLote.Value && l.IdRancho == expectedRanchoId && l.EliminadoEn == null, ct);
@@ -1626,12 +1703,23 @@ public sealed partial class SincronizacionController(
                     return this.ValidationError("El lote de origen y el lote de destino no pueden ser iguales.", "idLoteDestino");
                 }
 
-                var animalRancho = await db.Animales.AsNoTracking()
-                    .Where(a => a.IdAnimal == mov.IdAnimal && a.EliminadoEn == null)
-                    .Select(a => a.IdRancho)
-                    .FirstOrDefaultAsync(ct);
-                if (animalRancho != expectedRanchoId)
+                var animal = await db.Animales.AsNoTracking()
+                    .FirstOrDefaultAsync(a => a.IdAnimal == mov.IdAnimal && a.EliminadoEn == null, ct);
+                if (animal is null || animal.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
+
+                var dateError = AnimalTraceability.ValidateDate(animal, mov.Fecha, DateTime.UtcNow);
+                if (dateError is not null) return this.ValidationError(dateError, "fecha");
+
+                if (mov.IdLoteOrigen == Guid.Empty || mov.IdLoteDestino == Guid.Empty ||
+                    mov.OrigenExterno?.Length > 250 || mov.DestinoExterno?.Length > 250 || mov.Motivo?.Length > 500)
+                    return this.ValidationError("El movimiento contiene identificadores o texto fuera del contrato.");
+
+                if (!isCreate)
+                {
+                    var documentaryError = AnimalTraceability.ValidateDocumentaryFields(mov);
+                    return documentaryError is null ? null : this.ValidationError(documentaryError);
+                }
 
                 if (mov.IdLoteOrigen.HasValue && mov.IdLoteOrigen.Value != Guid.Empty)
                 {
@@ -1792,8 +1880,6 @@ public sealed partial class SincronizacionController(
     {
         switch (entity)
         {
-            case MovimientoAnimal mov when mov.IdPotreroOrigen.HasValue || mov.IdPotreroDestino.HasValue:
-                return this.ForbiddenProblem("Los movimientos automáticos del historial de ubicación no admiten eliminación.");
             case Potrero potrero when await HasActiveAnimalsInPastureAsync(potrero.IdPotrero, ct):
                 return SyncIntegrityConflictProblem(
                     tipoConflicto: "CONSTRAINT_VIOLATION",
@@ -1801,10 +1887,15 @@ public sealed partial class SincronizacionController(
                     idOperacion: idOperacion,
                     entidad: entidadNormalizada,
                     idRegistro: idRegistro);
+            case Alimentacion feeding:
+                await AnimalTraceability.LockFeedingTargetsAsync(db, ct, (feeding.IdLote, feeding.IdAnimal), default);
+                return await ResolveSyncRecordRanchAsync(entidadNormalizada, idRegistro, ct) == expectedRanchoId
+                    ? null : SyncRecordNotFound();
             case Lote lote:
             {
+                await AnimalTraceability.LockLotsAsync(db, ct, lote.IdLote);
                 var hasActiveAnimals = await db.Animales.AsNoTracking()
-                    .AnyAsync(a => a.IdLote == lote.IdLote && a.EliminadoEn == null && a.Estado == "Activo", ct);
+                    .AnyAsync(a => a.IdLote == lote.IdLote && a.EliminadoEn == null, ct);
                 if (hasActiveAnimals)
                 {
                     return SyncIntegrityConflictProblem(
@@ -2244,7 +2335,7 @@ public sealed partial class SincronizacionController(
             case MovimientoAnimal mov:
                 mov.IdMovimiento = targetId;
                 mov.IdAutor = idUsuarioJwt;
-                mov.Fecha = mov.Fecha == default ? ahora : ApiProblemResults.EnsureUtc(mov.Fecha);
+                mov.Fecha = ApiProblemResults.EnsureUtc(mov.Fecha);
                 mov.CreadoEn = ahora;
                 mov.VersionRegistro = 1;
                 mov.EliminadoEn = null;

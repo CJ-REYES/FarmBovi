@@ -65,7 +65,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Animal, id, ct))
                 return this.IdentifierUnavailable();
 
-            return existing.EliminadoEn is null && MatchesAnimal(existing, dto)
+            return existing.EliminadoEn is null && await MatchesAnimalAsync(existing, dto, ct)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un animal con el identificador proporcionado y contenido diferente o eliminado.");
         }
@@ -94,14 +94,18 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             VersionRegistro = 1
         };
 
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, item.IdLote);
+        await AnimalTraceability.LockPasturesAsync(db, ct, item.IdPotrero);
+        if (RanchAccessService.GetUserId(User) is not { } actor || !await access.CanWriteAsync(actor, item.IdRancho, ct))
+            return this.ForbiddenProblem("No tiene autorización para registrar animales en este rancho.");
+
         var validationError = await validator.ValidateAnimalAsync(item, ct);
         if (validationError is not null) return this.ValidationError(validationError);
         if (await AnimalEarTag.IsUnavailableAsync(db, item.Arete, id, ct))
             return this.EarTagUnavailable();
-
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
         db.Animales.Add(item);
 
         AnimalTraceability.StageEntry(db, item, authorId, item.CreadoEn);
@@ -121,7 +125,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
                 var userId = RanchAccessService.GetUserId(User);
                 if (userId is { } uid && await access.CanWriteAsync(uid, collision.IdRancho, ct))
                 {
-                    return collision.EliminadoEn is null && MatchesAnimal(collision, dto)
+                    return collision.EliminadoEn is null && await MatchesAnimalAsync(collision, dto, ct)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un animal con el identificador proporcionado y contenido diferente o eliminado.");
                 }
@@ -144,7 +148,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Update(Guid id, AnimalUpdateDto dto, CancellationToken ct)
+    public async Task<IActionResult> Update(Guid id, [FromServices] RanchAccessService access, AnimalUpdateDto dto, CancellationToken ct)
     {
         var item = await db.Animales.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El animal solicitado no existe.");
@@ -169,7 +173,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         {
             IdAnimal = item.IdAnimal,
             IdRancho = item.IdRancho,
-            IdLote = dto.IdLote,
+            IdLote = dto.IncluyeIdLote ? dto.IdLote : item.IdLote,
             IdPotrero = dto.IncluyeIdPotrero ? dto.IdPotrero : item.IdPotrero,
             Arete = AnimalEarTag.Normalize(dto.Arete),
             Raza = dto.Raza.Trim(),
@@ -183,14 +187,18 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             Observaciones = dto.Observaciones?.Trim(),
             IdAutor = authorId
         };
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockLotsAsync(db, ct, item.IdLote, candidate.IdLote);
+        await AnimalTraceability.LockPasturesAsync(db, ct, item.IdPotrero, candidate.IdPotrero);
+        if (RanchAccessService.GetUserId(User) is not { } actor || !await access.CanWriteAsync(actor, item.IdRancho, ct))
+            return this.ForbiddenProblem("No tiene autorización para modificar animales en este rancho.");
+
         var validationError = await validator.ValidateAnimalAsync(candidate, ct);
         if (validationError is not null) return this.ValidationError(validationError);
         if (await AnimalEarTag.IsUnavailableAsync(db, candidate.Arete, id, ct))
             return this.EarTagUnavailable();
-
-        await using var tx = db.Database.IsRelational()
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
 
         var previous = AnimalTraceability.Position.From(item);
 
@@ -209,7 +217,8 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         item.IdAutor = authorId;
         item.VersionRegistro++;
 
-        AnimalTraceability.StageUpdate(db, item, previous, authorId, DateTime.UtcNow);
+        var traceError = await AnimalTraceability.StageUpdateAsync(db, item, previous, authorId, DateTime.UtcNow, ct);
+        if (traceError is not null) return this.ValidationError(traceError);
 
         try
         {
@@ -243,25 +252,48 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             item.EliminadoEn = now;
             item.VersionRegistro++;
             AnimalTraceability.StageDeactivation(db, item, RanchAccessService.GetUserId(User) ?? item.IdAutor, now);
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return this.ConflictProblem("El expediente del animal cambió. Consulta la versión vigente antes de darlo de baja.");
+            }
         }
 
         return NoContent();
     }
 
-    private static bool MatchesAnimal(Animal existing, AnimalCreateDto dto) =>
-        existing.IdRancho == dto.IdRancho &&
-        existing.IdLote == dto.IdLote &&
-        existing.IdPotrero == dto.IdPotrero &&
-        AnimalEarTag.MatchesCreateReplay(existing.Arete, dto.Arete) &&
-        ApiProblemResults.SameText(existing.Raza, dto.Raza) &&
-        ApiProblemResults.SameText(existing.Sexo, dto.Sexo) &&
-        ApiProblemResults.SameUtcDate(existing.FechaNacimiento, dto.FechaNacimiento) &&
-        ApiProblemResults.SameUtcDate(existing.FechaIngreso, dto.FechaIngreso) &&
-        SameProcedencia(existing, dto) &&
-        ApiProblemResults.SameText(existing.Estado, dto.Estado) &&
-        ApiProblemResults.SameUtcDate(existing.FechaSalida, dto.FechaSalida) &&
-        ApiProblemResults.SameText(existing.Observaciones, dto.Observaciones);
+    private async Task<bool> MatchesAnimalAsync(Animal existing, AnimalCreateDto dto, CancellationToken ct)
+    {
+        var requestedExit = dto.FechaSalida;
+        Guid? registeredLot = existing.IdLote;
+        Guid? registeredPasture = existing.IdPotrero;
+        if (AnimalTraceability.HasExited(existing) && existing.VersionRegistro == 1)
+        {
+            var initial = await db.MovimientosAnimales.AsNoTracking().SingleOrDefaultAsync(m =>
+                m.IdAnimal == existing.IdAnimal && m.Tipo == "Alta" && m.EsTransicionAplicada == true, ct);
+            if (initial is not null)
+            {
+                registeredLot = initial.IdLoteDestino;
+                registeredPasture = initial.IdPotreroDestino;
+                requestedExit ??= existing.CreadoEn.Date;
+            }
+        }
+
+        return existing.IdRancho == dto.IdRancho &&
+            registeredLot == dto.IdLote && registeredPasture == dto.IdPotrero &&
+            AnimalEarTag.MatchesCreateReplay(existing.Arete, dto.Arete) &&
+            ApiProblemResults.SameText(existing.Raza, dto.Raza) &&
+            ApiProblemResults.SameText(existing.Sexo, dto.Sexo) &&
+            ApiProblemResults.SameUtcDate(existing.FechaNacimiento, dto.FechaNacimiento) &&
+            ApiProblemResults.SameUtcDate(existing.FechaIngreso, dto.FechaIngreso) &&
+            SameProcedencia(existing, dto) &&
+            AnimalTraceability.CanonicalState(existing.Estado) == AnimalTraceability.CanonicalState(dto.Estado) &&
+            ApiProblemResults.SameUtcDate(existing.FechaSalida, requestedExit) &&
+            ApiProblemResults.SameText(existing.Observaciones, dto.Observaciones);
+    }
 
     private static bool SameProcedencia(Animal existing, AnimalCreateDto dto)
     {

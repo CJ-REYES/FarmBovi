@@ -78,8 +78,8 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
     ranchId: string;
     tipo: MovementType;
     fecha: string;
-    origenLotId?: string;
-    destinoLotId?: string;
+    origenLotId?: string | null;
+    destinoLotId?: string | null;
     origenExterno?: string;
     destinoExterno?: string;
     motivo: string;
@@ -107,6 +107,18 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
           throw new Error('Animal no encontrado para registrar movimiento.');
         }
 
+        const activeLot = cattle.loteId ?? null;
+        if (input.origenLotId && input.origenLotId !== activeLot) {
+          throw new Error('El lote de origen no coincide con la asignación actual del animal.');
+        }
+        if (input.tipo === 'CambioInterno' && (!input.destinoLotId || input.destinoLotId === activeLot)) {
+          throw new Error('Selecciona un lote de destino distinto al lote actual.');
+        }
+
+        const documentary =
+          input.tipo === 'Traslado' && !input.destinoLotId ||
+          input.tipo === 'Alta' && cattle.estado === 'Activo' && (!input.destinoLotId || input.destinoLotId === activeLot);
+
         const effectiveRanchId = input.ranchId || cattle.ranchId;
         const now = await this.resolveNextEntityTimestamp(input.idMovimiento);
         const movement: LocalMovement = {
@@ -117,6 +129,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
           origenLotId: input.origenLotId,
           destinoLotId: input.destinoLotId,
           tipo: input.tipo,
+          esTransicionAplicada: documentary ? false : undefined,
           origenExterno: input.origenExterno,
           destinoExterno: input.destinoExterno,
           fecha: input.fecha,
@@ -147,7 +160,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
         // El movimiento conserva la intención de negocio. El servidor publica su efecto en el expediente por Pull.
         const cattleUpdates: Partial<LocalCattle> = {};
 
-        if (input.tipo === 'Alta' || input.tipo === 'CambioInterno') {
+        if (input.tipo === 'Alta' || input.tipo === 'CambioInterno' || input.tipo === 'Traslado') {
           if (input.destinoLotId && input.destinoLotId !== cattle.loteId) {
             cattleUpdates.loteId = input.destinoLotId;
           }

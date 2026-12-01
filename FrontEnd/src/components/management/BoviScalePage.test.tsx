@@ -293,6 +293,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     window.sessionStorage.setItem('farmbovi_access_token', 'jwt-ui-boviscale');
 
     const pesajeId = crypto.randomUUID();
+    let estimateRequest: { idSolicitud: string; idArchivo: string } | undefined;
     let resolveEstimate!: (res: Response) => void;
     const estimatePromise = new Promise<Response>((resolve) => {
       resolveEstimate = resolve;
@@ -333,6 +334,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       }
 
       if (url.includes('/api/boviscale/estimaciones') && init?.method === 'POST') {
+        estimateRequest = JSON.parse(String(init.body)) as typeof estimateRequest;
         return await estimatePromise;
       }
 
@@ -370,6 +372,7 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     await user.click(screen.getByRole('button', { name: /^Estimar Peso$/i }));
     expect(await within(statusBox).findByText(/Procesando estimación/i)).toBeInTheDocument();
     expect(screen.queryByTestId('boviscale-estimation-result')).not.toBeInTheDocument();
+    await waitFor(() => expect(estimateRequest).toBeDefined());
 
     // Backend .NET devuelve respuesta confirmada desde Python + MySQL
     const now = new Date().toISOString();
@@ -377,10 +380,10 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
       new Response(
         JSON.stringify({
           idPesaje: pesajeId,
-          idSolicitud: crypto.randomUUID(),
+          idSolicitud: estimateRequest?.idSolicitud,
           idRancho: RANCH_ID,
           idAnimal: ANIMAL_ID,
-          idArchivoMultimedia: null,
+          idArchivoMultimedia: estimateRequest?.idArchivo,
           pesoEstimadoKg: 482.5,
           unidadPeso: 'kg',
           confianzaModelo: 0.89,
@@ -496,16 +499,18 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     await user.click(screen.getByRole('button', { name: /^Estimar Peso$/i }));
     const statusBox = screen.getByTestId('boviscale-estimation-status');
     expect(await within(statusBox).findByText(/Error de procesamiento/i)).toBeInTheDocument();
-    expect(within(statusBox).getByText(/no pudo completarse/i)).toBeInTheDocument();
+    expect(within(statusBox).getByRole('alert')).toHaveTextContent(/no pudo completarse/i);
     expect(screen.queryByTestId('boviscale-estimation-result')).not.toBeInTheDocument();
     expect(await db.weighings.count()).toBe(0);
 
     // Intento 2: Reintentar -> Backend devuelve 401 JWT expirado -> dispara unauthorizedHandler
-    await user.click(within(statusBox).getByRole('button', { name: /Reintentar estimación/i }));
+    const retry = within(statusBox).getByRole('button', { name: /Reintentar estimación/i });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await user.click(retry);
     await waitFor(() => {
       expect(unauthorizedSpy).toHaveBeenCalledTimes(1);
     });
-    expect(within(statusBox).getByText(/sesión JWT expiró/i)).toBeInTheDocument();
+    await waitFor(() => expect(within(statusBox).getByRole('alert')).toHaveTextContent(/sesión JWT expiró/i));
     expect(await db.weighings.count()).toBe(0);
   });
 

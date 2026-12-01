@@ -44,5 +44,7 @@ public sealed class MovimientoAnimal
     [Required]
     public long VersionRegistro { get; set; } = 1;
 
+    public bool? EsTransicionAplicada { get; set; }
+
     public DateTime? EliminadoEn { get; set; }
 }

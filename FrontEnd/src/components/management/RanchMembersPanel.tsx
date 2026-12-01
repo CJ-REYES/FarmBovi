@@ -35,28 +35,31 @@ interface RanchMembersPanelProps {
 interface RanchMembersData {
   memberships: UsuarioRanchoDto[];
   users: UsuarioResponseDto[];
-  eligibleUsers: Awaited<ReturnType<typeof ranchPersonnelApi.eligible>>;
 }
 
 async function loadRanchMembers(ranchId: string, userId: string, signal: AbortSignal): Promise<RanchMembersData | null> {
-  const [allMemberships, users, eligibleUsers] = await Promise.all([
+  const [allMemberships, users] = await Promise.all([
     usuarioRanchosApi.list(signal),
-    usuariosApi.list(signal),
-    ranchPersonnelApi.eligible(ranchId, signal)
+    usuariosApi.list(signal)
   ]);
   const memberships = allMemberships.filter((member) => member.idRancho === ranchId);
   const allowed = memberships.some((member) =>
     member.idUsuario === userId && isActiveMember(member) && isRanchAdminRole(member.rol)
   );
-  return allowed ? { memberships, users, eligibleUsers } : null;
+  return allowed ? { memberships, users } : null;
 }
 
-function RanchInvitations({ ranchId }: { ranchId: string }) {
+function RanchInvitations({ ranchId, formerMember }: { ranchId: string; formerMember: UsuarioRanchoDto | null }) {
   const [invitations, setInvitations] = useState<RanchInvitation[]>([]);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const inviteInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (formerMember) inviteInput.current?.focus();
+  }, [formerMember]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,7 +82,7 @@ function RanchInvitations({ ranchId }: { ranchId: string }) {
     setError('');
     setCode('');
     try {
-      const result = await ranchPersonnelApi.invite(ranchId, String(input.get('correo') ?? '').trim(), String(input.get('rol') ?? ''));
+      const result = await ranchPersonnelApi.invite(ranchId, String(input.get('idDestinatario') ?? '').trim(), String(input.get('rol') ?? ''));
       setInvitations((rows) => [...rows, result.invitacion]);
       setLoaded(true);
       setCode(result.codigo);
@@ -108,13 +111,18 @@ function RanchInvitations({ ranchId }: { ranchId: string }) {
   return (
     <section className="space-y-3 border-t border-border-light pt-4">
       <h3 className="font-bold text-brand-forest">Agregar trabajador</h3>
-      <form onSubmit={(event) => void invite(event)}>
+      <p id="invite-identity" className="text-sm text-brand-slate">
+        Pide a la persona registrada su identificador de cuenta en privado y confirma su identidad antes de generar el código.
+      </p>
+      <form key={formerMember?.idUsuarioRancho ?? 'new'} onSubmit={(event) => void invite(event)}>
         <fieldset disabled={busy} className="flex flex-wrap items-end gap-2">
           <label className="grid min-w-0 gap-1 text-sm font-semibold text-brand-slate">
-            Correo del trabajador
-            <input type="email" name="correo" required maxLength={254} className={controlClass} />
+            Identificador de cuenta del trabajador
+            <input ref={inviteInput} name="idDestinatario" required maxLength={36} defaultValue={formerMember?.idUsuario}
+              pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+              aria-describedby="invite-identity" autoCapitalize="none" spellCheck={false} className={controlClass} />
           </label>
-          <RoleSelect />
+          <RoleSelect current={formerMember?.rol} />
           <button className={buttonClass} type="submit">Generar invitación</button>
         </fieldset>
       </form>
@@ -129,7 +137,9 @@ function RanchInvitations({ ranchId }: { ranchId: string }) {
         <ul className="space-y-2" aria-label="Invitaciones pendientes">
           {invitations.map((invitation) => (
             <li key={invitation.idInvitacion} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span className="min-w-0 break-all">{invitation.correo} · {invitation.rol} · vence {new Date(invitation.expiraEn).toLocaleDateString()}</span>
+              <span className="min-w-0 break-all">
+                {invitation.idDestinatario ?? `${invitation.correo ?? 'Invitación histórica'} (requiere nueva emisión)`} · {invitation.rol} · vence {new Date(invitation.expiraEn).toLocaleDateString()}
+              </span>
               <button className={buttonClass} type="button" disabled={busy} onClick={() => void cancel(invitation)}>Cancelar invitación</button>
             </li>
           ))}
@@ -144,8 +154,10 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [restoreMember, setRestoreMember] = useState<UsuarioRanchoDto | null>(null);
   const session = useRef<AbortController | null>(null);
   const mutationInFlight = useRef(false);
 
@@ -181,6 +193,7 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
     mutationInFlight.current = true;
     setSaving(true);
     setError('');
+    setConflict('');
     setNotice('');
     try {
       await request();
@@ -196,10 +209,13 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
     } catch (err) {
       if (!signal.aborted) {
         if (err instanceof ApiError && err.status === 412) {
-          setData(null);
           setConfirmRevoke(null);
+          setRestoreMember(null);
+          setConflict('Los permisos cambiaron mientras tenías abierto el panel. Revisa el estado actual y confirma de nuevo la acción si todavía corresponde.');
+          await reload(signal);
+        } else {
+          setError(err instanceof Error ? err.message : 'No se pudieron guardar los permisos.');
         }
-        setError(err instanceof Error ? err.message : 'No se pudo guardar la membresía.');
       }
     } finally {
       mutationInFlight.current = false;
@@ -208,28 +224,14 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
   };
 
   const usersById = new Map(data?.users.map((user) => [user.idUsuario, user]));
-  const linkableUsers = data?.eligibleUsers ?? [];
-
-  const linkUser = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const input = new FormData(event.currentTarget);
-    const target = linkableUsers.find(({ idUsuario }) => idUsuario === input.get('idUsuario'));
-    const role = String(input.get('rol') ?? '');
-    if (!target || !RANCH_ROLES.includes(role)) return;
-    void mutate(target.idUsuario, () => usuarioRanchosApi.create({
-      idUsuario: target.idUsuario, idRancho: ranchId, rol: role, estado: 'Activo'
-    }), 'Membresía vinculada.');
-  };
 
   const updateMember = (event: FormEvent<HTMLFormElement>, member: UsuarioRanchoDto) => {
     event.preventDefault();
     const role = String(new FormData(event.currentTarget).get('rol') ?? '');
-    if (!RANCH_ROLES.includes(role)) return;
-    const active = isActiveMember(member);
-    if (active && role === member.rol) return;
+    if (!isActiveMember(member) || !RANCH_ROLES.includes(role) || role === member.rol) return;
     void mutate(member.idUsuario, () => usuarioRanchosApi.update(member.idUsuarioRancho, {
       idUsuario: member.idUsuario, idRancho: ranchId, rol: role, estado: 'Activo'
-    }, member.versionRegistro), active ? 'Rol actualizado.' : 'Membresía reactivada.');
+    }, member.versionRegistro), 'Rol actualizado.');
   };
 
   return (
@@ -243,8 +245,9 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
           <button type="button" className={buttonClass} disabled={saving} onClick={onClose}>Cerrar</button>
         </header>
 
-        {loading && <p role="status" className="text-sm">Consultando membresías…</p>}
+        {loading && <p role="status" className="text-sm">Consultando permisos…</p>}
         {notice && <p role="status" className="mb-3 text-sm font-semibold text-status-success">{notice}</p>}
+        {conflict && <p role="alert" className="mb-3 text-sm text-status-error">{conflict}</p>}
         {error && (
           <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
             <p role="alert" className="text-status-error">{error}</p>
@@ -276,19 +279,18 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
                       <p className="break-all text-sm text-brand-slate">{visibleUser?.correo || member.idUsuario}</p>
                       <p className="text-sm text-brand-slate">{active ? 'Activa' : 'Inactiva'} · {member.rol}</p>
                     </div>
-                    <form
-                      key={member.versionRegistro}
-                      onSubmit={(event) => updateMember(event, member)}
-                      className="flex flex-wrap items-end gap-2"
-                    >
-                      <RoleSelect current={member.rol} />
-                      <button type="submit" className={buttonClass}>{active ? 'Guardar rol' : 'Restablecer acceso'}</button>
-                      {active && (
+                    {active ? (
+                      <form key={member.versionRegistro} aria-label="Administrar permisos"
+                        onSubmit={(event) => updateMember(event, member)} className="flex flex-wrap items-end gap-2">
+                        <RoleSelect current={member.rol} />
+                        <button type="submit" className={buttonClass}>Guardar rol</button>
                         <button type="button" className={buttonClass} onClick={() => setConfirmRevoke(member.idUsuarioRancho)}>
                           Retirar acceso
                         </button>
-                      )}
-                    </form>
+                      </form>
+                    ) : (
+                      <button type="button" className={buttonClass} onClick={() => setRestoreMember(member)}>Restablecer acceso</button>
+                    )}
                     {confirmRevoke === member.idUsuarioRancho && active && (
                       <div className="space-y-2 rounded-md border border-border-light p-3">
                         <p className="text-sm text-brand-slate">¿Retirar su acceso a este rancho?</p>
@@ -312,25 +314,9 @@ export default function RanchMembersPanel({ ranchId, ranchName, userId, onClose,
                 );
               })}
             </ul>
-            {linkableUsers.length > 0 && (
-              <form onSubmit={linkUser} className="space-y-2 border-t border-border-light pt-4">
-                <h3 className="font-bold text-brand-forest">Vincular una cuenta existente</h3>
-                <div className="flex flex-wrap items-end gap-2">
-                  <label className="grid min-w-0 gap-1 text-sm font-semibold text-brand-slate">
-                    Cuenta
-                    <select name="idUsuario" defaultValue="" required className={`${controlClass} w-full`}>
-                      <option value="" disabled>Selecciona una cuenta</option>
-                      {linkableUsers.map((user) => <option key={user.idUsuario} value={user.idUsuario}>{user.nombre} ({user.correo})</option>)}
-                    </select>
-                  </label>
-                  <RoleSelect />
-                  <button type="submit" className={buttonClass}>Vincular</button>
-                </div>
-              </form>
-            )}
           </fieldset>
         )}
-        {data && <RanchInvitations ranchId={ranchId} />}
+        {data && <RanchInvitations ranchId={ranchId} formerMember={restoreMember} />}
       </div>
     </ModalOverlay>
   );

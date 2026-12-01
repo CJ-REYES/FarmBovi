@@ -147,7 +147,7 @@ const ESTIMATION_STEP_META: Record<
   },
   error_procesamiento: {
     label: 'Error de procesamiento',
-    description: 'No se pudo completar la estimación. No se registró ningún pesaje.',
+    description: 'Este dispositivo aún espera una confirmación del servidor.',
     badgeClass: 'bg-status-danger/15 text-status-danger border border-status-danger/30'
   }
 };
@@ -700,7 +700,7 @@ export default function BoviScalePage() {
         setEstimationResult(null);
         setEstimationStep('error_procesamiento');
         setEstimationError(
-          result.error || 'No se pudo completar la estimación de peso. No se registró ningún pesaje.'
+          result.error || 'No se pudo confirmar la estimación de peso en este dispositivo.'
         );
         setRetryableEstimation(Boolean(result.retryable));
         setLastEstimationContext({

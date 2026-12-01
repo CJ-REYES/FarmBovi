@@ -635,16 +635,22 @@ export async function mapRemoteChangeToLocalEntity(
       const fecha = readString(data, ['fecha', 'date'], change.actualizadoEnServidor);
       const motivo =
         readNullableString(data, ['motivo', 'reason'], existingMovement?.motivo ?? undefined) ?? '';
-      const rawOrigen = readNullableString(
-        data,
+      const lotEndpoint = (keys: readonly string[], fallback: string | null | undefined) => {
+        const key = keys.find((candidate) => Object.hasOwn(data, candidate));
+        return key === undefined ? fallback : data[key] === null ? null : readNullableString(data, [key]);
+      };
+      const rawOrigen = lotEndpoint(
         ['idLoteOrigen', 'origenLotId', 'originLotId'],
         existingMovement?.origenLotId
       );
-      const rawDestino = readNullableString(
-        data,
+      const rawDestino = lotEndpoint(
         ['idLoteDestino', 'destinoLotId', 'destinationLotId'],
         existingMovement?.destinoLotId
       );
+      const transition = data.esTransicionAplicada;
+      const esTransicionAplicada = typeof transition === 'boolean' || transition === null
+        ? transition
+        : existingMovement?.esTransicionAplicada;
       const origenPotreroId = readNullableString(
         data, ['idPotreroOrigen', 'origenPotreroId'], existingMovement?.origenPotreroId
       );
@@ -678,8 +684,9 @@ export async function mapRemoteChangeToLocalEntity(
       const movementRecord: LocalMovement = {
         ...baseFields,
         cattleId,
-        origenLotId: rawOrigen ? await resolveLocalForeignUuid(lotsTable, rawOrigen) : undefined,
-        destinoLotId: rawDestino ? await resolveLocalForeignUuid(lotsTable, rawDestino) : undefined,
+        origenLotId: rawOrigen ? await resolveLocalForeignUuid(lotsTable, rawOrigen) : rawOrigen,
+        destinoLotId: rawDestino ? await resolveLocalForeignUuid(lotsTable, rawDestino) : rawDestino,
+        esTransicionAplicada,
         origenPotreroId,
         destinoPotreroId,
         tipo,

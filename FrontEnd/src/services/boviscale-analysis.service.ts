@@ -44,6 +44,7 @@ export interface RequestBoviScaleEstimationResult {
   queuedOffline?: boolean;
   error?: string;
   httpStatus?: number | null;
+  retryAfterMs?: number | null;
   retryable?: boolean;
 }
 
@@ -55,18 +56,25 @@ export interface BoviScaleQueueSummary {
 
 const inFlightJobIds = new Set<string>();
 const inFlightRequestIds = new Set<string>();
+const MAX_ANALYSIS_ATTEMPTS = 12;
 let queueProcessingLock = false;
 
 function isValidBackendEstimationResponse(
-  raw: unknown
+  raw: unknown,
+  expected: SolicitarEstimacionPesoPayload
 ): raw is EstimacionPesoBoviScaleDto {
   if (!raw || typeof raw !== 'object') return false;
   const r = raw as Record<string, unknown>;
   return (
     typeof r.idPesaje === 'string' &&
     isValidGuid(r.idPesaje) &&
-    typeof r.idAnimal === 'string' &&
-    isValidGuid(r.idAnimal) &&
+    sameIdentifier(r.idSolicitud, expected.idSolicitud) &&
+    sameIdentifier(r.idAnimal, expected.idAnimal) &&
+    sameIdentifier(r.idArchivoMultimedia, expected.idArchivo) &&
+    typeof r.idRancho === 'string' &&
+    isValidGuid(r.idRancho) &&
+    (!expected.idRancho || sameIdentifier(r.idRancho, expected.idRancho)) &&
+    r.origenPesaje === 'boviscale_ia' &&
     typeof r.pesoEstimadoKg === 'number' &&
     Number.isFinite(r.pesoEstimadoKg) &&
     r.pesoEstimadoKg > 0 &&
@@ -75,9 +83,14 @@ function isValidBackendEstimationResponse(
   );
 }
 
+function sameIdentifier(actual: unknown, expected: string): boolean {
+  return typeof actual === 'string' && actual.toLowerCase() === expected.toLowerCase();
+}
+
 function mapEstimationApiError(err: unknown): {
   message: string;
   httpStatus: number | null;
+  retryAfterMs?: number | null;
   retryable: boolean;
 } {
   if (err instanceof ApiError) {
@@ -122,6 +135,7 @@ function mapEstimationApiError(err: unknown): {
           err.message ||
           'El servicio de estimación alcanzó su límite temporal de solicitudes. Intenta nuevamente más tarde.',
         httpStatus: 429,
+        retryAfterMs: err.retryAfterMs,
         retryable: true
       };
     }
@@ -132,7 +146,7 @@ function mapEstimationApiError(err: unknown): {
             ? 'El análisis no pudo completarse porque el servicio de estimación excedió el tiempo de espera.'
             : status === 0
               ? 'No fue posible establecer conexión con el servidor para completar el análisis.'
-              : 'El análisis no pudo completarse porque el servicio de estimación de peso no respondió correctamente.',
+              : `El análisis no pudo completarse. ${err.message || 'El servicio de estimación de peso no está disponible.'}`,
         httpStatus: status,
         retryable: true
       };
@@ -155,29 +169,19 @@ function mapEstimationApiError(err: unknown): {
 }
 
 /**
- * Persiste una solicitud de análisis BoviScale pendiente en `db.weighingAnalysisJobs`
- * cuando no hay conexión, sin inventar ni registrar ningún peso en `db.weighings`.
+ * Conserva la identidad y el contenido de la solicitud antes de iniciar el envío.
  */
-async function upsertPendingOfflineAnalysisRequest(params: {
+async function saveAnalysisRequest(params: {
   idSolicitud: string;
   idMedia: string;
   idBovino: string;
   ranchId?: string;
   angulo?: string;
   distanciaEstimadaCm?: number;
+  observaciones?: string;
 }): Promise<LocalWeighingAnalysisJob> {
   const now = new Date().toISOString();
   const jobs = db.weighingAnalysisJobs;
-  const existing = await jobs.get(params.idSolicitud);
-  if (existing && existing.estado !== 'cancelado' && existing.estado !== 'confirmado') {
-    await jobs.update(existing.idTrabajo, {
-      estado: 'pendiente_de_analisis',
-      proximoIntento: null,
-      actualizadoEn: now
-    });
-    return { ...existing, estado: 'pendiente_de_analisis', proximoIntento: null, actualizadoEn: now };
-  }
-
   const job: LocalWeighingAnalysisJob = {
     idTrabajo: params.idSolicitud,
     idMedia: params.idMedia,
@@ -191,6 +195,7 @@ async function upsertPendingOfflineAnalysisRequest(params: {
     confianzaModelo: null,
     versionModelo: null,
     observacionesModelo: null,
+    observacionesSolicitud: params.observaciones?.trim() || undefined,
     metadatosCaptura: {
       angulo: params.angulo || 'Lateral 90°',
       distanciaEstimadaCm: params.distanciaEstimadaCm,
@@ -206,28 +211,34 @@ async function upsertPendingOfflineAnalysisRequest(params: {
     completadoEn: null
   };
 
-  await jobs.put(job);
-  return job;
+  return db.transaction('rw', jobs, async () => {
+    const existing = await jobs.get(params.idSolicitud);
+    if (existing) return existing;
+    await jobs.add(job);
+    return job;
+  });
 }
 
 async function markPendingJobCompletedIfExists(dto: EstimacionPesoBoviScaleDto): Promise<void> {
   if (!dto.idSolicitud) return;
   const now = new Date().toISOString();
-  await db.weighingAnalysisJobs.update(dto.idSolicitud, {
-    estado: 'confirmado',
-    pesoEstimadoKg: dto.pesoEstimadoKg,
-    pesoConfirmadoKg: dto.pesoEstimadoKg,
-    idPesajeConfirmado: dto.idPesaje,
-    confianzaModelo: dto.confianzaModelo,
-    versionModelo: dto.versionModelo,
-    observacionesModelo: dto.observaciones,
-    ultimoError: null,
-    codigoErrorHttp: null,
-    proximoIntento: null,
-    analizadoEn: now,
-    actualizadoEn: now,
-    completadoEn: now
-  });
+  await db.weighingAnalysisJobs.where(':id').equals(dto.idSolicitud)
+    .filter((job) => job.estado !== 'cancelado')
+    .modify({
+      estado: 'confirmado',
+      pesoEstimadoKg: dto.pesoEstimadoKg,
+      pesoConfirmadoKg: dto.pesoEstimadoKg,
+      idPesajeConfirmado: dto.idPesaje,
+      confianzaModelo: dto.confianzaModelo,
+      versionModelo: dto.versionModelo,
+      observacionesModelo: dto.observaciones,
+      ultimoError: null,
+      codigoErrorHttp: null,
+      proximoIntento: null,
+      analizadoEn: now,
+      actualizadoEn: now,
+      completadoEn: now
+    });
 }
 
 export const BoviScaleAnalysisService = {
@@ -240,7 +251,27 @@ export const BoviScaleAnalysisService = {
   },
 
   isJobInFlight(idTrabajo: string): boolean {
-    return inFlightJobIds.has(idTrabajo);
+    return inFlightJobIds.has(idTrabajo) || inFlightRequestIds.has(idTrabajo);
+  },
+
+  async recordAnalysisFailure(
+    job: LocalWeighingAnalysisJob,
+    error: Pick<RequestBoviScaleEstimationResult, 'error' | 'httpStatus' | 'retryable' | 'retryAfterMs'>
+  ): Promise<void> {
+    const isQuota = error.httpStatus === 429;
+    const backoffMs = Math.max(
+      this.calculateBackoffMs(job.intentos),
+      isQuota ? 5 * 60 * 1000 : 0,
+      error.retryAfterMs && Number.isFinite(error.retryAfterMs) ? error.retryAfterMs : 0
+    );
+    await MediaRepository.markJobAnalysisError(job.idTrabajo, {
+      errorMsg: error.error || 'No se pudo completar el análisis BoviScale.',
+      httpStatus: error.httpStatus ?? null,
+      isQuotaExceeded: isQuota,
+      nextRetryIso: error.retryable && job.intentos + 1 < MAX_ANALYSIS_ATTEMPTS
+        ? new Date(Date.now() + backoffMs).toISOString()
+        : null
+    });
   },
 
   /**
@@ -273,18 +304,8 @@ export const BoviScaleAnalysisService = {
     const isCurrent = DatabaseManager.captureContext();
     const idSolicitud =
       input.idSolicitud && isValidGuid(input.idSolicitud)
-        ? input.idSolicitud
+        ? input.idSolicitud.toLowerCase()
         : generateUuid();
-
-    if (inFlightRequestIds.has(idSolicitud)) {
-      return {
-        ok: false,
-        step: 'procesando_estimacion',
-        idSolicitud,
-        error: 'Ya existe una solicitud de estimación en curso para esta fotografía.',
-        retryable: false
-      };
-    }
 
     const cattleId = (input.cattleId || '').trim();
     if (!cattleId || !isValidGuid(cattleId)) {
@@ -336,18 +357,29 @@ export const BoviScaleAnalysisService = {
       }
     }
 
-    onStepChange?.('fotografia_validada');
+    if (inFlightRequestIds.has(idSolicitud)) {
+      return {
+        ok: false,
+        step: 'procesando_estimacion',
+        idSolicitud,
+        error: 'Ya existe una solicitud de estimación en curso para esta fotografía.',
+        retryable: false
+      };
+    }
     inFlightRequestIds.add(idSolicitud);
 
     let resolvedMediaId = input.existingMediaId;
     let resolvedPhoto: StoredAnimalPhoto | undefined;
+    let job: LocalWeighingAnalysisJob | undefined;
 
     try {
+      onStepChange?.('fotografia_validada');
       // 1. Persistir localmente la fotografía en IndexedDB (o recuperar existente)
       if (input.existingMediaId) {
         const existingMedia = await MediaRepository.getById(input.existingMediaId);
         if (!isCurrent()) throw new LocalDatabaseLockedError();
-        if (!existingMedia) {
+        if (!existingMedia || existingMedia.deletedAt ||
+            (existingMedia.cattleId || existingMedia.idEntidadRelacionada) !== cattleId) {
           onStepChange?.('error_procesamiento');
           return {
             ok: false,
@@ -386,19 +418,34 @@ export const BoviScaleAnalysisService = {
         };
       }
 
-      // 2. Comportamiento Offline-First: conservar fotografía + solicitud pendiente sin inventar peso
+      // 2. Conservar la solicitud antes de iniciar cualquier envío.
+      const savedJob = await saveAnalysisRequest({
+        idSolicitud,
+        idMedia: resolvedMediaId,
+        idBovino: cattleId,
+        ranchId: animal.ranchId,
+        angulo: input.anguloCaptura,
+        distanciaEstimadaCm: input.distanciaEstimadaCm,
+        observaciones: input.observaciones
+      });
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+      if (savedJob.estado === 'cancelado' || savedJob.idMedia !== resolvedMediaId ||
+          savedJob.idBovino !== cattleId || (savedJob.ranchId && savedJob.ranchId !== animal.ranchId)) {
+        onStepChange?.('error_procesamiento');
+        return {
+          ok: false,
+          step: 'error_procesamiento',
+          idSolicitud,
+          mediaId: resolvedMediaId,
+          photo: resolvedPhoto,
+          error: 'La solicitud fue cancelada o está vinculada con otra fotografía o bovino.',
+          httpStatus: 409,
+          retryable: false
+        };
+      }
+      job = savedJob;
       const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
       if (!isOnline) {
-        await upsertPendingOfflineAnalysisRequest({
-          idSolicitud,
-          idMedia: resolvedMediaId,
-          idBovino: cattleId,
-          ranchId: animal.ranchId,
-          angulo: input.anguloCaptura,
-          distanciaEstimadaCm: input.distanciaEstimadaCm
-        });
-        if (!isCurrent()) throw new LocalDatabaseLockedError();
-
         onStepChange?.('error_procesamiento');
         return {
           ok: false,
@@ -428,10 +475,16 @@ export const BoviScaleAnalysisService = {
         };
       }
 
+      await MediaRepository.markJobAnalyzing(idSolicitud);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+
       // 3. Asegurar que la fotografía esté subida al backend .NET
       let currentMedia = await MediaRepository.getById(resolvedMediaId);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
-      if (currentMedia && currentMedia.estadoArchivo !== 'subido') {
+      if (!currentMedia || currentMedia.deletedAt) {
+        throw new ApiError('La fotografía fue retirada antes de solicitar la estimación.', 404);
+      }
+      if (currentMedia.estadoArchivo !== 'subido') {
         const uploadOutcome = await MediaSyncEngine.syncSingleMedia(currentMedia.id);
         if (!isCurrent()) throw new LocalDatabaseLockedError();
         currentMedia = await MediaRepository.getById(resolvedMediaId);
@@ -440,6 +493,9 @@ export const BoviScaleAnalysisService = {
           resolvedPhoto = PhotoCaptureService.toStoredPhoto(currentMedia);
         }
         if (!uploadOutcome.synced || !currentMedia || currentMedia.estadoArchivo !== 'subido') {
+          const error = uploadOutcome.error ||
+            'No fue posible subir la fotografía al servidor antes de solicitar la estimación.';
+          await this.recordAnalysisFailure(job, { error, retryable: true });
           onStepChange?.('error_procesamiento');
           return {
             ok: false,
@@ -447,9 +503,7 @@ export const BoviScaleAnalysisService = {
             idSolicitud,
             mediaId: resolvedMediaId,
             photo: resolvedPhoto,
-            error:
-              uploadOutcome.error ||
-              'No fue posible subir la fotografía al servidor antes de solicitar la estimación.',
+            error,
             retryable: true
           };
         }
@@ -465,9 +519,9 @@ export const BoviScaleAnalysisService = {
         idRancho: ranchId && isValidGuid(ranchId) ? ranchId : undefined,
         idArchivo: remoteMediaId,
         fechaPesaje: currentMedia?.fechaCaptura,
-        anguloCaptura: input.anguloCaptura?.trim() || undefined,
-        distanciaEstimadaCm: input.distanciaEstimadaCm,
-        observaciones: input.observaciones?.trim() || undefined
+        anguloCaptura: job.metadatosCaptura?.angulo?.trim() || undefined,
+        distanciaEstimadaCm: job.metadatosCaptura?.distanciaEstimadaCm,
+        observaciones: job.observacionesSolicitud
       };
 
       // 4. Solicitar estimación al backend .NET (que invoca Python y persiste en MySQL)
@@ -477,7 +531,9 @@ export const BoviScaleAnalysisService = {
       const responseDto = await boviScaleApi.requestEstimation(payload);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
-      if (!isValidBackendEstimationResponse(responseDto)) {
+      if (!isValidBackendEstimationResponse(responseDto, payload)) {
+        const error = 'El servidor devolvió una respuesta incompleta o que no corresponde a la solicitud de estimación.';
+        await this.recordAnalysisFailure(job, { error, httpStatus: 502, retryable: true });
         onStepChange?.('error_procesamiento');
         return {
           ok: false,
@@ -485,8 +541,7 @@ export const BoviScaleAnalysisService = {
           idSolicitud,
           mediaId: resolvedMediaId,
           photo: resolvedPhoto,
-          error:
-            'El servidor devolvió una respuesta incompleta o sin peso válido en kg. No se registró ningún pesaje.',
+          error,
           httpStatus: 502,
           retryable: true
         };
@@ -516,6 +571,10 @@ export const BoviScaleAnalysisService = {
     } catch (err) {
       if (!isCurrent()) throw new LocalDatabaseLockedError();
       const mapped = mapEstimationApiError(err);
+      if (job) {
+        await this.recordAnalysisFailure(job, { ...mapped, error: mapped.message });
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
+      }
       onStepChange?.('error_procesamiento');
       return {
         ok: false,
@@ -525,6 +584,7 @@ export const BoviScaleAnalysisService = {
         photo: resolvedPhoto,
         error: mapped.message,
         httpStatus: mapped.httpStatus,
+        retryAfterMs: mapped.retryAfterMs,
         retryable: mapped.retryable
       };
     } finally {
@@ -551,7 +611,7 @@ export const BoviScaleAnalysisService = {
     }
 
     const job = await db.weighingAnalysisJobs.get(idTrabajo);
-    if (!isCurrent() || !job) {
+    if (!isCurrent() || !job || this.isJobInFlight(idTrabajo)) {
       return { processed: false, quotaExceeded: false };
     }
 
@@ -575,23 +635,17 @@ export const BoviScaleAnalysisService = {
         existingMediaId: job.idMedia,
         idSolicitud: job.idTrabajo,
         anguloCaptura: job.metadatosCaptura?.angulo,
-        distanciaEstimadaCm: job.metadatosCaptura?.distanciaEstimadaCm
+        distanciaEstimadaCm: job.metadatosCaptura?.distanciaEstimadaCm,
+        observaciones: job.observacionesSolicitud
       });
       if (!isCurrent()) return { processed: false, quotaExceeded: false };
 
       if (!res.ok || !res.estimation) {
-        const isQuota = res.httpStatus === 429;
-        const backoffMs = isQuota
-          ? Math.max(5 * 60 * 1000, this.calculateBackoffMs(job.intentos))
-          : this.calculateBackoffMs(job.intentos);
-
-        await MediaRepository.markJobAnalysisError(idTrabajo, {
-          errorMsg: res.error || 'No se pudo completar el análisis BoviScale.',
-          httpStatus: res.httpStatus ?? null,
-          isQuotaExceeded: isQuota,
-          nextRetryIso: res.retryable ? new Date(Date.now() + backoffMs).toISOString() : null
-        });
-        return { processed: false, quotaExceeded: isQuota, result: res };
+        const current = await db.weighingAnalysisJobs.get(idTrabajo);
+        if (isCurrent() && current?.estado === 'enviando_analisis') {
+          await this.recordAnalysisFailure(current, res);
+        }
+        return { processed: false, quotaExceeded: res.httpStatus === 429, result: res };
       }
 
       return { processed: true, quotaExceeded: false, result: res };
@@ -624,13 +678,13 @@ export const BoviScaleAnalysisService = {
 
     queueProcessingLock = true;
     try {
-      await MediaRepository.recoverInterruptedJobs(inFlightJobIds);
+      await MediaRepository.recoverInterruptedJobs(new Set([...inFlightJobIds, ...inFlightRequestIds]));
       if (!isCurrent()) return summary;
       const pendingJobs = await MediaRepository.getPendingAnalysisJobs();
 
       for (const job of pendingJobs) {
         if (!isCurrent()) break;
-        if (job.intentos >= 12) continue;
+        if (job.intentos >= MAX_ANALYSIS_ATTEMPTS) continue;
         if (allowedRanches !== null && (!job.ranchId || !allowedRanches.has(job.ranchId))) {
           continue;
         }

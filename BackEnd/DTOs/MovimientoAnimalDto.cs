@@ -129,6 +129,7 @@ public sealed class MovimientoAnimalResponseDto
     public Guid IdAutor { get; set; }
     public DateTime CreadoEn { get; set; }
     public long VersionRegistro { get; set; }
+    public bool? EsTransicionAplicada { get; set; }
     public DateTime? EliminadoEn { get; set; }
 }
 

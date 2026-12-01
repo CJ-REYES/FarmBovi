@@ -163,6 +163,7 @@ export default async function globalSetup() {
       Cors__AllowedOrigins__0: `http://127.0.0.1:${APP_PORT}`,
       Cors__AllowedOrigins__1: `http://localhost:${APP_PORT}`,
       Cors__AllowLocalNetworkOrigins: 'false',
+      BoviScale__BaseUrl: '',
       MediaStorage__PrivateRootPath: mediaDir
     }
   });

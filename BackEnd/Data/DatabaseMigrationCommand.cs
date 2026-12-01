@@ -98,6 +98,7 @@ internal static class DatabaseMigrationCommand
             }
 
             await RecoverableDomainMigrations.ApplyAsync(db, history, await ReadHistoryAsync(db, ct), output, ct);
+            await RecoverableDomainMigrations.ApplyMovementProtectionAsync(db, history, await ReadHistoryAsync(db, ct), output, ct);
             await db.Database.MigrateAsync(ct);
             var finalHistory = await ReadHistoryAsync(db, ct);
             var finalSchema = await EarTagMigrationSchema.InspectAsync(db, ct);

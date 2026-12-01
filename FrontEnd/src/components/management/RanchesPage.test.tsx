@@ -75,7 +75,6 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     const date = '2026-11-01T12:00:00Z';
     const ownerId = 'f0000000-0000-4000-8000-000000000001';
     const operatorId = 'f0000000-0000-4000-8000-000000000002';
-    const visitorId = 'f0000000-0000-4000-8000-000000000003';
     const ranchId = 'f0000000-0000-4000-8000-000000000004';
     const otherRanchId = 'f0000000-0000-4000-8000-000000000005';
     const membershipId = 'f0000000-0000-4000-8000-000000000006';
@@ -106,29 +105,28 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     const profiles = [
       { idUsuario: ownerId, nombre: 'Dueña', correo: 'duena@example.invalid', estado: 'Activo' },
       { idUsuario: operatorId, nombre: 'Operador de Monte', correo: 'operador@example.invalid', estado: 'Activo' },
-      { idUsuario: visitorId, nombre: 'Cuenta de otro rancho administrado', correo: 'visitante@example.invalid', estado: 'Activo' }
     ];
     const writes: { method: string; path: string; version: string | null; body?: unknown }[] = [];
-    let newMembership: UsuarioRanchoDto | null = null;
+    const invitePath = `/api/personal-rancho/${ranchId}/invitaciones`;
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname;
       const method = init?.method ?? 'GET';
       if (method === 'GET' && path === '/api/usuario-ranchos') {
-        return Response.json([owner, member, ...(newMembership ? [newMembership] : []),
+        return Response.json([owner, member,
           { ...member, idUsuarioRancho: otherRanchId, idRancho: otherRanchId, rol: 'Vaquero' }]);
       }
       if (method === 'GET' && path === '/api/usuarios') return Response.json(profiles);
-      if (method === 'GET' && path === `/api/personal-rancho/${ranchId}/elegibles`) {
-        return Response.json(newMembership ? [] : [profiles[2]]);
+      if (method === 'GET' && path === invitePath) return Response.json([]);
+      if (method === 'POST' && path === invitePath) {
+        const body = JSON.parse(String(init?.body));
+        writes.push({ method, path, body, version: null });
+        return Response.json({
+          invitacion: { idInvitacion: membershipId, ...body, correo: null, expiraEn: date }, codigo: 'ab'.repeat(32)
+        }, { status: 201 });
       }
-      if (method === 'GET' && path === `/api/personal-rancho/${ranchId}/invitaciones`) return Response.json([]);
       if (path.startsWith('/api/usuario-ranchos')) {
         const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
         writes.push({ method, path, body, version: new Headers(init?.headers).get('If-Match') });
-        if (method === 'POST') {
-          newMembership = { ...body, idUsuarioRancho: visitorId, fechaAlta: date, fechaBaja: null, versionRegistro: 1 };
-          return Response.json(newMembership, { status: 201 });
-        }
         const target = path.endsWith(ownerId) ? owner : member;
         if (new Headers(init?.headers).get('If-Match') !== `"${target.versionRegistro}"`) {
           return Response.json({ detail: 'Vuelve a consultar la membresía antes de guardar cambios.' }, { status: 412 });
@@ -155,26 +153,25 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     await user.selectOptions(within(operatorRow).getByLabelText('Rol'), 'Veterinario');
     await user.click(within(operatorRow).getByRole('button', { name: 'Guardar rol' }));
     expect(await within(operatorRow).findByText('Activa · Veterinario')).toBeInTheDocument();
-    await user.click(within(operatorRow).getByRole('button', { name: 'Retirar acceso' }));
-    expect(writes).toHaveLength(1);
-    await user.click(within(operatorRow).getByRole('button', { name: 'Confirmar retiro' }));
-    expect(await within(operatorRow).findByText('Inactiva · Veterinario')).toBeInTheDocument();
-    await user.click(within(operatorRow).getByRole('button', { name: 'Restablecer acceso' }));
-    expect(await within(operatorRow).findByText('Activa · Veterinario')).toBeInTheDocument();
 
-    const linkForm = within(dialog).getByRole('heading', { name: 'Vincular una cuenta existente' }).closest('form')!;
-    await user.selectOptions(within(linkForm).getByLabelText('Cuenta'), visitorId);
-    await user.selectOptions(within(linkForm).getByLabelText('Rol'), 'Consulta');
-    await user.click(within(linkForm).getByRole('button', { name: 'Vincular' }));
-    expect(await within(dialog).findByText('Activa · Consulta')).toBeInTheDocument();
-
-    Object.assign(member, { estado: 'Inactivo', fechaBaja: date, versionRegistro: 5 });
+    Object.assign(member, { rol: 'Vaquero', versionRegistro: 3 });
     await user.selectOptions(within(operatorRow).getByLabelText('Rol'), 'Auditor');
     await user.click(within(operatorRow).getByRole('button', { name: 'Guardar rol' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Vuelve a consultar la membresía');
-    expect(within(dialog).queryByRole('button', { name: 'Guardar rol' })).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole('button', { name: 'Volver a consultar' }));
-    expect(await within(dialog).findByText('Inactiva · Veterinario')).toBeInTheDocument();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Revisa el estado actual y confirma de nuevo');
+    expect(await within(operatorRow).findByText('Activa · Vaquero')).toBeInTheDocument();
+    expect(within(operatorRow).getByLabelText('Rol')).toHaveValue('Vaquero');
+    expect(writes).toHaveLength(2);
+
+    await user.click(within(operatorRow).getByRole('button', { name: 'Retirar acceso' }));
+    expect(writes).toHaveLength(2);
+    await user.click(within(operatorRow).getByRole('button', { name: 'Confirmar retiro' }));
+    expect(await within(operatorRow).findByText('Inactiva · Vaquero')).toBeInTheDocument();
+    await user.click(within(operatorRow).getByRole('button', { name: 'Restablecer acceso' }));
+    expect(within(operatorRow).queryByRole('button', { name: 'Guardar rol' })).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Identificador de cuenta del trabajador')).toHaveValue(operatorId);
+    await user.click(within(dialog).getByRole('button', { name: 'Generar invitación' }));
+    expect(await within(dialog).findByLabelText('Código generado')).toHaveValue('ab'.repeat(32));
+    expect(within(operatorRow).getByText('Inactiva · Vaquero')).toBeInTheDocument();
 
     const ownerRow = within(dialog).getByText('Dueña (tú)').closest('li')!;
     await user.click(within(ownerRow).getByRole('button', { name: 'Retirar acceso' }));
@@ -184,13 +181,10 @@ describe('RanchesPage — Sección dedicada para registrar y administrar múltip
     expect(writes).toEqual([
       { method: 'PUT', path: `/api/usuario-ranchos/${membershipId}`, version: '"1"',
         body: { idUsuario: operatorId, idRancho: ranchId, rol: 'Veterinario', estado: 'Activo' } },
-      { method: 'DELETE', path: `/api/usuario-ranchos/${membershipId}`, version: '"2"' },
-      { method: 'PUT', path: `/api/usuario-ranchos/${membershipId}`, version: '"3"',
-        body: { idUsuario: operatorId, idRancho: ranchId, rol: 'Veterinario', estado: 'Activo' } },
-      { method: 'POST', path: '/api/usuario-ranchos', version: null,
-        body: { idUsuario: visitorId, idRancho: ranchId, rol: 'Consulta', estado: 'Activo' } },
-      { method: 'PUT', path: `/api/usuario-ranchos/${membershipId}`, version: '"4"',
+      { method: 'PUT', path: `/api/usuario-ranchos/${membershipId}`, version: '"2"',
         body: { idUsuario: operatorId, idRancho: ranchId, rol: 'Auditor', estado: 'Activo' } },
+      { method: 'DELETE', path: `/api/usuario-ranchos/${membershipId}`, version: '"3"' },
+      { method: 'POST', path: invitePath, version: null, body: { idDestinatario: operatorId, rol: 'Vaquero' } },
       { method: 'DELETE', path: `/api/usuario-ranchos/${ownerId}`, version: '"1"' }
     ]);
     expect(await db.outbox.count()).toBe(0);

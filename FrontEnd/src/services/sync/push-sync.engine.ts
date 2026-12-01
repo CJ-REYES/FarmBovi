@@ -16,6 +16,7 @@ import { isValidGuid } from '../cattle.validation';
 import { SyncHttpClient, getOrCreateDeviceId, normalizeBackendPushPayload } from './sync-http.client';
 import { computeBackoffWithJitterMs } from './sync-error-classifier';
 import { hasUnconfirmedPushDependency } from './sync-dependencies';
+import { repairRejectedMovementPositions } from './movement-rejection-repair';
 import { readSyncSession } from './sync-session';
 import { SyncCrossTabLock } from './sync-lock';
 import type {
@@ -48,6 +49,7 @@ export interface PushCycleSummary {
   authErrorCount?: number;
   skippedForeignRanchCount?: number;
   skippedForeignUserCount?: number;
+  repairedCattleCount?: number;
 }
 
 /**
@@ -626,10 +628,15 @@ export const PushSyncEngine = {
       BACKEND_PUSH_SUPPORTED_ENTITIES.has(op.entidad)
     );
     if (dispatchableOps.length === 0) {
+      summary.repairedCattleCount = await repairRejectedMovementPositions(
+        isContextStillValid, currentUserId, authorizedRanchIds
+      );
+      if (!isContextStillValid()) return { ...summary, status: 'session_changed' };
       const didReconcileWork =
         (summary.reconciledConfirmedCount ?? 0) > 0 ||
         (summary.reconciledNotFoundCount ?? 0) > 0 ||
-        (summary.unknownResultCount ?? 0) > 0;
+        (summary.unknownResultCount ?? 0) > 0 ||
+        summary.repairedCattleCount > 0;
       return { ...summary, status: didReconcileWork ? 'completed' : 'nothing_to_push' };
     }
 
@@ -765,7 +772,10 @@ export const PushSyncEngine = {
       }
     }
 
-    return summary;
+    summary.repairedCattleCount = await repairRejectedMovementPositions(
+      isContextStillValid, currentUserId, authorizedRanchIds
+    );
+    return isContextStillValid() ? summary : { ...summary, status: 'session_changed' };
   },
 
   async processSingleOperation(

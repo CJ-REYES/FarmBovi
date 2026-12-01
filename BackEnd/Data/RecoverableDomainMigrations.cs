@@ -15,6 +15,7 @@ internal static class RecoverableDomainMigrations
 {
     private const string Weights = "20261130062412_SeparateBoviScaleWeights";
     private const string Pastures = "20261130063731_SeparatePasturesFromLots";
+    private const string BeforeMovementProtection = "20261201035502_AddRanchPersonnelAndPhotoDocumentation";
     private const string PriorWeightCheck = "CK_Pesaje_PesoRealKg_Positivo";
 
     public static async Task ApplyAsync(
@@ -76,6 +77,40 @@ internal static class RecoverableDomainMigrations
         }
     }
 
+    internal static async Task ApplyMovementProtectionAsync(
+        FarmDbContext db, IHistoryRepository history, string[] applied, TextWriter output, CancellationToken ct)
+    {
+        var migrationId = ProtectAppliedAnimalMovements.MigrationId;
+        if (!applied.Contains(BeforeMovementProtection))
+            await db.GetService<IMigrator>().MigrateAsync(BeforeMovementProtection, ct);
+
+        var assembly = db.GetService<IMigrationsAssembly>();
+        var migration = assembly.CreateMigration(assembly.Migrations[migrationId], db.Database.ProviderName!);
+        var operations = migration.UpOperations.ToArray();
+        var exists = (await InspectAsync(db, operations, ct)).Single();
+        if (applied.Contains(migrationId))
+        {
+            if (!exists) throw Incompatible("el historial registra la procedencia del movimiento y falta su columna");
+            return;
+        }
+
+        if (!exists)
+        {
+            var model = db.GetService<IModelRuntimeInitializer>().Initialize(migration.TargetModel, designTime: true);
+            var generator = db.GetService<IMigrationsSqlGenerator>();
+            foreach (var command in generator.Generate(operations, model))
+                await db.Database.ExecuteSqlRawAsync(command.CommandText, ct);
+        }
+
+        if (!(await InspectAsync(db, operations, ct)).Single())
+            throw Incompatible("la columna de procedencia del movimiento no pudo verificarse");
+
+        await db.Database.ExecuteSqlRawAsync(
+            history.GetInsertScript(new HistoryRow(migrationId, ProductInfo.GetVersion())), ct);
+        if (exists)
+            await output.WriteLineAsync($"Migración {migrationId} recuperada y verificada.");
+    }
+
     private static async Task TransformWeightsAsync(
         FarmDbContext db,
         IEnumerable<SqlOperation> transformations,
@@ -130,7 +165,7 @@ internal static class RecoverableDomainMigrations
     }
 
     private static MigrationStateException Incompatible(string detail) =>
-        new($"Recuperación de pesajes y potreros detenida: {detail}. Conserva el esquema y restaura una copia verificada en un entorno aislado antes de reintentar.");
+        new($"Recuperación de migración de dominio detenida: {detail}. Conserva el esquema y restaura una copia verificada en un entorno aislado antes de reintentar.");
 
     private sealed record Column(string TableName, string ColumnName, string ColumnType,
         string IsNullable, string? DefaultValue, string? Extra, string? CollationName);

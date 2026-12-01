@@ -121,7 +121,11 @@ El servidor comprueba la membresía activa del usuario en el rancho. Sin token r
 }
 ```
 
-El cliente debe guardar y reenviar `siguienteCursorOpaco` sin modificarlo. Las bajas se entregan siempre con `operacion: "DELETE"`, `eliminado: true` y `datos: null`. El campo opcional `idOperacion` (presente cuando el cambio provino de `POST /api/sync/operaciones`) permite al cliente correlacionar cambios remotos con su Outbox local dentro de la misma transacción IndexedDB: si el cambio remoto corresponde al mismo `idOperacion` de una operación local pendiente o en `unknown_result`, el cliente confirma esa operación sin generar falsos conflictos y sin sobrescribir modificaciones locales posteriores no confirmadas.
+El cliente debe guardar y reenviar `siguienteCursorOpaco` sin modificarlo. Las bajas se entregan con `operacion: "DELETE"` y `eliminado: true`. Por lo general, `datos` es `null`. Una baja de movimiento puede incluir la fecha efectiva, el animal, el tipo, los lotes y la marca de transición cuando la API conserva la fila de esa versión en el rancho consultado. IndexedDB puede así conservar el límite histórico en un dispositivo que nunca descargó el alta del movimiento. El retiro de ámbito por traslado lleva `retiradoDelRancho: true` y `datos: null`.
+
+El campo opcional `idOperacion` identifica el cambio originado por `POST /api/sync/operaciones`. La coincidencia con una operación local pendiente o en `unknown_result` permite confirmarla en la misma transacción IndexedDB y conservar las modificaciones locales posteriores. Una edición pendiente que diverge de una baja remota se conserva como conflicto para revisión.
+
+El expediente y los reportes atribuyen raciones por lote en periodos respaldados por los movimientos y su continuidad. Una baja histórica puede cerrar un periodo acreditado. Si falta evidencia del destino, el periodo siguiente queda incierto hasta encontrar un nuevo movimiento que lo acredite. La asignación actual sirve para verificar la continuidad del último periodo. Los reportes conservan los totales registrados por lote y señalan las raciones que un filtro de animales excluyó por falta de evidencia.
 
 ### Manejo de errores y referencias inexistentes (no avanzar cursor)
 

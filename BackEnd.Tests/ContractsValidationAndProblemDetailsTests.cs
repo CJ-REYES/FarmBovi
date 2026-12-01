@@ -495,15 +495,26 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
         var animalAfterTransfer = await client.GetFromJsonAsync<AnimalResponseDto>($"/api/animales/{_animalA}");
         Assert.Equal(_loteA1, animalAfterTransfer!.IdLote);
 
-        // Editar un movimiento histórico vía PUT NO debe sobrescribir el lote actual del animal
-        var updateRes = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
+        // Un registro documental se puede corregir sin convertirlo en una transición aplicada.
+        var rewritesAssignment = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
         {
             idAnimal = _animalA,
             idLoteOrigen = _loteA1,
             idLoteDestino = _loteA2,
             tipo = "CambioInterno",
             fecha = "2026-05-10T12:00:00Z",
-            motivo = "Corrección histórica de motivo"
+            motivo = "Intento de cambiar la asignación"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, rewritesAssignment.StatusCode);
+
+        var updateRes = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
+        {
+            idAnimal = _animalA,
+            idLoteOrigen = _loteA1,
+            tipo = "Traslado",
+            fecha = "2026-05-10T12:00:00Z",
+            destinoExterno = "Feria ganadera regional",
+            motivo = "Corrección de la observación"
         });
         Assert.Equal(HttpStatusCode.NoContent, updateRes.StatusCode);
 

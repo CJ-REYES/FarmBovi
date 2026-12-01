@@ -20,6 +20,8 @@ public sealed class BoviScalePythonClient(
     IOptions<BoviScalePythonOptions> optionsAccessor,
     ILogger<BoviScalePythonClient> logger) : IBoviScalePythonClient
 {
+    private const int MaxResponseBytes = 64 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -31,7 +33,8 @@ public sealed class BoviScalePythonClient(
     {
         var opts = optionsAccessor.Value;
 
-        if (!TryBuildTargetUri(opts, out var targetUri) || opts.EffectiveWeightUnit != "kg")
+        if (!TryBuildTargetUri(opts, out var targetUri) || opts.EffectiveWeightUnit != "kg" ||
+            !opts.SupportsConfiguredImageTransport || request.Image.Format != "base64")
         {
             logger.LogWarning(
                 "BoviScale Python no configurado correctamente. RequestId={RequestId} AnimalId={AnimalId} RanchId={RanchId}",
@@ -61,9 +64,14 @@ public sealed class BoviScalePythonClient(
         httpRequest.Headers.TryAddWithoutValidation("X-Request-Id", request.RequestId.ToString());
         httpRequest.Headers.TryAddWithoutValidation("X-Idempotency-Key", request.RequestId.ToString());
 
-        if (!string.IsNullOrWhiteSpace(opts.ApiKey) && !string.IsNullOrWhiteSpace(opts.ApiKeyHeaderName))
+        if (!string.IsNullOrWhiteSpace(opts.ApiKey) &&
+            (string.IsNullOrWhiteSpace(opts.ApiKeyHeaderName) ||
+             opts.ApiKey.AsSpan().ContainsAny('\r', '\n') ||
+             !httpRequest.Headers.TryAddWithoutValidation(opts.ApiKeyHeaderName.Trim(), opts.ApiKey)))
         {
-            httpRequest.Headers.TryAddWithoutValidation(opts.ApiKeyHeaderName.Trim(), opts.ApiKey);
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.NotConfigured,
+                "La autenticación del servicio BoviScale no está configurada correctamente.");
         }
 
         var payloadJson = JsonSerializer.Serialize(request, JsonOptions);
@@ -72,13 +80,46 @@ public sealed class BoviScalePythonClient(
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeout);
 
-        HttpResponseMessage response;
         try
         {
-            response = await httpClient.SendAsync(
+            using var response = await httpClient.SendAsync(
                 httpRequest,
-                HttpCompletionOption.ResponseContentRead,
+                HttpCompletionOption.ResponseHeadersRead,
                 timeoutCts.Token);
+
+            if (!response.IsSuccessStatusCode)
+                return HandleUpstreamHttpError(request, response, sw.ElapsedMilliseconds);
+
+            var mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (mediaType is null ||
+                !(mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
+                  mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase)))
+            {
+                return PythonEstimationCallResult.Failure(
+                    PythonEstimationErrorKind.InvalidResponse,
+                    "El servicio de estimación devolvió una respuesta sin tipo de contenido JSON.");
+            }
+
+            var maxBytes = Math.Min(MaxResponseBytes, httpClient.MaxResponseContentBufferSize);
+            if (response.Content.Headers.ContentLength > maxBytes)
+                return ResponseTooLarge();
+
+            await using var body = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
+            var buffer = new byte[maxBytes + 1];
+            var length = await body.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, timeoutCts.Token);
+            if (length > maxBytes)
+                return ResponseTooLarge();
+
+            var parsed = JsonSerializer.Deserialize<PythonEstimateWeightResponseDto>(
+                buffer.AsSpan(0, length), JsonOptions);
+            if (parsed is null)
+            {
+                return PythonEstimationCallResult.Failure(
+                    PythonEstimationErrorKind.InvalidResponse,
+                    "No se pudo interpretar la respuesta del servicio de estimación.");
+            }
+
+            return ValidateAndMapSuccessResponse(request, parsed, opts, sw.ElapsedMilliseconds);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -118,91 +159,41 @@ public sealed class BoviScalePythonClient(
                 PythonEstimationErrorKind.ConnectionError,
                 "No fue posible establecer conexión con el servicio de estimación de peso.");
         }
-
-        using (response)
+        catch (IOException)
         {
-            string rawBody;
-            try
-            {
-                rawBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                sw.Stop();
-                logger.LogWarning(
-                    "Timeout leyendo cuerpo de respuesta de API Python BoviScale. RequestId={RequestId} ElapsedMs={ElapsedMs}",
-                    request.RequestId,
-                    sw.ElapsedMilliseconds);
-
-                return PythonEstimationCallResult.Failure(
-                    PythonEstimationErrorKind.Timeout,
-                    "Se agotó el tiempo de espera al recibir la respuesta del servicio de estimación.");
-            }
-
-            sw.Stop();
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return HandleUpstreamHttpError(request, response, rawBody, sw.ElapsedMilliseconds);
-            }
-
-            if (string.IsNullOrWhiteSpace(rawBody))
-            {
-                logger.LogWarning(
-                    "API Python BoviScale devolvió respuesta vacía con HTTP {StatusCode}. RequestId={RequestId} ElapsedMs={ElapsedMs}",
-                    (int)response.StatusCode,
-                    request.RequestId,
-                    sw.ElapsedMilliseconds);
-
-                return PythonEstimationCallResult.Failure(
-                    PythonEstimationErrorKind.InvalidResponse,
-                    "El servicio de estimación devolvió una respuesta vacía.");
-            }
-
-            PythonEstimateWeightResponseDto? parsed;
-            try
-            {
-                parsed = JsonSerializer.Deserialize<PythonEstimateWeightResponseDto>(rawBody, JsonOptions);
-            }
-            catch (JsonException)
-            {
-                logger.LogWarning(
-                    "API Python BoviScale devolvió JSON inválido. RequestId={RequestId} HttpStatus={StatusCode} ElapsedMs={ElapsedMs}",
-                    request.RequestId,
-                    (int)response.StatusCode,
-                    sw.ElapsedMilliseconds);
-
-                return PythonEstimationCallResult.Failure(
-                    PythonEstimationErrorKind.InvalidResponse,
-                    "El servicio de estimación devolvió una respuesta JSON inválida.");
-            }
-
-            if (parsed is null)
-            {
-                return PythonEstimationCallResult.Failure(
-                    PythonEstimationErrorKind.InvalidResponse,
-                    "No se pudo interpretar la respuesta del servicio de estimación.");
-            }
-
-            return ValidateAndMapSuccessResponse(request, parsed, opts, sw.ElapsedMilliseconds);
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.ConnectionError,
+                "Se interrumpió la conexión al recibir la respuesta del servicio de estimación.");
+        }
+        catch (JsonException)
+        {
+            logger.LogWarning(
+                "API Python BoviScale devolvió JSON inválido. RequestId={RequestId} ElapsedMs={ElapsedMs}",
+                request.RequestId,
+                sw.ElapsedMilliseconds);
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.InvalidResponse,
+                "El servicio de estimación devolvió una respuesta JSON inválida.");
         }
     }
+
+    private static PythonEstimationCallResult ResponseTooLarge() =>
+        PythonEstimationCallResult.Failure(
+            PythonEstimationErrorKind.InvalidResponse,
+            "La respuesta del servicio de estimación excedió el tamaño permitido.");
 
     private PythonEstimationCallResult HandleUpstreamHttpError(
         PythonEstimateWeightRequestDto request,
         HttpResponseMessage response,
-        string rawBody,
         long elapsedMs)
     {
         var status = response.StatusCode;
-        var parsedError = TryParseErrorBody(rawBody);
 
         logger.LogWarning(
-            "API Python BoviScale respondió error HTTP {StatusCode}. RequestId={RequestId} AnimalId={AnimalId} ErrorCode={ErrorCode} ElapsedMs={ElapsedMs}",
+            "API Python BoviScale respondió error HTTP {StatusCode}. RequestId={RequestId} AnimalId={AnimalId} ElapsedMs={ElapsedMs}",
             (int)status,
             request.RequestId,
             request.AnimalId,
-            parsedError?.Code ?? "NONE",
             elapsedMs);
 
         if (status == HttpStatusCode.TooManyRequests)
@@ -211,8 +202,7 @@ public sealed class BoviScalePythonClient(
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.RateLimited,
                 "El servicio de estimación alcanzó su límite temporal de solicitudes. Intenta nuevamente más tarde.",
-                parsedError?.Code ?? "RATE_LIMITED",
-                retryAfterSeconds);
+                retryAfterSeconds: retryAfterSeconds);
         }
 
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -231,22 +221,19 @@ public sealed class BoviScalePythonClient(
         {
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.ModelRejected,
-                "El modelo de estimación no pudo procesar la fotografía enviada.",
-                parsedError?.Code);
+                "El modelo de estimación no pudo procesar la fotografía enviada.");
         }
 
         if (status == HttpStatusCode.GatewayTimeout)
         {
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.Timeout,
-                "El servicio de estimación excedió el tiempo máximo de procesamiento.",
-                parsedError?.Code);
+                "El servicio de estimación excedió el tiempo máximo de procesamiento.");
         }
 
         return PythonEstimationCallResult.Failure(
             PythonEstimationErrorKind.UpstreamUnavailable,
-            "El servicio de estimación de peso no está disponible temporalmente.",
-            parsedError?.Code);
+            "El servicio de estimación de peso no está disponible temporalmente.");
     }
 
     private PythonEstimationCallResult ValidateAndMapSuccessResponse(
@@ -277,13 +264,12 @@ public sealed class BoviScalePythonClient(
                 : PythonEstimationErrorKind.InvalidResponse;
 
             logger.LogWarning(
-                "API Python BoviScale devolvió estado no completado. RequestId={RequestId} Status={Status} ErrorCode={ErrorCode} ElapsedMs={ElapsedMs}",
+                "API Python BoviScale devolvió estado no completado. RequestId={RequestId} Classification={Classification} ElapsedMs={ElapsedMs}",
                 request.RequestId,
-                parsed.Status ?? "null",
-                parsed.Error?.Code ?? "NONE",
+                kind,
                 elapsedMs);
 
-            return PythonEstimationCallResult.Failure(kind, reason, parsed.Error?.Code);
+            return PythonEstimationCallResult.Failure(kind, reason);
         }
 
         var expectedUnit = opts.EffectiveWeightUnit;
@@ -291,14 +277,13 @@ public sealed class BoviScalePythonClient(
         if (!string.Equals(receivedUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
         {
             logger.LogWarning(
-                "Unidad de peso inválida recibida desde API Python. RequestId={RequestId} ExpectedUnit={Expected} ReceivedUnit={Received}",
+                "Unidad de peso inválida recibida desde API Python. RequestId={RequestId} ExpectedUnit={Expected}",
                 request.RequestId,
-                expectedUnit,
-                parsed.WeightUnit ?? "null");
+                expectedUnit);
 
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.InvalidWeight,
-                $"La unidad de peso devuelta ('{parsed.WeightUnit ?? "vacía"}') no es válida. Se esperaba '{expectedUnit}'.");
+                $"La unidad de peso devuelta no es válida. Se esperaba '{expectedUnit}'.");
         }
 
         if (!parsed.EstimatedWeight.HasValue)
@@ -343,13 +328,19 @@ public sealed class BoviScalePythonClient(
             normalizedConfidence = decimal.Round(parsed.Confidence.Value, 4, MidpointRounding.AwayFromZero);
         }
 
+        if (parsed.ProcessingTimeMs is < 0)
+        {
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.InvalidResponse,
+                "El servicio de estimación devolvió un tiempo de procesamiento negativo.");
+        }
+
         logger.LogInformation(
-            "Estimación BoviScale completada correctamente. RequestId={RequestId} RanchId={RanchId} AnimalId={AnimalId} WeightKg={WeightKg} ModelVersion={ModelVersion} ElapsedMs={ElapsedMs}",
+            "Estimación BoviScale completada correctamente. RequestId={RequestId} RanchId={RanchId} AnimalId={AnimalId} WeightKg={WeightKg} ElapsedMs={ElapsedMs}",
             request.RequestId,
             request.RanchId,
             request.AnimalId,
             weight,
-            parsed.ModelVersion ?? "desconocida",
             elapsedMs);
 
         return PythonEstimationCallResult.Success(new PythonEstimationSuccess(
@@ -394,46 +385,12 @@ public sealed class BoviScalePythonClient(
         return true;
     }
 
-    private static PythonErrorDetailDto? TryParseErrorBody(string rawBody)
-    {
-        if (string.IsNullOrWhiteSpace(rawBody)) return null;
-        try
-        {
-            var envelope = JsonSerializer.Deserialize<PythonEstimateWeightResponseDto>(rawBody, JsonOptions);
-            if (envelope?.Error is not null)
-                return envelope.Error;
-
-            using var doc = JsonDocument.Parse(rawBody);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object)
-            {
-                string? code = doc.RootElement.TryGetProperty("code", out var cProp) && cProp.ValueKind == JsonValueKind.String
-                    ? cProp.GetString()
-                    : null;
-                string? message = null;
-                if (doc.RootElement.TryGetProperty("message", out var mProp) && mProp.ValueKind == JsonValueKind.String)
-                    message = mProp.GetString();
-                else if (doc.RootElement.TryGetProperty("detail", out var dProp) && dProp.ValueKind == JsonValueKind.String)
-                    message = dProp.GetString();
-
-                if (code is not null || message is not null)
-                    return new PythonErrorDetailDto(code, message, null);
-            }
-        }
-        catch (JsonException)
-        {
-            // El cuerpo de error no es JSON estructurado
-        }
-
-        return null;
-    }
-
     private static int? ParseRetryAfterSeconds(RetryConditionHeaderValue? header)
     {
         if (header is null) return null;
-        if (header.Delta.HasValue)
-            return Math.Max(1, (int)Math.Ceiling(header.Delta.Value.TotalSeconds));
-        if (header.Date.HasValue)
-            return Math.Max(1, (int)Math.Ceiling((header.Date.Value - DateTimeOffset.UtcNow).TotalSeconds));
-        return null;
+        var remaining = header.Delta ?? header.Date - DateTimeOffset.UtcNow;
+        return remaining is { } delay
+            ? (int)Math.Clamp(Math.Ceiling(delay.TotalSeconds), 1, int.MaxValue)
+            : null;
     }
 }

@@ -107,8 +107,21 @@ public sealed class AnimalUpdateDto : IValidatableObject
     [NotEmptyGuid(AllowNull = true)]
     public Guid? IdRancho { get; set; }
 
+    private Guid? _idLote;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncluyeIdLote { get; private set; }
+
     [NotEmptyGuid(AllowNull = true)]
-    public Guid? IdLote { get; set; }
+    public Guid? IdLote
+    {
+        get => _idLote;
+        set
+        {
+            _idLote = value;
+            IncluyeIdLote = true;
+        }
+    }
 
     private Guid? _idPotrero;
 

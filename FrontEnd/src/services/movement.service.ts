@@ -149,7 +149,7 @@ function mapLocalLotToOption(lot: LocalLot): LotOption {
 function normalizeFechaForBackend(rawFecha: string): string {
   const trimmed = rawFecha.trim();
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
-    return `${trimmed}:00`;
+    return new Date(trimmed).toISOString();
   }
   return trimmed;
 }
@@ -168,8 +168,9 @@ function mapBackendMovementToLocal(
     remoteId: remote.idMovimiento,
     ranchId: ranchId || existing?.ranchId,
     cattleId: remote.idAnimal,
-    origenLotId: remote.idLoteOrigen ?? undefined,
-    destinoLotId: remote.idLoteDestino ?? undefined,
+    origenLotId: remote.idLoteOrigen,
+    destinoLotId: remote.idLoteDestino,
+    esTransicionAplicada: remote.esTransicionAplicada,
     origenPotreroId: remote.idPotreroOrigen ?? undefined,
     destinoPotreroId: remote.idPotreroDestino ?? undefined,
     tipo: normalizeMovementType(remote.tipo),
@@ -200,8 +201,9 @@ export const MovementService = {
       remoteId: local.remoteId,
       idRancho: local.ranchId || '',
       idAnimal: local.cattleId,
-      idLoteOrigen: local.origenLotId ?? null,
-      idLoteDestino: local.destinoLotId ?? null,
+      idLoteOrigen: local.origenLotId,
+      idLoteDestino: local.destinoLotId,
+      esTransicionAplicada: local.esTransicionAplicada,
       idPotreroOrigen: local.origenPotreroId ?? null,
       idPotreroDestino: local.destinoPotreroId ?? null,
       tipo: normalizeMovementType(local.tipo),
@@ -465,8 +467,8 @@ export const MovementService = {
       ranchId: animal.idRancho,
       tipo: finalInput.tipo,
       fecha: finalInput.fecha,
-      origenLotId: finalInput.idLoteOrigen ?? undefined,
-      destinoLotId: finalInput.idLoteDestino ?? undefined,
+      origenLotId: finalInput.idLoteOrigen,
+      destinoLotId: finalInput.idLoteDestino,
       origenExterno: finalInput.origenExterno ?? undefined,
       destinoExterno: finalInput.destinoExterno ?? undefined,
       motivo: finalInput.motivo ?? '',
@@ -490,10 +492,16 @@ export const MovementService = {
       throw new Error('El movimiento que intentas editar no existe o fue desactivado.');
     }
 
-    // Regla del Backend (`SincronizacionController` AllowedUpdateProperties): IdAnimal es inmutable en edición.
+    if (existing.esTransicionAplicada !== false) {
+      throw new Error('El historial aplicado o de origen incierto se conserva en el expediente.');
+    }
+
     const normalized = normalizeMovementInput({
       ...rawInput,
-      idAnimal: existing.cattleId
+      idAnimal: existing.cattleId,
+      tipo: normalizeMovementType(existing.tipo),
+      idLoteOrigen: existing.origenLotId ?? null,
+      idLoteDestino: existing.destinoLotId ?? null
     });
 
     const { animals, lots } = await this.loadContextData();
@@ -521,8 +529,8 @@ export const MovementService = {
       {
         cattleId: existing.cattleId,
         ranchId: existing.ranchId,
-        origenLotId: finalInput.idLoteOrigen ?? undefined,
-        destinoLotId: finalInput.idLoteDestino ?? undefined,
+        origenLotId: finalInput.idLoteOrigen,
+        destinoLotId: finalInput.idLoteDestino,
         tipo: finalInput.tipo,
         origenExterno: finalInput.origenExterno ?? undefined,
         destinoExterno: finalInput.destinoExterno ?? undefined,
@@ -551,6 +559,10 @@ export const MovementService = {
     const existing = await MovementRepository.resolveByIdentifier(id);
     if (!existing) {
       throw new Error('El movimiento no fue encontrado.');
+    }
+
+    if (existing.esTransicionAplicada !== false) {
+      throw new Error('El historial aplicado o de origen incierto se conserva en el expediente.');
     }
 
     await MovementRepository.softDelete(existing.id, {

@@ -174,7 +174,7 @@ export const ReportsService = {
       HealthService.getAll({ includeDeleted, order: 'desc' }),
       FeedingService.getAll({ includeDeleted, order: 'desc' }),
       ReproductionService.getAll({ includeDeleted, order: 'desc' }),
-      MovementService.getAll({ includeDeleted, order: 'desc' })
+      MovementService.getAll({ includeDeleted: true, order: 'desc' })
     ]);
 
     const results = [
@@ -226,7 +226,12 @@ export const ReportsService = {
       warnings.push(reproductionRes.value.warning);
     }
 
-    const movements = movementsRes.status === 'fulfilled' ? movementsRes.value.data : [];
+    const ranchByAnimal = new Map(cattle.flatMap((animal) => [
+      [animal.id, animal.idRancho], [animal.idAnimal, animal.idRancho]
+    ] as const));
+    const movements = movementsRes.status === 'fulfilled'
+      ? movementsRes.value.data.filter((row) => matchesRanch(row.idRancho || ranchByAnimal.get(row.idAnimal)))
+      : [];
     if (movementsRes.status === 'rejected') registerRejection('Movimientos', movementsRes.reason);
     else if (movementsRes.value.warning) warnings.push(movementsRes.value.warning);
 
@@ -257,7 +262,8 @@ export const ReportsService = {
       treatments: treatments.filter((row) => matchesRanch(row.idRancho)),
       feedingRecords: feedingRecords.filter((row) => matchesRanch(row.idRancho)),
       reproductionEvents: reproductionEvents.filter((row) => matchesRanch(row.idRancho)),
-      movements: movements.filter((row) => matchesRanch(row.idRancho)),
+      movements: includeDeleted ? movements : movements.filter((row) => !row.deletedAt),
+      deletedMovements: includeDeleted ? undefined : movements.filter((row) => !!row.deletedAt),
       dataSource,
       isOffline,
       warnings: Array.from(new Set(warnings)),
@@ -363,15 +369,22 @@ export const ReportsService = {
 
     // Los filtros de dieta consultan la pertenencia histórica, independientemente del padrón actual.
     const feedingHasCattleFilter = Boolean(filters.animalId || filters.categoria || filters.potreroId);
-    const feedingHistoryByAnimal = new Map<string, ReturnType<typeof buildAnimalLotHistory>>();
-    const feedingHistoriesByLot = new Map<string, ReturnType<typeof buildAnimalLotHistory>[]>();
-    let feedingHistoryHasGaps = false;
+    type LotHistory = ReturnType<typeof buildAnimalLotHistory>;
+    const feedingHistoryByAnimal = new Map<string, LotHistory>();
+    const feedingHistoriesByLot = new Map<string, LotHistory[]>();
+    const incompleteHistoriesByRanch = new Map<string, LotHistory[]>();
+    const incompleteHistories: LotHistory[] = [];
     if (hasCohortFilter) {
+      const animalIdByAlias = new Map(dataset.cattle.flatMap((animal) => [
+        [animal.id, animal.idAnimal], [animal.idAnimal, animal.idAnimal]
+      ] as const));
       const movementsByAnimal = new Map<string, ReportDataset['movements']>();
-      for (const movement of dataset.movements) {
-        const records = movementsByAnimal.get(movement.idAnimal) ?? [];
+      for (const movement of [...dataset.movements, ...dataset.deletedMovements ?? []]) {
+        const animalId = animalIdByAlias.get(movement.idAnimal);
+        if (!animalId) continue;
+        const records = movementsByAnimal.get(animalId) ?? [];
         records.push(movement);
-        movementsByAnimal.set(movement.idAnimal, records);
+        movementsByAnimal.set(animalId, records);
       }
       for (const animal of dataset.cattle) {
         if (filters.animalId && animal.id !== filters.animalId && animal.idAnimal !== filters.animalId) continue;
@@ -379,11 +392,16 @@ export const ReportsService = {
         if (filters.potreroId && (animal.idPotrero ?? UNASSIGNED_PASTURE_FILTER_VALUE) !== filters.potreroId) continue;
 
         const history = buildAnimalLotHistory(
-          movementsByAnimal.get(animal.idAnimal) ?? movementsByAnimal.get(animal.id) ?? [], animal.fechaIngreso
+          movementsByAnimal.get(animal.idAnimal) ?? [], animal
         );
         feedingHistoryByAnimal.set(animal.id, history);
         feedingHistoryByAnimal.set(animal.idAnimal, history);
-        feedingHistoryHasGaps ||= !history.hasEntry;
+        if (history.hasGaps) {
+          const histories = incompleteHistoriesByRanch.get(animal.idRancho) ?? [];
+          histories.push(history);
+          incompleteHistoriesByRanch.set(animal.idRancho, histories);
+          incompleteHistories.push(history);
+        }
         for (const lot of history.lots) {
           const histories = feedingHistoriesByLot.get(lot) ?? [];
           histories.push(history);
@@ -405,16 +423,16 @@ export const ReportsService = {
         if (!history) return false;
         if (!filters.loteId) return true;
         const lot = history.at(f.inicio);
-        if (lot === undefined) registrosSinPertenenciaDemostrada++;
+        if (lot === undefined && history.isUncertainAt(f.inicio)) registrosSinPertenenciaDemostrada++;
         return lot === (filters.loteId === UNASSIGNED_LOT_FILTER_VALUE ? null : filters.loteId);
       }
 
       if (!f.idLote || (filters.loteId && f.idLote !== filters.loteId)) return false;
       if (!feedingHasCattleFilter) return true;
 
-      const positions = feedingHistoriesByLot.get(f.idLote)?.map((history) => history.at(f.inicio)) ?? [];
-      if (positions.includes(f.idLote)) return true;
-      if (feedingHistoryHasGaps || positions.includes(undefined)) registrosSinPertenenciaDemostrada++;
+      if (feedingHistoriesByLot.get(f.idLote)?.some((history) => history.at(f.inicio) === f.idLote)) return true;
+      const incomplete = f.idRancho ? incompleteHistoriesByRanch.get(f.idRancho) : incompleteHistories;
+      if (incomplete?.some((history) => history.isUncertainAt(f.inicio))) registrosSinPertenenciaDemostrada++;
       return false;
     });
 
