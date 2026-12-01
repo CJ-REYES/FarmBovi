@@ -97,6 +97,7 @@ internal static class DatabaseMigrationCommand
                 await output.WriteLineAsync("Migración de reservas recuperada. Tabla y reservas existentes conservadas.");
             }
 
+            await RecoverableDomainMigrations.ApplyAsync(db, history, await ReadHistoryAsync(db, ct), output, ct);
             await db.Database.MigrateAsync(ct);
             var finalHistory = await ReadHistoryAsync(db, ct);
             var finalSchema = await EarTagMigrationSchema.InspectAsync(db, ct);

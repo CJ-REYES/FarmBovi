@@ -46,13 +46,15 @@ namespace FarmBovi.Api.Migrations
             migrationBuilder.Sql("""
                 UPDATE `Pesaje`
                 SET `PesoEstimadoKg` = `PesoRealKg`, `PesoRealKg` = NULL
-                WHERE `OrigenPesaje` = 'boviscale_ia' AND `PesoRealKg` IS NOT NULL;
+                WHERE `OrigenPesaje` = 'boviscale_ia' AND `PesoRealKg` IS NOT NULL
+                    AND `PesoEstimadoKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL;
                 """);
             migrationBuilder.Sql("""
                 UPDATE `Pesaje`
                 SET `PesoOrigenNoConfirmadoKg` = `PesoRealKg`, `PesoRealKg` = NULL,
                     `OrigenPesaje` = 'historico_sin_verificar'
-                WHERE `PesoRealKg` IS NOT NULL AND (
+                WHERE `PesoRealKg` IS NOT NULL
+                    AND `PesoEstimadoKg` IS NULL AND `PesoOrigenNoConfirmadoKg` IS NULL AND (
                     `OrigenPesaje` <> 'manual' OR
                     LOWER(LTRIM(`FuenteBascula`)) LIKE 'boviscale%' OR
                     LOWER(LTRIM(`Observaciones`)) LIKE 'validado boviscale ia%'
