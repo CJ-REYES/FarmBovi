@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   Loader2,
@@ -18,6 +19,7 @@ import {
 import { useAuth } from '../../hooks/useAuth';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { AuthService } from '../../services/auth.service';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import { resolveSafeRedirectPath, type RedirectLocationState } from './redirect.utils';
 
 export type AuthViewMode = 'login' | 'register';
@@ -31,7 +33,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const location = useLocation();
   const redirectState = (location.state as RedirectLocationState | null) ?? null;
   const postAuthTarget = resolveSafeRedirectPath(redirectState, '/dashboard');
-  const { isAuthenticated, session } = useAuth();
+  const { isAuthenticated, session, offlineGateState, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
 
   const [authTab, setAuthTab] = useState<'login' | 'register'>(() =>
@@ -52,15 +54,22 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const [showRegPassword, setShowRegPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(() =>
-    redirectState?.reason === 'expired'
-      ? 'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.'
-      : null
-  );
+  const [errorMsg, setErrorMsg] = useState<string | null>(() => {
+    if (redirectState?.reason === 'expired') {
+      return 'Tu sesión ha expirado. Inicia sesión nuevamente para continuar.';
+    }
+    if (redirectState?.reason === 'revalidation-required') {
+      return (
+        redirectState.infoMsg ||
+        'Tu autorización de acceso offline ha caducado o requiere revalidación con el servidor.'
+      );
+    }
+    return null;
+  });
   const [infoMsg, setInfoMsg] = useState<string | null>(() => {
     if (redirectState?.infoMsg) return redirectState.infoMsg;
     if (redirectState?.reason === 'auth-required') {
-      return 'Inicia sesión con tu cuenta para acceder a FarmBovi.';
+      return 'Inicia sesión con tu cuenta para acceder a GanaBivi.';
     }
     return null;
   });
@@ -163,9 +172,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
               <ArrowLeft size={16} />
               <span>Volver al inicio</span>
             </Link>
-            <span className="font-condensed text-2xl font-bold tracking-wide">
-              FARM<span className="text-brand-yellow">BOVI</span>
-            </span>
+            <GanaBiviLogo variant="horizontal" tone="white" size={36} />
           </div>
 
           <div className="space-y-4 pt-2 fb-anim-fade-up">
@@ -218,6 +225,22 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
                 Sin conexión a Internet. Iniciar sesión o crear una cuenta requiere conexión con el
                 Backend.
               </span>
+            </div>
+          )}
+
+          {offlineGateState === 'locked' && offlineSnapshot.hasEnrolledAccount && (
+            <div className="p-3 rounded-xl bg-brand-forest/5 border border-brand-forest/20 text-[12px] flex items-center justify-between gap-2">
+              <span className="text-brand-slate">
+                Cuenta local vinculada: <strong>{offlineSnapshot.activeAccount?.nombre}</strong>
+              </span>
+              <Link
+                to="/unlock"
+                state={redirectState}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-forest text-white font-semibold shrink-0 hover:bg-brand-forest/90"
+              >
+                <Lock size={13} />
+                Desbloquear offline
+              </Link>
             </div>
           )}
 
@@ -298,7 +321,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
             >
               <div>
                 <h2 className="text-2xl font-condensed font-bold text-brand-forest">
-                  Inicia sesión en FarmBovi
+                  Inicia sesión en GanaBivi
                 </h2>
                 <p className="text-[13px] text-brand-slate/65">
                   Ingresa tu correo y contraseña para entrar al panel ganadero.
@@ -512,6 +535,17 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
               </button>
             </form>
           )}
+
+          <div className="pt-4 border-t border-border-light flex items-center justify-between gap-2 text-[12px]">
+            <span className="text-brand-slate/70">¿Quieres instalar GanaBivi en tu dispositivo?</span>
+            <Link
+              to="/install"
+              className="inline-flex items-center gap-1.5 font-semibold text-brand-primary hover:text-brand-dark hover:underline"
+            >
+              <Download size={14} />
+              Instalar App
+            </Link>
+          </div>
         </div>
       </main>
     </div>

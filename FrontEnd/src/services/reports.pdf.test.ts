@@ -310,7 +310,7 @@ describe('ReportsPdfService — Generacion de PDF Individual, por Lote y General
       { genealogy, media, ranchName: 'Rancho El Encino' }
     );
 
-    expect(result.filename).toMatch(/^FarmBovi_Bovino_FB-VACA-01_\d{4}-\d{2}-\d{2}\.pdf$/);
+    expect(result.filename).toMatch(/^GanaBivi_Bovino_FB-VACA-01_\d{4}-\d{2}-\d{2}\.pdf$/);
     expect(result.pageCount).toBe(1);
     expect(result.blob.size).toBeGreaterThan(1500);
 
@@ -337,7 +337,7 @@ describe('ReportsPdfService — Generacion de PDF Individual, por Lote y General
 
     // 1 página de resumen del lote + 3 páginas individuales (ANIMAL_1, ANIMAL_2, ANIMAL_3) = 4 páginas
     expect(result.pageCount).toBe(4);
-    expect(result.filename).toMatch(/^FarmBovi_Lote_Potrero_Norte_\d{4}-\d{2}-\d{2}\.pdf$/);
+    expect(result.filename).toMatch(/^GanaBivi_Lote_Potrero_Norte_\d{4}-\d{2}-\d{2}\.pdf$/);
     expect(result.blob.size).toBeGreaterThan(3000);
 
     const rawPdf = result.doc.output();
@@ -358,7 +358,7 @@ describe('ReportsPdfService — Generacion de PDF Individual, por Lote y General
     );
 
     expect(result.pageCount).toBe(2);
-    expect(result.filename).toMatch(/^FarmBovi_Reporte_General_\d{4}-\d{2}-\d{2}\.pdf$/);
+    expect(result.filename).toMatch(/^GanaBivi_Reporte_General_\d{4}-\d{2}-\d{2}\.pdf$/);
     const rawPdf = result.doc.output();
     expect(rawPdf).toContain('Reporte General de Indicadores Ganaderos');
     expect(rawPdf).toContain('Tratamientos Pendientes y En Curso');

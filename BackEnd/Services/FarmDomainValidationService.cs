@@ -65,6 +65,46 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
             return "Arete, raza, sexo, procedencia y estado del animal son obligatorios.";
         }
 
+        if (!ProcedenciaAnimalCatalog.TryNormalize(animal.Procedencia, out var canonicalProcedencia))
+        {
+            return "La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.";
+        }
+
+        var rawDetail = ProcedenciaAnimalCatalog.DeserializeDetail(animal.ProcedenciaDetalleJson);
+        var (normalizedDetailJson, detailError) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
+            canonicalProcedencia,
+            rawDetail,
+            animal.FechaNacimiento,
+            animal.FechaIngreso);
+        if (detailError is not null)
+            return detailError;
+
+        animal.Procedencia = ProcedenciaAnimalCatalog.ToCanonicalString(canonicalProcedencia);
+        animal.ProcedenciaDetalleJson = normalizedDetailJson;
+
+        if (canonicalProcedencia == ProcedenciaAnimal.NACIDO && rawDetail is not null)
+        {
+            if (rawDetail.IdMadre.HasValue)
+            {
+                if (rawDetail.IdMadre.Value == animal.IdAnimal)
+                    return "Un animal no puede referenciarse a sí mismo como madre.";
+                var madreOk = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdAnimal == rawDetail.IdMadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
+                if (!madreOk)
+                    return "La madre seleccionada en procedencia no existe en el rancho del animal.";
+            }
+
+            if (rawDetail.IdPadre.HasValue)
+            {
+                if (rawDetail.IdPadre.Value == animal.IdAnimal)
+                    return "Un animal no puede referenciarse a sí mismo como padre.";
+                var padreOk = await db.Animales.AsNoTracking()
+                    .AnyAsync(a => a.IdAnimal == rawDetail.IdPadre.Value && a.IdRancho == animal.IdRancho && a.EliminadoEn == null, ct);
+                if (!padreOk)
+                    return "El padre seleccionado en procedencia no existe en el rancho del animal.";
+            }
+        }
+
         var ranchoExists = await db.Ranchos.AsNoTracking()
             .AnyAsync(r => r.IdRancho == animal.IdRancho && r.EliminadoEn == null, ct);
         if (!ranchoExists)

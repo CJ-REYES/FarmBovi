@@ -633,7 +633,26 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 Copy("raza", "Raza", "raza", "breed");
                 Copy("gender", "Sexo", "gender", "sex", "sexo");
                 Copy("fechaNacimiento", "FechaNacimiento", "fechaNacimiento", "birthDate");
+                Copy("fechaIngreso", "FechaIngreso", "fechaIngreso");
+                Copy("procedencia", "Procedencia", "procedencia");
+                Copy("estado", "Estado", "estado");
+                Copy("fechaSalida", "FechaSalida", "fechaSalida");
+                Copy("observaciones", "Observaciones", "observaciones");
                 Copy("loteId", "IdLote", "loteId", "lotId");
+                Copy("procedenciaDetalle", "ProcedenciaDetalle", "procedenciaDetalle");
+                if (!data.ContainsKey("procedenciaDetalle") &&
+                    TryGetProperty(source, "ProcedenciaDetalleJson", out var rawDetalleJson) &&
+                    rawDetalleJson.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(rawDetalleJson.GetString()))
+                {
+                    var parsedDetalle = ProcedenciaAnimalCatalog.DeserializeDetail(rawDetalleJson.GetString());
+                    if (parsedDetalle is not null)
+                    {
+                        data["procedenciaDetalle"] = JsonSerializer.SerializeToElement(
+                            parsedDetalle,
+                            ProcedenciaAnimalCatalog.JsonOptions);
+                    }
+                }
                 break;
             case "lots":
                 Copy("nombre", "Nombre", "nombre", "name");

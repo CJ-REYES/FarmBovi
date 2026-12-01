@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
+import { useAuth } from '../../hooks/useAuth';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { FeedingRepository } from '../../lib/database/repositories/feeding.repository';
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
@@ -21,6 +23,7 @@ import type { Treatment } from '../../types/health';
 import type { Weighing } from '../../types/weighing';
 import KpiCard from './KpiCard';
 import EmptyState from '../ui/EmptyState';
+import PwaInstallCard from '../pwa/PwaInstallCard';
 import WeightEvolutionChart from '../management/WeightEvolutionChart';
 import {
   Beef, Scale, Activity, AlertTriangle, TrendingUp, ChevronRight,
@@ -29,8 +32,13 @@ import {
 
 export function DashboardPage() {
   const navigate = useNavigate();
-  // CORRECCIÓN 1: Usamos 'loading' en lugar de 'isLoading' según la firma de tu hook
-  const { cattle, loading } = useSharedCattle();
+  const { activeRanch, session } = useAuth();
+  const { cattle, ranches, loading } = useSharedCattle();
+  const activeRanchLabel =
+    activeRanch?.nombre ||
+    ranches[0]?.nombre ||
+    session?.ranchos[0]?.nombre ||
+    'Sin rancho asignado';
   const [recentFeeding, setRecentFeeding] = useState<LocalFeedingRecord[]>([]);
   const [weighings, setWeighings] = useState<Weighing[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
@@ -95,30 +103,35 @@ export function DashboardPage() {
       <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border-light pb-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
+            <GanaBiviLogo variant="compact" tone="color" size={22} />
             <span className="px-2 py-0.5 bg-brand-primary/10 text-brand-primary rounded text-[11px] font-bold uppercase tracking-wider">
               Contexto Operativo
             </span>
-            <span className="text-[12px] font-medium text-brand-slate/60">Rancho El Porvenir • Temporada de Lluvias</span>
+            <span className="text-[12px] font-medium text-brand-slate/60">
+              {activeRanchLabel}
+            </span>
           </div>
           <h1 className="text-3xl md:text-4xl text-brand-forest font-bold font-condensed tracking-tight">
             Resumen del Rancho
           </h1>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <button
             onClick={() => navigate('/cattle/new')}
-            className="flex items-center gap-2 bg-surface-white border border-border-light hover:border-brand-primary/50 text-brand-slate px-4 h-[38px] rounded-md font-semibold text-[13px] transition-colors shadow-sm"
+            className="flex items-center gap-2 bg-surface-white border border-border-light hover:border-brand-primary/50 text-brand-slate px-3.5 sm:px-4 min-h-[40px] rounded-md font-semibold text-[13px] transition-colors shadow-sm cursor-pointer"
           >
             <Plus size={16} className="text-brand-primary" /> Nuevo Registro
           </button>
           <button
             onClick={() => navigate('/weighing')}
-            className="flex items-center gap-2 bg-brand-primary hover:bg-brand-dark text-white px-4 h-[38px] rounded-md font-semibold text-[13px] transition-colors shadow-sm"
+            className="flex items-center gap-2 bg-brand-primary hover:bg-brand-dark text-white px-3.5 sm:px-4 min-h-[40px] rounded-md font-semibold text-[13px] transition-colors shadow-sm cursor-pointer"
           >
             <Scale size={16} /> Capturar Pesaje
           </button>
         </div>
       </header>
+
+      <PwaInstallCard variant="banner" hideWhenInstalled />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard

@@ -1,3 +1,4 @@
+import { generateUuid } from '../uuid';
 import { CattleRepository } from './repositories/cattle.repository';
 import type { LocalCattle } from './schema';
 
@@ -28,7 +29,7 @@ export const MigrationService = {
           const sexo = item.sexo || item.gender || item.sex || 'Hembra';
           const created = item.createdAt || now;
           return {
-            id: item.id ? String(item.id) : crypto.randomUUID(),
+            id: item.id ? String(item.id) : generateUuid(),
             remoteId: item.id || undefined,
             arete,
             areteSiniiga: arete,

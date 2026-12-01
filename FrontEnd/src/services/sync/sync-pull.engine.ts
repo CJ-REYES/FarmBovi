@@ -1,5 +1,6 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { ApiError } from '../../lib/api';
+import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
@@ -367,8 +368,8 @@ export const SyncPullEngine = {
     );
 
     const syntheticOperation: LocalOutboxQueue = headOp ?? {
-      id: crypto.randomUUID(),
-      idOperacion: crypto.randomUUID(),
+      id: generateUuid(),
+      idOperacion: generateUuid(),
       entidad,
       idEntidad: existing.id,
       tipoOperacion: existing.deletedAt ? 'DELETE' : 'UPDATE',
@@ -395,7 +396,7 @@ export const SyncPullEngine = {
       .first();
 
     const conflictRecord: LocalSyncConflict = {
-      idConflicto: existingConflict?.idConflicto ?? crypto.randomUUID(),
+      idConflicto: existingConflict?.idConflicto ?? generateUuid(),
       idOperacion: syntheticOperation.idOperacion,
       entidad,
       idEntidad: existing.id,

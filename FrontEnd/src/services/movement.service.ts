@@ -5,6 +5,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
 import { MovementRepository } from '../lib/database/repositories/movement.repository';
@@ -419,7 +420,7 @@ export const MovementService = {
     }
 
     const animal = animals.find((a) => a.id === normalized.idAnimal)!;
-    const idMovimiento = crypto.randomUUID();
+    const idMovimiento = generateUuid();
 
     // Si es un cambio interno/traslado/venta/baja y el usuario dejó origen vacío,
     // usar el potrero actual del animal (siempre que no coincida con el destino).

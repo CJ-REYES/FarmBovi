@@ -42,6 +42,8 @@ public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Jwt:SigningKey", SigningKey);
         builder.UseSetting("Jwt:Issuer", Issuer);
         builder.UseSetting("Jwt:Audience", Audience);
+        builder.UseSetting("Cors:AllowedOrigins:0", "http://localhost:5173");
+        builder.UseSetting("Cors:AllowedOrigins:1", "https://localhost:4173");
         builder.UseSetting("MediaStorage:PrivateRootPath", Path.Combine(_tempStorageRoot, "private-media"));
         builder.ConfigureTestServices(services =>
         {
@@ -342,5 +344,156 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             new { nombre = "WorkerA", correo = "workera@farmbovi.test", estado = "Inactivo" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await worker.PutAsJsonAsync($"/api/usuarios/{_workerA}",
             new { nombre = "WorkerA", correo = "workera@farmbovi.test", contrasena = "NuevaClave123", contrasenaActual = Password, estado = "Activo" })).StatusCode);
+    }
+
+    // ---------- Respuestas 401/403 coherentes, CORS PWA, CSRF cookie y Sync Rancho ----------
+
+    [Fact]
+    public async Task Respuestas401Y403_DevuelvenProblemDetailsConErrorCodeCoherente()
+    {
+        // Sin token -> 401 AUTH_REQUIRED
+        var noTokenRes = await Client().GetAsync("/api/animales");
+        Assert.Equal(HttpStatusCode.Unauthorized, noTokenRes.StatusCode);
+        Assert.Equal("application/problem+json", noTokenRes.Content.Headers.ContentType?.MediaType);
+        using (var doc = JsonDocument.Parse(await noTokenRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("AUTH_REQUIRED", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Token expirado -> 401 AUTH_TOKEN_EXPIRED
+        var expiredClient = _factory.CreateClient();
+        expiredClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            FarmBoviApiFactory.CreateToken(_adminA, expires: DateTime.UtcNow.AddMinutes(-5)));
+        var expiredRes = await expiredClient.GetAsync("/api/animales");
+        Assert.Equal(HttpStatusCode.Unauthorized, expiredRes.StatusCode);
+        using (var doc = JsonDocument.Parse(await expiredRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("AUTH_TOKEN_EXPIRED", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Token inválido -> 401 AUTH_TOKEN_INVALID
+        var invalidClient = _factory.CreateClient();
+        invalidClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "token.invalido.aqui");
+        var invalidRes = await invalidClient.GetAsync("/api/animales");
+        Assert.Equal(HttpStatusCode.Unauthorized, invalidRes.StatusCode);
+        using (var doc = JsonDocument.Parse(await invalidRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("AUTH_TOKEN_INVALID", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+
+        // Sin permisos de rancho -> 403 AUTH_FORBIDDEN
+        var forbiddenRes = await Client(_adminB).GetAsync($"/api/animales/{_animalA}");
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenRes.StatusCode);
+        Assert.Equal("application/problem+json", forbiddenRes.Content.Headers.ContentType?.MediaType);
+        using (var doc = JsonDocument.Parse(await forbiddenRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("AUTH_FORBIDDEN", doc.RootElement.GetProperty("errorCode").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task UsuarioInactivo_NoPuedeConsultarNiEditarSuPerfilEnUsuariosMe()
+    {
+        var inactiveClient = Client(_inactive);
+        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.GetAsync("/api/usuarios/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.PutAsJsonAsync("/api/usuarios/me", new
+        {
+            nombre = "Intento",
+            correo = "inactivo@farmbovi.test"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await inactiveClient.GetAsync("/api/auth/session")).StatusCode);
+    }
+
+    [Fact]
+    public async Task SesionCookieHttpOnly_RecuperaTokenEnGetSessionYBloqueaCsrfDeOrigenNoAutorizado()
+    {
+        var anon = Client();
+        var loginRes = await anon.PostAsJsonAsync("/api/auth/login", new
+        {
+            correo = "admina@farmbovi.test",
+            contrasena = Password
+        });
+        Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
+        Assert.True(loginRes.Headers.TryGetValues("Set-Cookie", out var setCookies));
+        var cookiePair = setCookies.First(c => c.StartsWith("farmbovi_auth=", StringComparison.OrdinalIgnoreCase)).Split(';', 2)[0];
+
+        // 1. Restaurar sesión solo con cookie devuelve token vigente para recuperar Authorization: Bearer
+        var cookieClient = _factory.CreateClient();
+        var sessionReq = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
+        sessionReq.Headers.Add("Cookie", cookiePair);
+        var sessionRes = await cookieClient.SendAsync(sessionReq);
+        Assert.Equal(HttpStatusCode.OK, sessionRes.StatusCode);
+        using var sessionDoc = JsonDocument.Parse(await sessionRes.Content.ReadAsStringAsync());
+        var recoveredToken = sessionDoc.RootElement.GetProperty("token").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(recoveredToken));
+
+        // 2. El token recuperado autentica correctamente peticiones Bearer posteriores
+        var bearerClient = _factory.CreateClient();
+        bearerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", recoveredToken);
+        Assert.Equal(HttpStatusCode.OK, (await bearerClient.GetAsync("/api/ranchos")).StatusCode);
+
+        // 3. Mutación usando SOLO cookie desde un Origin malicioso -> 403 AUTH_CSRF_ORIGIN_MISMATCH
+        var csrfReq = new HttpRequestMessage(HttpMethod.Post, "/api/lotes")
+        {
+            Content = JsonContent.Create(new { idRancho = _ranchA, nombre = "Lote CSRF", estado = "Activo" })
+        };
+        csrfReq.Headers.Add("Cookie", cookiePair);
+        csrfReq.Headers.Add("Origin", "https://evil.example");
+        var csrfRes = await cookieClient.SendAsync(csrfReq);
+        Assert.Equal(HttpStatusCode.Forbidden, csrfRes.StatusCode);
+        using var csrfDoc = JsonDocument.Parse(await csrfRes.Content.ReadAsStringAsync());
+        Assert.Equal("AUTH_CSRF_ORIGIN_MISMATCH", csrfDoc.RootElement.GetProperty("errorCode").GetString());
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5173", true)]
+    [InlineData("https://localhost:4173", true)]
+    [InlineData("tauri://localhost", false)]
+    [InlineData("https://evil.example", false)]
+    public async Task Cors_PermiteOrigenesPwaAutorizadosYRechazaOrigenesNoAutorizados(string origin, bool shouldAllow)
+    {
+        var client = _factory.CreateClient();
+        var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/login");
+        preflight.Headers.Add("Origin", origin);
+        preflight.Headers.Add("Access-Control-Request-Method", "POST");
+        preflight.Headers.Add("Access-Control-Request-Headers", "authorization,content-type");
+
+        var response = await client.SendAsync(preflight);
+        var hasAllowOrigin = response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values) &&
+                             values.Contains(origin);
+        Assert.Equal(shouldAllow, hasAllowOrigin);
+    }
+
+    [Fact]
+    public async Task SyncPush_CrearRanchoOffline_CreaRanchoYAsignaRolAdminAlUsuarioAutenticado()
+    {
+        var admin = Client(_adminA);
+        var newRanchId = Guid.NewGuid();
+        var opId = Guid.NewGuid();
+
+        var pushRes = await admin.PostAsJsonAsync("/api/sync/operaciones", new
+        {
+            idOperacion = opId,
+            idRancho = newRanchId,
+            idDispositivo = "mobile-field-01",
+            entidad = "Rancho",
+            idRegistro = newRanchId,
+            operacion = "Crear",
+            payload = new
+            {
+                idRancho = newRanchId,
+                nombre = "Rancho Offline Nuevo",
+                ubicacionGeneral = "Sonora",
+                estado = "Activo"
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, pushRes.StatusCode);
+
+        // El creador ahora tiene acceso Admin y puede consultarlo y crear lotes en él
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
+
+        // Otro usuario NO tiene acceso al rancho recién sincronizado
+        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_adminB).GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
     }
 }

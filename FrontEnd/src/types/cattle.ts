@@ -21,13 +21,148 @@ export const ANIMAL_RAZAS_PREDEFINIDAS: readonly string[] = [
   'Cruzado'
 ] as const;
 
-export const ANIMAL_PROCEDENCIAS_PREDEFINIDAS: readonly string[] = [
-  'Propio',
-  'Nacimiento en rancho',
-  'Compra',
-  'Traslado',
-  'Intercambio'
+export type AnimalProcedencia =
+  | 'PROPIO'
+  | 'COMPRADO'
+  | 'NACIDO'
+  | 'DONADO'
+  | 'TRANSFERIDO'
+  | 'INTERCAMBIO'
+  | 'HEREDADO'
+  | 'OTRO';
+
+export type TipoNacimientoAnimal =
+  | 'Natural'
+  | 'Asistido'
+  | 'Cesarea'
+  | 'TransferenciaEmbrion'
+  | 'InseminacionArtificial';
+
+export interface AnimalProcedenciaCatalogItem {
+  value: AnimalProcedencia;
+  label: string;
+  description: string;
+  isLegacyBaseline?: boolean;
+}
+
+export const ANIMAL_PROCEDENCIA_CATALOG: readonly AnimalProcedenciaCatalogItem[] = [
+  {
+    value: 'NACIDO',
+    label: 'Nacido en el rancho',
+    description: 'Cría nacida dentro del propio rancho.'
+  },
+  {
+    value: 'COMPRADO',
+    label: 'Comprado',
+    description: 'Adquirido mediante compra a proveedor o ganadería.'
+  },
+  {
+    value: 'TRANSFERIDO',
+    label: 'Transferido',
+    description: 'Recibido desde otro rancho o unidad productiva.'
+  },
+  {
+    value: 'DONADO',
+    label: 'Donado',
+    description: 'Recibido mediante donación de una persona o entidad.'
+  },
+  {
+    value: 'INTERCAMBIO',
+    label: 'Intercambio',
+    description: 'Recibido mediante permuta de animales o bienes.'
+  },
+  {
+    value: 'HEREDADO',
+    label: 'Heredado',
+    description: 'Adquirido por herencia o sucesión familiar.'
+  },
+  {
+    value: 'PROPIO',
+    label: 'Propio (inventario base)',
+    description: 'Inventario histórico inicial sin origen histórico desglosado.',
+    isLegacyBaseline: true
+  },
+  {
+    value: 'OTRO',
+    label: 'Otro (especificar)',
+    description: 'Otra procedencia distinta que requiere descripción obligatoria.'
+  }
 ] as const;
+
+export const TIPO_NACIMIENTO_OPTIONS: ReadonlyArray<{ value: TipoNacimientoAnimal; label: string }> = [
+  { value: 'Natural', label: 'Parto natural' },
+  { value: 'Asistido', label: 'Parto asistido' },
+  { value: 'Cesarea', label: 'Cesárea' },
+  { value: 'TransferenciaEmbrion', label: 'Transferencia de embrión' },
+  { value: 'InseminacionArtificial', label: 'Inseminación artificial' }
+] as const;
+
+export interface AnimalProcedenciaDetalle {
+  // COMPRADO
+  fechaCompra?: string | null;
+  proveedor?: string | null;
+  precioCompra?: number | null;
+  documentoReferencia?: string | null;
+  ranchoOrigen?: string | null;
+  // NACIDO
+  idMadre?: string | null;
+  referenciaMadre?: string | null;
+  idPadre?: string | null;
+  referenciaPadre?: string | null;
+  tipoNacimiento?: TipoNacimientoAnimal | string | null;
+  notasGenealogia?: string | null;
+  // DONADO
+  fechaRecepcion?: string | null;
+  donante?: string | null;
+  // TRANSFERIDO
+  fechaTransferencia?: string | null;
+  idMovimientoOrigen?: string | null;
+  // INTERCAMBIO
+  contraparte?: string | null;
+  fechaIntercambio?: string | null;
+  descripcionIntercambio?: string | null;
+  // HEREDADO
+  fechaHerencia?: string | null;
+  titularOrigen?: string | null;
+  // OTRO
+  descripcionOtro?: string | null;
+}
+
+const PROCEDENCIA_ALIASES: Record<string, AnimalProcedencia> = {
+  propio: 'PROPIO',
+  rancho: 'PROPIO',
+  'inventario propio': 'PROPIO',
+  comprado: 'COMPRADO',
+  compra: 'COMPRADO',
+  nacido: 'NACIDO',
+  nacimiento: 'NACIDO',
+  'nacimiento en rancho': 'NACIDO',
+  donado: 'DONADO',
+  donacion: 'DONADO',
+  'donación': 'DONADO',
+  transferido: 'TRANSFERIDO',
+  traslado: 'TRANSFERIDO',
+  transferencia: 'TRANSFERIDO',
+  intercambio: 'INTERCAMBIO',
+  heredado: 'HEREDADO',
+  herencia: 'HEREDADO',
+  otro: 'OTRO'
+};
+
+export function normalizeProcedenciaCode(raw: string | null | undefined): AnimalProcedencia | null {
+  if (!raw) return null;
+  const key = raw.trim().toLowerCase();
+  return PROCEDENCIA_ALIASES[key] ?? null;
+}
+
+export function getProcedenciaLabel(raw: string | null | undefined): string {
+  const code = normalizeProcedenciaCode(raw);
+  if (!code) return raw?.trim() || 'Sin especificar';
+  return ANIMAL_PROCEDENCIA_CATALOG.find((item) => item.value === code)?.label ?? code;
+}
+
+export const ANIMAL_PROCEDENCIAS_PREDEFINIDAS: readonly AnimalProcedencia[] =
+  ANIMAL_PROCEDENCIA_CATALOG.map((item) => item.value);
 
 /**
  * Contrato real devuelto/recibido por `AnimalsController` (`BackEnd/Models/Animal.cs`).
@@ -42,6 +177,7 @@ export interface BackendAnimalDto {
   fechaNacimiento: string | null;
   fechaIngreso: string;
   procedencia: string;
+  procedenciaDetalle?: AnimalProcedenciaDetalle | null;
   estado: string;
   fechaSalida: string | null;
   observaciones: string | null;
@@ -64,7 +200,8 @@ export interface BackendAnimalPayload {
   sexo: CattleSex;
   fechaNacimiento: string | null;
   fechaIngreso: string;
-  procedencia: string;
+  procedencia: AnimalProcedencia | string;
+  procedenciaDetalle?: AnimalProcedenciaDetalle | null;
   estado: string;
   fechaSalida: string | null;
   observaciones: string | null;
@@ -114,7 +251,8 @@ export interface Cattle {
   sexo: CattleSex;
   fechaNacimiento: string | null;
   fechaIngreso: string;
-  procedencia: string;
+  procedencia: AnimalProcedencia | string;
+  procedenciaDetalle?: AnimalProcedenciaDetalle | null;
   estado: string;
   fechaSalida: string | null;
   observaciones: string | null;
@@ -136,7 +274,8 @@ export interface CattleInput {
   sexo: CattleSex;
   fechaNacimiento: string | null;
   fechaIngreso: string;
-  procedencia: string;
+  procedencia: AnimalProcedencia | string;
+  procedenciaDetalle?: AnimalProcedenciaDetalle | null;
   estado: AnimalEstado;
   fechaSalida: string | null;
   observaciones: string | null;

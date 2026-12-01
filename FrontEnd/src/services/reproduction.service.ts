@@ -6,6 +6,7 @@ import {
 } from '../lib/api';
 import { db } from '../lib/database/db';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import { ReproductionRepository } from '../lib/database/repositories/reproduction.repository';
@@ -529,7 +530,7 @@ export const ReproductionService = {
 
     const normalized = normalizeReproductionInput(rawInput);
     const animal = animals.find((a) => a.id === normalized.idAnimal)!;
-    const idEventoReproductivo = crypto.randomUUID();
+    const idEventoReproductivo = generateUuid();
     const fechaIso = normalizeDateTimeForBackend(normalized.fecha);
     const payload = this.toBackendPayload(idEventoReproductivo, rawInput);
 

@@ -87,6 +87,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             FechaNacimiento = ApiProblemResults.EnsureUtcDate(dto.FechaNacimiento),
             FechaIngreso = ApiProblemResults.EnsureUtcDate(dto.FechaIngreso),
             Procedencia = dto.Procedencia.Trim(),
+            ProcedenciaDetalle = dto.ProcedenciaDetalle,
             Estado = dto.Estado.Trim(),
             FechaSalida = ApiProblemResults.EnsureUtcDate(dto.FechaSalida),
             Observaciones = dto.Observaciones?.Trim(),
@@ -112,7 +113,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             IdLoteDestino = item.IdLote,
             Tipo = "Alta",
             Fecha = item.FechaIngreso,
-            OrigenExterno = item.Procedencia,
+            OrigenExterno = ProcedenciaAnimalCatalog.BuildMovementOriginSummary(item.Procedencia, item.ProcedenciaDetalle),
             Motivo = "Registro inicial del animal",
             IdAutor = authorId,
             VersionRegistro = 1
@@ -186,6 +187,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
             FechaNacimiento = ApiProblemResults.EnsureUtcDate(dto.FechaNacimiento),
             FechaIngreso = ApiProblemResults.EnsureUtcDate(dto.FechaIngreso),
             Procedencia = dto.Procedencia.Trim(),
+            ProcedenciaDetalle = dto.ProcedenciaDetalle,
             Estado = dto.Estado.Trim(),
             FechaSalida = ApiProblemResults.EnsureUtcDate(dto.FechaSalida),
             Observaciones = dto.Observaciones?.Trim(),
@@ -208,6 +210,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         item.FechaNacimiento = candidate.FechaNacimiento;
         item.FechaIngreso = candidate.FechaIngreso;
         item.Procedencia = candidate.Procedencia;
+        item.ProcedenciaDetalleJson = candidate.ProcedenciaDetalleJson;
         item.Estado = candidate.Estado;
         item.FechaSalida = candidate.FechaSalida;
         item.Observaciones = candidate.Observaciones;
@@ -304,10 +307,27 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         ApiProblemResults.SameText(existing.Sexo, dto.Sexo) &&
         ApiProblemResults.SameUtcDate(existing.FechaNacimiento, dto.FechaNacimiento) &&
         ApiProblemResults.SameUtcDate(existing.FechaIngreso, dto.FechaIngreso) &&
-        ApiProblemResults.SameText(existing.Procedencia, dto.Procedencia) &&
+        SameProcedencia(existing, dto) &&
         ApiProblemResults.SameText(existing.Estado, dto.Estado) &&
         ApiProblemResults.SameUtcDate(existing.FechaSalida, dto.FechaSalida) &&
         ApiProblemResults.SameText(existing.Observaciones, dto.Observaciones);
+
+    private static bool SameProcedencia(Animal existing, AnimalCreateDto dto)
+    {
+        if (!ProcedenciaAnimalCatalog.TryNormalize(existing.Procedencia, out var existingCanon) ||
+            !ProcedenciaAnimalCatalog.TryNormalize(dto.Procedencia, out var dtoCanon) ||
+            existingCanon != dtoCanon)
+        {
+            return false;
+        }
+
+        var (dtoJson, _) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
+            dtoCanon,
+            dto.ProcedenciaDetalle,
+            ApiProblemResults.EnsureUtcDate(dto.FechaNacimiento),
+            ApiProblemResults.EnsureUtcDate(dto.FechaIngreso));
+        return string.Equals(existing.ProcedenciaDetalleJson, dtoJson, StringComparison.Ordinal);
+    }
 
     internal static AnimalResponseDto ToResponseDto(Animal a) => new()
     {
@@ -320,6 +340,7 @@ public sealed class AnimalsController(FarmDbContext db, FarmDomainValidationServ
         FechaNacimiento = a.FechaNacimiento,
         FechaIngreso = a.FechaIngreso,
         Procedencia = a.Procedencia,
+        ProcedenciaDetalle = a.ProcedenciaDetalle,
         Estado = a.Estado,
         FechaSalida = a.FechaSalida,
         Observaciones = a.Observaciones,

@@ -19,7 +19,7 @@ No uses las credenciales locales de Angel en tu máquina ni las agregues al repo
 
 | Variable | Uso |
 | --- | --- |
-| `ConnectionStrings__FarmBovi` | Conexión MySQL. Ejemplo: `Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;` |
+| `ConnectionStrings__GanaBivi` | Conexión MySQL. Ejemplo: `Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;` |
 | `Jwt__SigningKey` | Clave aleatoria de al menos 32 bytes. En producción, almacén de secretos; no reutilizar la clave local de desarrollo. |
 | `Jwt__Issuer` | Emisor del JWT; debe coincidir en el servidor que genera y valida tokens. |
 | `Jwt__Audience` | Audiencia permitida para los clientes; debe coincidir con el emisor y cliente. |
@@ -29,10 +29,10 @@ No uses las credenciales locales de Angel en tu máquina ni las agregues al repo
 Ejemplo en PowerShell:
 
 ```powershell
-$env:ConnectionStrings__FarmBovi = 'Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;'
+$env:ConnectionStrings__GanaBivi = 'Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;'
 $env:Jwt__SigningKey = 'USA_UN_SECRETO_ALEATORIO_DE_32_BYTES_O_MAS'
 $env:Jwt__Issuer = 'FarmBovi.Api'
-$env:Jwt__Audience = 'FarmBovi.Clients'
+$env:Jwt__Audience = 'GanaBivi.Clients'
 $env:Cors__AllowedOrigins__0 = 'http://localhost:5173'
 ```
 
@@ -40,10 +40,10 @@ Para guardar secretos localmente en vez de la sesión actual:
 
 ```powershell
 dotnet user-secrets init --project BackEnd
-dotnet user-secrets set --project BackEnd ConnectionStrings:FarmBovi 'Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;'
+dotnet user-secrets set --project BackEnd ConnectionStrings:GanaBivi 'Server=localhost;Port=3306;Database=farmiboviDB;User ID=USUARIO_LOCAL;Password=CLAVE_LOCAL;'
 dotnet user-secrets set --project BackEnd Jwt:SigningKey 'USA_UN_SECRETO_ALEATORIO_DE_32_BYTES_O_MAS'
 dotnet user-secrets set --project BackEnd Jwt:Issuer 'FarmBovi.Api'
-dotnet user-secrets set --project BackEnd Jwt:Audience 'FarmBovi.Clients'
+dotnet user-secrets set --project BackEnd Jwt:Audience 'GanaBivi.Clients'
 ```
 
 `appsettings.Development.json` incluye una clave únicamente para desarrollo local. No la uses en producción. La API no inicia si faltan emisor, audiencia o clave JWT válida.

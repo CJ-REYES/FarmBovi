@@ -1,14 +1,13 @@
-using System.Security.Claims;
 using System.Text;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
 using FarmBovi.Api.Services.Storage;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Swashbuckle.AspNetCore.SwaggerGen;
 
@@ -34,9 +33,9 @@ builder.Services.AddSwaggerGen(options =>
 {
     options.SwaggerDoc("v1", new OpenApiInfo
     {
-        Title = "FarmBovi API",
+        Title = "GanaBivi API",
         Version = "v1",
-        Description = "API para administrar FarmBovi y probar Login, Pull, Push y Auditoría."
+        Description = "API oficial de GanaBivi para gestión ganadera offline-first, autenticación JWT, sesiones por dispositivo, Pull, Push y Auditoría."
     });
 
     options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
@@ -54,53 +53,13 @@ builder.Services.AddSwaggerGen(options =>
 builder.Services.AddProblemDetails();
 builder.Services.AddHttpContextAccessor();
 
-var jwtKey = builder.Configuration["Jwt:SigningKey"] ?? builder.Configuration["Authentication:SigningKey"];
-var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "FarmBovi.Api";
-var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "FarmBovi.Clients";
-if (string.IsNullOrWhiteSpace(jwtKey) || Encoding.UTF8.GetByteCount(jwtKey) < 32 ||
-    string.IsNullOrWhiteSpace(jwtIssuer) || string.IsNullOrWhiteSpace(jwtAudience))
+builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration);
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    throw new InvalidOperationException("Configura Jwt:SigningKey (mínimo 32 bytes), Jwt:Issuer y Jwt:Audience.");
-}
-
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
-    {
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidIssuer = jwtIssuer,
-            ValidateAudience = true,
-            ValidAudience = jwtAudience,
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.FromSeconds(30),
-            NameClaimType = ClaimTypes.Name
-        };
-        // Permite autenticar peticiones tanto vía encabezado Authorization: Bearer
-        // como vía cookie HttpOnly persistente (farmbovi_auth) emitida para la PWA.
-        options.Events = new JwtBearerEvents
-        {
-            OnMessageReceived = context =>
-            {
-                if (string.IsNullOrEmpty(context.Token) &&
-                    context.Request.Cookies.TryGetValue(FarmBovi.Api.Controllers.AuthController.AuthCookieName, out var cookieToken) &&
-                    !string.IsNullOrWhiteSpace(cookieToken))
-                {
-                    context.Token = cookieToken;
-                }
-                return Task.CompletedTask;
-            }
-        };
-    });
-
-// Política global: todo endpoint exige JWT salvo los marcados explícitamente con [AllowAnonymous].
-builder.Services.AddAuthorization(options =>
-{
-    options.FallbackPolicy = new AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme)
-        .RequireAuthenticatedUser()
-        .Build();
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // Permite leer X-Forwarded-Proto detrás de reverse proxies / balanceadores TLS.
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
 });
 
 builder.Services.AddScoped<FarmDomainValidationService>();
@@ -120,9 +79,11 @@ builder.Services.AddHttpClient<IBoviScalePythonClient, BoviScalePythonClient>(cl
 });
 builder.Services.AddScoped<BoviScaleEstimationService>();
 
-var connectionString = builder.Configuration.GetConnectionString("FarmBovi");
+var connectionString =
+    builder.Configuration.GetConnectionString("GanaBivi")
+    ?? builder.Configuration.GetConnectionString("FarmBovi");
 if (string.IsNullOrWhiteSpace(connectionString))
-    throw new InvalidOperationException("Configura ConnectionStrings:FarmBovi usando User Secrets (desarrollo) o la variable de entorno ConnectionStrings__FarmBovi (despliegue).");
+    throw new InvalidOperationException("Configura ConnectionStrings:GanaBivi (o el alias legado ConnectionStrings:FarmBovi) usando User Secrets o variables de entorno.");
 
 builder.Services.AddDbContext<FarmDbContext>(options => options
     .UseMySQL(connectionString)
@@ -130,30 +91,37 @@ builder.Services.AddDbContext<FarmDbContext>(options => options
 builder.Services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database");
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+var allowLocalNetworkOrigins = builder.Configuration.GetValue(
+    "Cors:AllowLocalNetworkOrigins",
+    builder.Environment.IsDevelopment());
+
+var corsOriginEvaluator = new CorsOriginEvaluator(
+    allowedOrigins,
+    allowLocalNetworkOrigins);
+builder.Services.AddSingleton(corsOriginEvaluator);
+
 builder.Services.AddCors(options => options.AddPolicy("Frontend", policy =>
 {
-    if (allowedOrigins.Length > 0)
+    if (corsOriginEvaluator.HasAnyRule)
     {
-        policy.WithOrigins(allowedOrigins)
+        policy.SetIsOriginAllowed(corsOriginEvaluator.IsOriginAllowed)
             .AllowAnyHeader()
             .AllowAnyMethod()
-            .AllowCredentials();
+            .AllowCredentials()
+            .WithExposedHeaders("WWW-Authenticate", "Retry-After");
     }
 }));
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
+
 if (app.Environment.IsDevelopment())
 {
     app.UseDeveloperExceptionPage();
 
-    var applyMigrationsOnStartup = builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup");
-    if (applyMigrationsOnStartup)
-    {
-        await using var scope = app.Services.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
-        await dbContext.Database.MigrateAsync();
-    }
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider.GetRequiredService<FarmDbContext>().Database.MigrateAsync();
 
     app.UseSwagger();
     app.UseSwaggerUI();
@@ -172,18 +140,45 @@ else
     }
 }
 
-app.UseStatusCodePages();
-
-if (Directory.Exists(Path.Combine(app.Environment.ContentRootPath, "wwwroot")))
+app.Use(async (context, next) =>
 {
+    context.Response.OnStarting(() =>
+    {
+        context.Response.Headers.TryAdd("X-Content-Type-Options", "nosniff");
+        context.Response.Headers.TryAdd("X-Frame-Options", "DENY");
+        context.Response.Headers.TryAdd("Referrer-Policy", "strict-origin-when-cross-origin");
+        context.Response.Headers.TryAdd("Permissions-Policy", "camera=(self), geolocation=(), microphone=()");
+        return Task.CompletedTask;
+    });
+    await next();
+});
+
+var wwwrootPath = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+if (Directory.Exists(wwwrootPath))
+{
+    var contentTypeProvider = new FileExtensionContentTypeProvider();
+    contentTypeProvider.Mappings[".webmanifest"] = "application/manifest+json; charset=utf-8";
+    contentTypeProvider.Mappings[".svg"] = "image/svg+xml";
+    contentTypeProvider.Mappings[".woff2"] = "font/woff2";
+
     app.UseDefaultFiles();
     app.UseStaticFiles(new StaticFileOptions
     {
+        ContentTypeProvider = contentTypeProvider,
         OnPrepareResponse = context =>
         {
+            var reqPath = context.Context.Request.Path.Value ?? string.Empty;
             if (context.File.Name is "sw.js" or "index.html" or "manifest.webmanifest")
             {
-                context.Context.Response.Headers.CacheControl = "no-cache";
+                context.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                if (context.File.Name == "sw.js")
+                {
+                    context.Context.Response.Headers["Service-Worker-Allowed"] = "/";
+                }
+            }
+            else if (reqPath.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                context.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
             }
         }
     });
@@ -191,11 +186,16 @@ if (Directory.Exists(Path.Combine(app.Environment.ContentRootPath, "wwwroot")))
 
 app.UseCors("Frontend");
 app.UseAuthentication();
+app.UseCookieCsrfOriginProtection();
 app.UseAuthorization();
 app.MapControllers().RequireAuthorization();
-
 // Excepción pública: sonda de salud para despliegue/monitoreo (no expone datos de negocio).
 app.MapHealthChecks("/health").AllowAnonymous();
+
+if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
+{
+    app.MapFallbackToFile("index.html").AllowAnonymous();
+}
 
 app.Run();
 

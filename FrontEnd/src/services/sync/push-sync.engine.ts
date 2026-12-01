@@ -1,4 +1,5 @@
 import type { Table, UpdateSpec } from 'dexie';
+import { generateUuid } from '../../lib/uuid';
 import { db } from '../../lib/database/db';
 import type {
   BaseLocalEntity,
@@ -784,7 +785,7 @@ export const PushSyncEngine = {
         .first();
 
       const conflictEntry: LocalSyncConflict = {
-        idConflicto: existingConflict?.idConflicto ?? crypto.randomUUID(),
+        idConflicto: existingConflict?.idConflicto ?? generateUuid(),
         idOperacion: op.idOperacion,
         entidad: op.entidad,
         idEntidad: op.idEntidad,

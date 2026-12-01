@@ -1,6 +1,6 @@
 # 02. Arquitectura general
 
-FarmBovi se describe como una plataforma offline-first: React presenta la interfaz; Dexie administra datos locales en IndexedDB; ASP.NET Core ofrece la API central y EF Core accede a MySQL.
+GanaBivi se describe como una plataforma offline-first: React presenta la interfaz; Dexie administra datos locales en IndexedDB; ASP.NET Core ofrece la API central y EF Core accede a MySQL.
 
 ```mermaid
 flowchart TB

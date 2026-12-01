@@ -1,10 +1,12 @@
 import { Link, NavLink } from 'react-router-dom';
+import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 import {
   LayoutDashboard, Building2, Map, Activity,
   Beef, Wheat, Scale, Syringe, HeartPulse, Dna, Camera,
-  Bell, FileText, Settings, UserCircle, X, type LucideIcon
+  Bell, FileText, Settings, UserCircle, Download, X, type LucideIcon
 } from 'lucide-react';
 import { useUnreadAlerts } from '../../hooks/useUnreadAlerts';
+import { useInstallPrompt } from '../../hooks/useInstallPrompt';
 
 interface MenuItem {
   id: string;
@@ -57,6 +59,7 @@ const MENU_GROUPS: MenuGroup[] = [
 
 export default function Sidebar({ onCloseMobile }: { onCloseMobile: () => void }) {
   const { hasUnread, unreadCount } = useUnreadAlerts();
+  const { isInstalled, canInstall, promptInstall } = useInstallPrompt();
 
   return (
     <aside className="flex flex-col w-[260px] h-full bg-surface-white border-r border-border-light shadow-[1px_0_4px_rgba(0,0,0,0.02)]">
@@ -64,10 +67,10 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile: () => void }
         <Link
           to="/"
           onClick={onCloseMobile}
-          title="Ver página principal del proyecto"
-          className="font-condensed text-2xl font-bold text-brand-primary tracking-wide hover:opacity-85 transition-opacity"
+          title="Ver página principal de GanaBivi"
+          className="hover:opacity-90 transition-opacity"
         >
-          FARM<span className="text-brand-slate">BOVI</span>
+          <GanaBiviLogo variant="horizontal" tone="color" size={34} />
         </Link>
         <button onClick={onCloseMobile} className="lg:hidden p-1 text-brand-slate/60 hover:text-brand-slate bg-surface-secondary rounded">
           <X size={20} />
@@ -123,8 +126,32 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile: () => void }
         ))}
       </nav>
 
-      {/* Footer Settings/Profile adaptados al router */}
+      {/* Footer Instalación PWA/Settings/Profile adaptados al router */}
       <div className="p-4 border-t border-border-light space-y-1">
+        {!isInstalled && canInstall ? (
+          <button
+            type="button"
+            onClick={() => {
+              void promptInstall();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center gap-3 px-2.5 py-2 text-[14px] font-semibold rounded-md bg-brand-primary text-white hover:bg-brand-dark transition-colors cursor-pointer"
+          >
+            <Download size={18} /> Instalar GanaBivi
+          </button>
+        ) : (
+          <NavLink
+            to="/install"
+            onClick={onCloseMobile}
+            className={({ isActive }) =>
+              `w-full flex items-center gap-3 px-2 py-2 text-[14px] font-medium rounded-md transition-colors ${
+                isActive ? 'bg-surface-secondary text-brand-primary' : 'text-brand-slate hover:bg-surface-secondary'
+              }`
+            }
+          >
+            <Download size={18} /> {isInstalled ? 'Estado de la App' : 'Instalar GanaBivi'}
+          </NavLink>
+        )}
         <NavLink to="/settings" onClick={onCloseMobile} className={({ isActive }) => `w-full flex items-center gap-3 px-2 py-2 text-[14px] font-medium rounded-md transition-colors ${isActive ? 'bg-surface-secondary text-brand-primary' : 'text-brand-slate hover:bg-surface-secondary'}`}>
           <Settings size={18} /> Configuración
         </NavLink>

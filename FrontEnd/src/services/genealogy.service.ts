@@ -1,4 +1,5 @@
 import { ApiError, genealogyApi } from '../lib/api';
+import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { GenealogyRepository } from '../lib/database/repositories/genealogy.repository';
 import type { LocalGenealogy } from '../lib/database/schema';
@@ -118,7 +119,7 @@ async function persistParentsResponseToCache(response: PadresAnimalResponse): Pr
   if (response.padre || response.madre || response.idGenealogia) {
     if (!existingDirect || existingDirect.syncStatus === 'synced') {
       await GenealogyRepository.upsertConfirmedFromServer({
-        idGenealogia: response.idGenealogia ?? existingDirect?.id ?? crypto.randomUUID(),
+        idGenealogia: response.idGenealogia ?? existingDirect?.id ?? generateUuid(),
         idAnimal: childId,
         idPadre: response.padre?.idAnimal ?? null,
         idMadre: response.madre?.idAnimal ?? null,
@@ -149,7 +150,7 @@ async function persistParentsResponseToCache(response: PadresAnimalResponse): Pr
     if (existing && existing.syncStatus !== 'synced') continue;
     await GenealogyRepository.upsertConfirmedFromServer({
       idGenealogia:
-        typeof existing?.remoteId === 'string' ? existing.remoteId : existing?.id ?? crypto.randomUUID(),
+        typeof existing?.remoteId === 'string' ? existing.remoteId : existing?.id ?? generateUuid(),
       idAnimal: ancChildId,
       idPadre: rel.padreId ?? existing?.padreId ?? null,
       idMadre: rel.madreId ?? existing?.madreId ?? null,
@@ -170,7 +171,7 @@ async function persistDescendantsResponseToCache(response: DescendientesAnimalRe
 
     await GenealogyRepository.upsertConfirmedFromServer({
       idGenealogia:
-        typeof existing?.remoteId === 'string' ? existing.remoteId : existing?.id ?? crypto.randomUUID(),
+        typeof existing?.remoteId === 'string' ? existing.remoteId : existing?.id ?? generateUuid(),
       idAnimal: desc.idAnimal,
       idPadre: desc.idPadre,
       idMadre: desc.idMadre,
@@ -578,7 +579,7 @@ export const GenealogyService = {
       }
     }
 
-    const idGenealogia = crypto.randomUUID();
+    const idGenealogia = generateUuid();
     const createdLocal = await GenealogyRepository.create(
       {
         id: idGenealogia,

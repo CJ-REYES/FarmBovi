@@ -6,6 +6,7 @@ import {
 } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkOnly, StaleWhileRevalidate } from 'workbox-strategies';
+import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 
 declare global {
@@ -59,9 +60,9 @@ interface CustomServiceWorkerScope {
   ): void;
 }
 
-const SW_VERSION = 'farmbovi-sw-3.0.0';
-const STATIC_ASSETS_CACHE = 'farmbovi-static-assets-v3';
-const FONT_ASSETS_CACHE = 'farmbovi-fonts-v3';
+const SW_VERSION = 'ganabivi-sw-4.0.0';
+const STATIC_ASSETS_CACHE = 'ganabivi-static-assets-v4';
+const FONT_ASSETS_CACHE = 'ganabivi-fonts-v4';
 const EXPECTED_CACHES = new Set<string>([STATIC_ASSETS_CACHE, FONT_ASSETS_CACHE]);
 
 const sw = self as unknown as CustomServiceWorkerScope;
@@ -74,38 +75,40 @@ function isPrivateOrApiRequest(url: URL, request: Request): boolean {
   return false;
 }
 
-// 1. Precache del App Shell inyectado por vite-plugin-pwa (debe usar self.__WB_MANIFEST literal)
+// 1. Precache del App Shell, tipografías locales, iconos y marca inyectados por vite-plugin-pwa
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
 
-// 2. Navegación SPA offline (excluyendo rutas de API, sonda /health y archivos de control PWA)
+// 2. Fallback de navegación SPA offline para React Router (excluye API, sonda y control PWA)
 const navigationHandler = createHandlerBoundToURL('/index.html');
 const navigationRoute = new NavigationRoute(navigationHandler, {
-  denylist: [/^\/api\//, /^\/health$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/]
+  denylist: [/^\/api\//, /^\/auth\//, /^\/health$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/]
 });
 registerRoute(navigationRoute);
 
-// 3. Nunca almacenar en caché respuestas privadas, autenticadas o de la API ASP.NET Core
+// 3. Política estricta NetworkOnly para /api/*, /auth/* y toda solicitud con credenciales/mutación.
+// Nunca se cachean respuestas 401, 403 ni datos privados del backend en Cache Storage.
 registerRoute(
   ({ url, request }) => isPrivateOrApiRequest(url, request),
   new NetworkOnly()
 );
 
-// 4. Caché controlada para fuentes tipográficas públicas
+// 4. Caché controlada para fuentes tipográficas públicas (solo respuestas 200 válidas)
 registerRoute(
   ({ request, url }) => !isPrivateOrApiRequest(url, request) && request.destination === 'font',
   new CacheFirst({
     cacheName: FONT_ASSETS_CACHE,
     plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
       new ExpirationPlugin({
-        maxEntries: 20,
+        maxEntries: 24,
         maxAgeSeconds: 60 * 60 * 24 * 180
       })
     ]
   })
 );
 
-// 5. Caché controlada únicamente para imágenes y hojas de estilo públicas del mismo origen
+// 5. Caché controlada únicamente para imágenes y hojas de estilo públicas del mismo origen (solo HTTP 200)
 registerRoute(
   ({ request, url }) =>
     url.origin === sw.location.origin &&
@@ -114,15 +117,16 @@ registerRoute(
   new StaleWhileRevalidate({
     cacheName: STATIC_ASSETS_CACHE,
     plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
       new ExpirationPlugin({
-        maxEntries: 60,
+        maxEntries: 80,
         maxAgeSeconds: 60 * 60 * 24 * 30
       })
     ]
   })
 );
 
-// 5. Limpieza de cachés obsoletos en activación (sin tocar IndexedDB)
+// 6. Limpieza de cachés obsoletos (incluidos cachés heredados farmbovi-*) sin tocar IndexedDB ni Outbox
 sw.addEventListener('activate', (event: SwExtendableEvent) => {
   event.waitUntil(
     (async () => {
@@ -141,7 +145,7 @@ sw.addEventListener('activate', (event: SwExtendableEvent) => {
   );
 });
 
-// 6. Control explícito de actualizaciones y consulta de versión desde la interfaz
+// 7. Control explícito de actualizaciones seguras (SKIP_WAITING solo a petición del usuario)
 sw.addEventListener('message', (event: SwMessageEvent) => {
   const data = event.data as { type?: string } | undefined;
   if (!data?.type) return;
@@ -159,9 +163,9 @@ sw.addEventListener('message', (event: SwMessageEvent) => {
   }
 });
 
-// 7. Delegación ligera de Background Sync hacia el cliente activo (no duplica SyncEngine)
+// 8. Delegación ligera de Background Sync hacia SyncEngine activo
 sw.addEventListener('sync', (event: SwSyncEvent) => {
-  if (event.tag !== 'farmbovi-sync') return;
+  if (event.tag !== 'farmbovi-sync' && event.tag !== 'ganabivi-sync') return;
 
   event.waitUntil(
     (async () => {
@@ -176,7 +180,7 @@ sw.addEventListener('sync', (event: SwSyncEvent) => {
   );
 });
 
-// 8. Apertura o enfoque de la aplicación al pulsar una notificación persistente
+// 9. Apertura o enfoque de la PWA al pulsar una notificación persistente
 sw.addEventListener('notificationclick', (event: SwNotificationEvent) => {
   event.notification.close();
   const rawData = event.notification.data as { url?: unknown } | undefined;

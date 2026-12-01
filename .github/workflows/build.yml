@@ -1,4 +1,4 @@
-name: Compilar FarmBovi
+name: Compilar GanaBivi
 
 on:
   push:
@@ -28,7 +28,9 @@ jobs:
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run lint
+      - run: npm run test:run
       - run: npm run build
 
   backend:

@@ -124,6 +124,9 @@ public sealed class RanchScopeFilter(RanchScopeAttribute options, RanchAccessSer
                 Title = title,
                 Detail = detail
             };
+        problem.Extensions["errorCode"] = statusCode == StatusCodes.Status401Unauthorized
+            ? "AUTH_REQUIRED"
+            : "AUTH_FORBIDDEN";
 
         return new ObjectResult(problem)
         {

@@ -54,6 +54,8 @@ public sealed partial class SincronizacionController(
                 nameof(Animal.FechaNacimiento),
                 nameof(Animal.FechaIngreso),
                 nameof(Animal.Procedencia),
+                nameof(Animal.ProcedenciaDetalle),
+                nameof(Animal.ProcedenciaDetalleJson),
                 nameof(Animal.Estado),
                 nameof(Animal.FechaSalida),
                 nameof(Animal.Observaciones)
@@ -173,6 +175,31 @@ public sealed partial class SincronizacionController(
         if (entidadNormalizada == nameof(Rancho) && (operacionEstandar is "Actualizar" or "Eliminar") &&
             !await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
             return Forbid();
+        var isCreatingNewRanch = entidadNormalizada == nameof(Rancho) && operacionEstandar == "Crear";
+        if (isCreatingNewRanch)
+        {
+            if (request.IdRancho == Guid.Empty)
+                return BadRequest("El identificador del rancho (idRancho) es obligatorio.");
+
+            var existingRanch = await db.Ranchos.AsNoTracking()
+                .AnyAsync(r => r.IdRancho == request.IdRancho, ct);
+            if (existingRanch)
+            {
+                var existingRanchError = await ValidateRanchMembershipAsync(idUsuarioJwt, request.IdRancho, ct);
+                if (existingRanchError is not null) return existingRanchError;
+            }
+        }
+        else
+        {
+            var membershipError = await ValidateRanchMembershipAsync(idUsuarioJwt, request.IdRancho, ct);
+            if (membershipError is not null) return membershipError;
+        }
+
+        if (entidadNormalizada == nameof(Rancho) && operacionEstandar is "Actualizar" or "Eliminar")
+        {
+            if (!await access.IsAdminAsync(idUsuarioJwt, request.IdRancho, ct))
+                return Forbid();
+        }
 
         var payload = request.ResolverPayload();
         var hashSolicitud = ComputeRequestHash(
@@ -394,6 +421,18 @@ public sealed partial class SincronizacionController(
             return await BuildIdempotentResultAsync(yaRegistrada, idUsuarioJwt, request.IdRancho, hashSolicitud, operacionEstandar, ct);
         }
         db.Add(entidadNueva);
+        if (entidadNueva is Rancho nuevoRancho)
+        {
+            db.UsuarioRanchos.Add(new UsuarioRancho
+            {
+                IdUsuarioRancho = Guid.NewGuid(),
+                IdUsuario = idUsuarioJwt,
+                IdRancho = nuevoRancho.IdRancho,
+                Rol = "Admin",
+                Estado = "Activo",
+                FechaAlta = ahora
+            });
+        }
         RegistrarTrazabilidadSync(
             idCambio,
             request.IdOperacion,
@@ -986,6 +1025,7 @@ public sealed partial class SincronizacionController(
                     return ForbidRanchMismatch();
                 return null;
             case Animal a:
+            {
                 if (a.IdRancho != expectedRanchoId)
                     return ForbidRanchMismatch();
                 if (a.IdLote.HasValue && a.IdLote.Value != Guid.Empty)
@@ -995,7 +1035,21 @@ public sealed partial class SincronizacionController(
                     if (!loteOk)
                         return BadRequest("El lote asignado al animal no existe o no pertenece al rancho autorizado.");
                 }
+                if (!ProcedenciaAnimalCatalog.TryNormalize(a.Procedencia, out var canonicalProc))
+                {
+                    return BadRequest("La procedencia debe pertenecer al catálogo permitido: PROPIO, COMPRADO, NACIDO, DONADO, TRANSFERIDO, INTERCAMBIO, HEREDADO u OTRO.");
+                }
+                var (normalizedDetailJson, detailError) = ProcedenciaAnimalCatalog.ValidateAndNormalizeDetail(
+                    canonicalProc,
+                    a.ProcedenciaDetalle,
+                    a.FechaNacimiento,
+                    a.FechaIngreso == default ? DateTime.UtcNow.Date : a.FechaIngreso);
+                if (detailError is not null)
+                    return BadRequest(detailError);
+                a.Procedencia = ProcedenciaAnimalCatalog.ToCanonicalString(canonicalProc);
+                a.ProcedenciaDetalleJson = normalizedDetailJson;
                 return null;
+            }
             case GenealogiaAnimal gen:
             {
                 if (gen.IdAnimal == Guid.Empty)
@@ -1420,7 +1474,7 @@ public sealed partial class SincronizacionController(
                 a.IdRancho = request.IdRancho;
                 a.IdAutor = idUsuarioJwt;
                 if (a.FechaIngreso == default) a.FechaIngreso = ahora.Date;
-                if (string.IsNullOrWhiteSpace(a.Procedencia)) a.Procedencia = "Propio";
+                if (string.IsNullOrWhiteSpace(a.Procedencia)) a.Procedencia = nameof(ProcedenciaAnimal.PROPIO);
                 if (string.IsNullOrWhiteSpace(a.Estado)) a.Estado = "Activo";
                 a.VersionRegistro = 1;
                 a.EliminadoEn = null;

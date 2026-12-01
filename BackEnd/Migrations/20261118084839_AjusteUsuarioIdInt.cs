@@ -243,6 +243,35 @@ namespace FarmBovi.Api.Migrations
                     ) THEN
                         ALTER TABLE `UsuarioRancho` DROP FOREIGN KEY `FK_UsuarioRancho_Usuario_IdUsuario`;
                     END IF;
+
+                    IF EXISTS (SELECT 1 FROM information_schema.table_constraints tc
+                        INNER JOIN information_schema.key_column_usage kcu
+                            ON tc.constraint_schema = kcu.constraint_schema AND tc.table_name = kcu.table_name AND tc.constraint_name = kcu.constraint_name
+                        WHERE tc.constraint_schema = DATABASE() AND tc.constraint_type = 'FOREIGN KEY'
+                          AND tc.table_name = 'DispositivoUsuario' AND LOWER(kcu.referenced_table_name) = 'usuario') THEN
+                        ALTER TABLE `DispositivoUsuario` DROP FOREIGN KEY `FK_DispositivoUsuario_Usuario_IdUsuario`;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.table_constraints tc
+                        INNER JOIN information_schema.key_column_usage kcu
+                            ON tc.constraint_schema = kcu.constraint_schema AND tc.table_name = kcu.table_name AND tc.constraint_name = kcu.constraint_name
+                        WHERE tc.constraint_schema = DATABASE() AND tc.constraint_type = 'FOREIGN KEY'
+                          AND tc.table_name = 'SesionDispositivo' AND LOWER(kcu.referenced_table_name) = 'usuario') THEN
+                        ALTER TABLE `SesionDispositivo` DROP FOREIGN KEY `FK_SesionDispositivo_Usuario_IdUsuario`;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.table_constraints tc
+                        INNER JOIN information_schema.key_column_usage kcu
+                            ON tc.constraint_schema = kcu.constraint_schema AND tc.table_name = kcu.table_name AND tc.constraint_name = kcu.constraint_name
+                        WHERE tc.constraint_schema = DATABASE() AND tc.constraint_type = 'FOREIGN KEY'
+                          AND tc.table_name = 'TokenRenovacionHistorial' AND LOWER(kcu.referenced_table_name) = 'usuario') THEN
+                        ALTER TABLE `TokenRenovacionHistorial` DROP FOREIGN KEY `FK_TokenRenovacionHistorial_Usuario_IdUsuario`;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.table_constraints tc
+                        INNER JOIN information_schema.key_column_usage kcu
+                            ON tc.constraint_schema = kcu.constraint_schema AND tc.table_name = kcu.table_name AND tc.constraint_name = kcu.constraint_name
+                        WHERE tc.constraint_schema = DATABASE() AND tc.constraint_type = 'FOREIGN KEY'
+                          AND tc.table_name = 'EventoSeguridadSesion' AND LOWER(kcu.referenced_table_name) = 'usuario') THEN
+                        ALTER TABLE `EventoSeguridadSesion` DROP FOREIGN KEY `FK_EventoSeguridadSesion_Usuario_IdUsuario`;
+                    END IF;
                 END;
             ");
             migrationBuilder.Sql("CALL `_sp_drop_fks_usuario_seguro`();");
@@ -380,6 +409,48 @@ namespace FarmBovi.Api.Migrations
                 SET t.`IdResponsable` = CAST(m.`NewIntId` AS CHAR(36))
                 WHERE t.`IdResponsable` IS NOT NULL;
             ");
+
+            // Desarrolladores que ya aplicaron la migración de sesiones con IDs GUID
+            // conservan esas filas: se traducen con el mismo mapa y se detiene la
+            // conversión si alguna sesión no tiene un usuario correspondiente.
+            foreach (var (tabla, nullable) in new[]
+            {
+                ("DispositivoUsuario", false),
+                ("SesionDispositivo", false),
+                ("TokenRenovacionHistorial", false),
+                ("EventoSeguridadSesion", true)
+            })
+            {
+                var nullCondition = nullable ? "t.`IdUsuario` IS NOT NULL AND " : string.Empty;
+                var nullability = nullable ? "NULL" : "NOT NULL";
+                migrationBuilder.Sql($@"
+                    DROP PROCEDURE IF EXISTS `_sp_convertir_usuario_{tabla}`;
+                    CREATE PROCEDURE `_sp_convertir_usuario_{tabla}`()
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM information_schema.columns
+                                   WHERE table_schema = DATABASE() AND table_name = '{tabla}' AND column_name = 'IdUsuario') THEN
+                            SET @farmbovi_missing_user_refs = 0;
+                            SET @farmbovi_sql = 'SELECT COUNT(*) INTO @farmbovi_missing_user_refs FROM `{tabla}` t LEFT JOIN `__FarmBoviUsuarioIdMap` m ON CAST(t.`IdUsuario` AS CHAR(36)) COLLATE utf8mb4_unicode_ci = m.`OldGuid` COLLATE utf8mb4_unicode_ci WHERE {nullCondition}m.`OldGuid` IS NULL';
+                            PREPARE farmbovi_stmt FROM @farmbovi_sql;
+                            EXECUTE farmbovi_stmt;
+                            DEALLOCATE PREPARE farmbovi_stmt;
+                            IF @farmbovi_missing_user_refs > 0 THEN
+                                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Hay sesiones o eventos de seguridad sin usuario relacionado; no se modificaron sus datos.';
+                            END IF;
+                            SET @farmbovi_sql = 'UPDATE `{tabla}` t INNER JOIN `__FarmBoviUsuarioIdMap` m ON CAST(t.`IdUsuario` AS CHAR(36)) COLLATE utf8mb4_unicode_ci = m.`OldGuid` COLLATE utf8mb4_unicode_ci SET t.`IdUsuario` = m.`NewIntId`';
+                            PREPARE farmbovi_stmt FROM @farmbovi_sql;
+                            EXECUTE farmbovi_stmt;
+                            DEALLOCATE PREPARE farmbovi_stmt;
+                            SET @farmbovi_sql = 'ALTER TABLE `{tabla}` MODIFY COLUMN `IdUsuario` int {nullability}';
+                            PREPARE farmbovi_stmt FROM @farmbovi_sql;
+                            EXECUTE farmbovi_stmt;
+                            DEALLOCATE PREPARE farmbovi_stmt;
+                        END IF;
+                    END;
+                ");
+                migrationBuilder.Sql($"CALL `_sp_convertir_usuario_{tabla}`();");
+                migrationBuilder.Sql($"DROP PROCEDURE IF EXISTS `_sp_convertir_usuario_{tabla}`;");
+            }
 
             // Conserva la tabla original como respaldo de migración hasta un Down explícito.
             migrationBuilder.Sql(@"
@@ -569,6 +640,28 @@ namespace FarmBovi.Api.Migrations
             migrationBuilder.Sql("CALL `_sp_validar_usuario_migrado`();");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS `_sp_validar_usuario_migrado`;");
             migrationBuilder.Sql("DROP TABLE `FarmBoviUsuarioLegacy`;");
+
+            // Si las tablas de sesiones ya existían, restablece sus FKs contra usuario.Id.
+            migrationBuilder.Sql(@"
+                DROP PROCEDURE IF EXISTS `_sp_restaurar_fks_sesiones`;
+                CREATE PROCEDURE `_sp_restaurar_fks_sesiones`()
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'DispositivoUsuario' AND column_name = 'IdUsuario') THEN
+                        ALTER TABLE `DispositivoUsuario` ADD CONSTRAINT `FK_DispositivoUsuario_Usuario_IdUsuario` FOREIGN KEY (`IdUsuario`) REFERENCES `usuario` (`Id`) ON DELETE RESTRICT;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'SesionDispositivo' AND column_name = 'IdUsuario') THEN
+                        ALTER TABLE `SesionDispositivo` ADD CONSTRAINT `FK_SesionDispositivo_Usuario_IdUsuario` FOREIGN KEY (`IdUsuario`) REFERENCES `usuario` (`Id`) ON DELETE RESTRICT;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'TokenRenovacionHistorial' AND column_name = 'IdUsuario') THEN
+                        ALTER TABLE `TokenRenovacionHistorial` ADD CONSTRAINT `FK_TokenRenovacionHistorial_Usuario_IdUsuario` FOREIGN KEY (`IdUsuario`) REFERENCES `usuario` (`Id`) ON DELETE RESTRICT;
+                    END IF;
+                    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'EventoSeguridadSesion' AND column_name = 'IdUsuario') THEN
+                        ALTER TABLE `EventoSeguridadSesion` ADD CONSTRAINT `FK_EventoSeguridadSesion_Usuario_IdUsuario` FOREIGN KEY (`IdUsuario`) REFERENCES `usuario` (`Id`) ON DELETE RESTRICT;
+                    END IF;
+                END;
+            ");
+            migrationBuilder.Sql("CALL `_sp_restaurar_fks_sesiones`();");
+            migrationBuilder.Sql("DROP PROCEDURE IF EXISTS `_sp_restaurar_fks_sesiones`;");
         }
 
         /// <inheritdoc />

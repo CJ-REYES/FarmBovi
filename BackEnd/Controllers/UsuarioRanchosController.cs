@@ -10,7 +10,11 @@ namespace FarmBovi.Api.Controllers;
 [Authorize]
 [ApiController]
 [Route("api/usuario-ranchos")]
-public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessService access) : ControllerBase
+[RanchScope(RanchResource.UsuarioRancho, AdminForCreate = true, AdminForUpdateDelete = true)]
+public sealed class UsuarioRanchosController(
+    FarmDbContext db,
+    RanchAccessService access,
+    IDeviceSessionService? sessionService = null) : ControllerBase
 {
     private static readonly HashSet<string> AllowedRoles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -177,6 +181,10 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
         if (input.IdUsuario > 0 && input.IdUsuario != item.IdUsuario)
             return BadRequest("No se puede cambiar el usuario de una membresía.");
 
+        var previousRole = item.Rol;
+        var wasActive = string.Equals(item.Estado, "Activo", StringComparison.OrdinalIgnoreCase) &&
+                        item.FechaBaja is null;
+
         var newRole = NormalizeRole(string.IsNullOrWhiteSpace(input.Rol) ? item.Rol : input.Rol);
         if (!AllowedRoles.Contains(newRole))
             return BadRequest("Rol de membresía no válido.");
@@ -206,6 +214,7 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
 
         item.Rol = newRole;
         item.Estado = willDeactivate ? "Inactivo" : "Activo";
+        if (input.FechaAlta != default) item.FechaAlta = ApiProblemResults.EnsureUtc(input.FechaAlta);
         item.FechaBaja = willDeactivate ? (input.FechaBaja ?? DateTime.UtcNow) : null;
 
         try
@@ -215,6 +224,27 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
         catch (DbUpdateException)
         {
             return Conflict("No se pudo actualizar la membresía.");
+        }
+
+        var isNowActive = string.Equals(item.Estado, "Activo", StringComparison.OrdinalIgnoreCase) &&
+                          item.FechaBaja is null;
+        var roleChanged = !string.Equals(previousRole, item.Rol, StringComparison.OrdinalIgnoreCase);
+
+        if (sessionService is not null && ((wasActive && !isNowActive) || roleChanged))
+        {
+            var actorId = RanchAccessService.GetUserId(User);
+            var exceptSession = actorId == item.IdUsuario
+                ? DeviceSessionService.GetSessionId(User)
+                : null;
+            await sessionService.RevokeAllUserSessionsAsync(
+                item.IdUsuario,
+                exceptSessionId: exceptSession,
+                reason: !isNowActive
+                    ? $"Permisos revocados sobre el rancho {item.IdRancho}; se exige reautenticación."
+                    : $"Rol actualizado en el rancho {item.IdRancho}; se exige revalidación de sesión.",
+                eventType: "RANCH_PERMISSION_REVOKED",
+                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                ct: ct);
         }
 
         return NoContent();
@@ -249,8 +279,25 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
                 return Conflict("No se puede eliminar al último administrador activo del rancho.");
         }
 
+        var affectedUserId = item.IdUsuario;
+        var affectedRanchId = item.IdRancho;
         db.UsuarioRanchos.Remove(item);
         await db.SaveChangesAsync(ct);
+
+        if (sessionService is not null)
+        {
+            var actorId = RanchAccessService.GetUserId(User);
+            var exceptSession = actorId == affectedUserId
+                ? DeviceSessionService.GetSessionId(User)
+                : null;
+            await sessionService.RevokeAllUserSessionsAsync(
+                affectedUserId,
+                exceptSessionId: exceptSession,
+                reason: $"Membresía eliminada del rancho {affectedRanchId}; sesiones invalidadas.",
+                eventType: "RANCH_PERMISSION_REVOKED",
+                ipOrigen: HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                ct: ct);
+        }
 
         return NoContent();
     }

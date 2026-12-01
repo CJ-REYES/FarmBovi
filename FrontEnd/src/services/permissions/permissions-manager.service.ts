@@ -423,8 +423,8 @@ export const PermissionsManagerService = {
       const registration = await navigator.serviceWorker.ready;
       await registration.showNotification(title, {
         body,
-        icon: '/icons/icon-192x192.png',
-        badge: '/icons/icon-192x192.png',
+        icon: '/icons/pwa-192.png',
+        badge: '/icons/pwa-192.png',
         tag: 'farmbovi-status',
         data: { url }
       });

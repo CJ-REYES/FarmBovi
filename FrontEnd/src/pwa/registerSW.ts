@@ -28,16 +28,27 @@ async function queryWorkerVersion(worker: ServiceWorker | null): Promise<string 
   });
 }
 
-export function registerFarmBoviServiceWorker(): void {
-  if (registeredOnce || typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+export function registerGanaBiviServiceWorker(): void {
+  if (
+    registeredOnce ||
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator)
+  ) {
     return;
   }
 
-  // En desarrollo (`npm run dev`), VitePWA tiene `devOptions.enabled = false` y `/sw.js`
-  // no existe (el servidor devuelve index.html con MIME text/html). Registrar solo en build/producción.
+  // En desarrollo (`npm run dev`), VitePWA solo sirve el SW si `VITE_ENABLE_DEV_SW=true`.
   const isDev = Boolean(import.meta.env.DEV);
   const forceDevSw = import.meta.env.VITE_ENABLE_DEV_SW === 'true';
   if (isDev && !forceDevSw) {
+    return;
+  }
+
+  // Los navegadores solo permiten Service Worker en contextos seguros (HTTPS o localhost).
+  if (!window.isSecureContext) {
+    PwaUpdateManager.setRegistrationError(
+      'Service Worker requiere HTTPS (o localhost). Accede mediante un dominio seguro para habilitar modo offline e instalación PWA.'
+    );
     return;
   }
 
@@ -111,3 +122,6 @@ export function registerFarmBoviServiceWorker(): void {
     window.addEventListener('load', performRegistration, { once: true });
   }
 }
+
+/** Alias de compatibilidad hacia atrás. */
+export const registerFarmBoviServiceWorker = registerGanaBiviServiceWorker;
