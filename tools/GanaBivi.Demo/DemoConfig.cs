@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using FarmBovi.Api.Services;
 using MySql.Data.MySqlClient;
 
 internal sealed record DemoConfig
@@ -17,6 +18,7 @@ internal sealed record DemoConfig
     public required int Seed { get; init; }
     public required DateOnly ReferenceDate { get; init; }
     internal string Directory { get; private set; } = "";
+    internal string? MediaRoot { get; private init; }
     internal DateTime Reference => ReferenceDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
 
     internal string ConnectionString => new MySqlConnectionStringBuilder
@@ -31,6 +33,19 @@ internal sealed record DemoConfig
         SslMode = MySqlSslMode.Preferred,
         DefaultCommandTimeout = 120
     }.ConnectionString;
+
+    internal static DemoConfig ForRailway(RailwayHosting target, string password) => new()
+    {
+        Database = RailwayHosting.Schema,
+        Port = target.SqlPort,
+        Hostname = target.SqlHost,
+        Account = RailwayHosting.AdminAccount,
+        Password = password,
+        Seed = 20261201,
+        ReferenceDate = new DateOnly(2026, 12, 1),
+        Directory = RailwayHosting.ProvisioningPath,
+        MediaRoot = RailwayHosting.MediaPath
+    };
 
     internal static DemoConfig Load(string path)
     {

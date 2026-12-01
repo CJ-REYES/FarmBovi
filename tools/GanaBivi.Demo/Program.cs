@@ -15,7 +15,10 @@ using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal
 var clock = Stopwatch.StartNew();
 try
 {
-    if (args.FirstOrDefault() is "export" or "import" or "verify-dataset")
+    if (args is ["railway-startup", "--dataset", var railwayDataset])
+        return await RailwayStartup.Run(railwayDataset, stop.Token);
+
+    if (args.FirstOrDefault() is "export" or "import" or "verify-dataset" or "verify-published-dataset")
         return await DatasetCommand.RunAsync(args, stop.Token);
 
     if (args is not [("seed" or "verify") and var mode, "--local-demo", var configPath])

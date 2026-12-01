@@ -3,7 +3,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
-const [baseURL, certificate] = process.argv.slice(2);
+const [baseURL, certificate, railwayWorkspace] = process.argv.slice(2);
 const origin = new URL(baseURL);
 assert.equal(origin.protocol, 'https:');
 assert.equal(origin.hostname, '127.0.0.1');
@@ -47,8 +47,11 @@ try {
   assert.ok(manifest.icons.length >= 2);
 
   await page.goto('/login');
-  await page.getByLabel(/Correo electrónico/i).fill('restore@example.test');
-  await page.getByLabel(/^Contraseña/i).fill('Fixture-restore-7201!');
+  const user = railwayWorkspace
+    ? JSON.parse(readFileSync(`${railwayWorkspace}/credentials.json`, 'utf8'))[0]
+    : { correo: 'restore@example.test', contrasena: 'Fixture-restore-7201!' };
+  await page.getByLabel(/Correo electrónico/i).fill(user.correo);
+  await page.getByLabel(/^Contraseña/i).fill(user.contrasena);
   await page.getByRole('button', { name: /^Iniciar Sesión$/i }).last().click();
   try {
     await page.waitForURL('**/dashboard');
@@ -61,7 +64,13 @@ try {
     throw error;
   }
   await page.goto('/cattle');
-  await page.getByText('00007201', { exact: true }).first().waitFor();
+  if (railwayWorkspace) {
+    const state = JSON.parse(readFileSync(`${railwayWorkspace}/probe-state.json`, 'utf8'));
+    await page.goto(`/cattle/${state.animal}`);
+    await page.getByText(state.tag, { exact: true }).first().waitFor();
+  } else {
+    await page.getByText('00007201', { exact: true }).first().waitFor();
+  }
 
   // La recarga offline usa la navegación cacheada por el Service Worker de este mismo HTTPS.
   await context.setOffline(true);
