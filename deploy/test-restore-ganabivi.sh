@@ -80,6 +80,13 @@ PNG
     cmp "$photo" "$body"
     request 401 "/api/media/archivos/$photo_id/contenido"
     private_response
+    if [[ ${GANABIVI_UNRELATED_TEST_RING:-} == 1 ]]; then
+        request 400 /api/auth/local-storage-key --cookie "$cookie" "${origin[@]}" "${json[@]}" --data "@$envelope"
+        private_response
+        jq -e '.errorCode == "LOCAL_STORAGE_ENVELOPE_UNAVAILABLE"' "$body" >/dev/null
+        printf 'El anillo ajeno rechazó el sobre y la sesión online permaneció vigente.\n'
+        return
+    fi
     request 200 /api/auth/local-storage-key --cookie "$cookie" "${origin[@]}" "${json[@]}" --data "@$envelope"
     private_response
     jq -er .dataKey "$body" | sha256sum --check --status "$expected"
@@ -139,6 +146,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=GanaBivi-Synthetic-Key-Ring \
+    -keyout "$run_dir/ring.key" -out "$run_dir/ring.pem" >/dev/null 2>&1
+openssl pkcs12 -export -inkey "$run_dir/ring.key" -in "$run_dir/ring.pem" \
+    -out "$run_dir/ring.pfx" -passout pass:
+export LocalStorage__KeyEncryptionCertificatePath="$run_dir/ring.pfx"
+export LocalStorage__KeyEncryptionCertificatePassword=''
+
 set_api_configuration() {
     local database=$1 private_root=$2
     export ConnectionStrings__GanaBivi="Server=127.0.0.1;Port=$db_port;Database=$database;User ID=$db_user;Password=$MYSQL_PWD;SslMode=Disabled;AllowPublicKeyRetrieval=True;"
@@ -174,17 +188,28 @@ dotnet "$backend" --preflight-ear-tags
 dotnet "$backend" --migrate-database
 dotnet "$backend" --migrate-database
 verify_proxy_and_api
+if ! rg -q 'encryptedSecret' "$run_dir/original/keys" || rg -q '<masterKey' "$run_dir/original/keys"; then
+    printf 'El anillo sintético contiene material sin protección.\n' >&2
+    exit 1
+fi
+(
+    export LocalStorage__KeyRingPath="$run_dir/unrelated-keys" GANABIVI_UNRELATED_TEST_RING=1
+    verify_proxy_and_api
+)
 
 sql "$source_db" -e "INSERT INTO AreteReservado (Arete) VALUES ('00007200');"
 sql "$source_db" -N -e 'SELECT MigrationId, ProductVersion FROM __EFMigrationsHistory ORDER BY MigrationId;' >"$run_dir/history"
 dump --single-transaction --triggers "$source_db" >"$run_dir/backup/database.sql"
 tar -C "$run_dir/original" -cf "$run_dir/backup/private.tar" keys media
-(cd "$run_dir/backup" && sha256sum database.sql private.tar > SHA256SUMS && sha256sum -c SHA256SUMS)
+install -m 600 "$run_dir/ring.pfx" "$run_dir/backup/ring.pfx"
+(cd "$run_dir/backup" && sha256sum database.sql private.tar ring.pfx > SHA256SUMS && sha256sum -c SHA256SUMS)
 
 sql -e "CREATE DATABASE \`$restored_db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 created_restored=1
 sql "$restored_db" <"$run_dir/backup/database.sql"
 tar -C "$run_dir/restored" -xf "$run_dir/backup/private.tar"
+install -m 600 "$run_dir/backup/ring.pfx" "$run_dir/restored/ring.pfx"
+export LocalStorage__KeyEncryptionCertificatePath="$run_dir/restored/ring.pfx"
 set_api_configuration "$restored_db" "$run_dir/restored"
 dotnet "$backend" --preflight-ear-tags
 dotnet "$backend" --migrate-database

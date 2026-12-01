@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -36,6 +36,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const postAuthTarget = resolveSafeRedirectPath(redirectState, '/dashboard');
   const { isAuthenticated, session, offlineGateState, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
+  const recoveryMessage = useSyncExternalStore(AuthService.subscribe, AuthService.getLocalStorageRecoveryMessage);
 
   const [authTab, setAuthTab] = useState<'login' | 'register'>(() =>
     initialMode === 'register' ? 'register' : 'login'
@@ -279,13 +280,13 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
             </div>
           )}
 
-          {errorMsg && (
+          {(errorMsg || recoveryMessage) && (
             <div
               role="alert"
               className="p-3.5 rounded-xl bg-status-danger/10 border border-status-danger/30 text-status-danger text-[13px] flex items-start gap-2"
             >
               <AlertCircle size={16} className="shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <span>{errorMsg || recoveryMessage}</span>
             </div>
           )}
 
@@ -523,6 +524,11 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
               Instalar App
             </Link>
           </div>
+          {import.meta.env.VITE_HISTORICAL_CUSTODY_PUBLIC_KEY && (
+            <Link to="/custodia-historica" className="text-[12px] font-semibold text-brand-primary underline">
+              Custodia del historial local
+            </Link>
+          )}
         </div>
       </main>
     </div>

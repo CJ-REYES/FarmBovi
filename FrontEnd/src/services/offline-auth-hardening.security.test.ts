@@ -6,6 +6,7 @@ import { DatabaseManager, FarmBoviLocalDB, db } from '../lib/database/db';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
+import { exportAccountDataKey } from '../lib/security/local-crypto';
 import { redactSensitiveText, sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import { securityVaultDb } from '../lib/security/pwa-vault.db';
 import { AuthService } from './auth.service';
@@ -415,6 +416,62 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('recupera desde el PIN la misma clave tras perder el anillo sin modificar el Outbox', async () => {
+    const now = new Date().toISOString();
+    const response = {
+      token: buildJwt(USER_A, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario: USER_A, nombre: 'Usuario A', correo: 'a@farmbovi.test',
+      ranchos: [{ idRancho: RANCH_SHARED, nombre: 'Rancho A', rol: 'Propietario' }]
+    };
+    vi.spyOn(authApi, 'login').mockResolvedValue(response);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([{
+      idRancho: RANCH_SHARED, nombre: 'Rancho A', ubicacionGeneral: 'Norte', estado: 'Activo',
+      creadoEn: now, eliminadoEn: null, versionRegistro: 1
+    }]);
+    const { session } = await AuthService.login(response.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913');
+    const originalKey = await exportAccountDataKey(DatabaseManager.getDataKey(USER_A)!);
+    const originalEnvelope = await securityVaultDb.domainKeys.get(USER_A);
+    await LotRepository.create({ ranchId: RANCH_SHARED, nombre: 'Pendiente preservado', capacidad: 2, estado: 'Activo' });
+    const before = await db.outbox.toArray();
+    expect(before).toHaveLength(1);
+    await AuthService.lockNativeSession();
+
+    const opens = vi.spyOn(authApi, 'openLocalStorageKey').mockImplementation(async (id, input) => {
+      expect(id).toBe(USER_A);
+      if (input.envelope) {
+        expect(input.envelope).toBe(originalEnvelope?.envelope);
+        throw new ApiError('El anillo no abre el sobre', 400, { errorCode: 'LOCAL_STORAGE_ENVELOPE_UNAVAILABLE' });
+      }
+      expect(input.dataKey).toBe(originalKey);
+      return { envelope: 'recuperado-por-el-anillo', dataKey: input.dataKey! };
+    });
+    opens.mockClear();
+
+    await expect(AuthService.login(response.correo, 'ClaveA123!')).rejects.toMatchObject({
+      name: 'LocalStorageKeyRecoveryError'
+    });
+    expect(AuthService.getSnapshot()).toBeNull();
+    expect(AuthService.getLocalStorageRecoveryMessage()).toContain('Tus pendientes siguen protegidos.');
+    expect(DatabaseManager.isLocked()).toBe(true);
+    expect(await securityVaultDb.domainKeys.get(USER_A)).toEqual(originalEnvelope);
+
+    setOnline(false);
+    expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+    expect(await db.outbox.toArray()).toEqual(before);
+    setOnline(true);
+    vi.spyOn(authApi, 'revalidate').mockResolvedValue({
+      autorizado: true, permitirSincronizacion: true, idUsuario: USER_A,
+      nombre: response.nombre, correo: response.correo, estadoSesion: 'Activa', estadoDispositivo: 'Activo',
+      idSesion: '33333333-3333-4333-8333-333333333333', idDispositivoUsuario: '44444444-4444-4444-8444-444444444444',
+      idDispositivo: 'fixture-recovery', ranchos: response.ranchos, ranchosRevocados: [], fechaServidorUtc: now
+    });
+    expect(await AuthService.revalidateOfflineSessionOnline()).toBe(true);
+    expect(opens.mock.calls.map((call) => Object.keys(call[1]))).toEqual([['envelope'], ['envelope'], ['dataKey']]);
+    expect(await securityVaultDb.domainKeys.get(USER_A)).toEqual({ userId: USER_A, envelope: 'recuperado-por-el-anillo' });
+    expect(await db.outbox.toArray()).toEqual(before);
   });
 
   it('3. Reapertura offline rechaza cuentas no autorizadas y aplica caducidad de credenciales offline', async () => {

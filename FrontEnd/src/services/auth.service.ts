@@ -13,7 +13,9 @@ import {
   isTokenOrExpiryExpired
 } from '../lib/auth-storage';
 import { DatabaseManager, db, LocalDatabaseLockedError } from '../lib/database/db';
-import { getOnlineDomainKey, linkOnlineDomainKey, requireSecureStorage } from '../lib/security/domain-data-key';
+import {
+  getOnlineDomainKey, linkOnlineDomainKey, LocalStorageKeyRecoveryError, requireSecureStorage
+} from '../lib/security/domain-data-key';
 import { setAuthSessionContext } from '../lib/auth-session-context';
 import { MigrationService } from '../lib/database/migration-service';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
@@ -62,6 +64,7 @@ let sessionRefreshInFlight: { token: string; task: Promise<boolean> } | null = n
 let refreshThrottle: { token: string; retryAt: number; error: ApiError } | null = null;
 let downloadedLocalRanchIds = new Set<string>();
 let needsOnlineRevalidationFlag = false;
+let localStorageRecoveryMessage: string | null = null;
 
 function normalizeUserConfig(raw?: Partial<UserConfig> | null): UserConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_USER_CONFIG };
@@ -400,6 +403,7 @@ function emit(next: AuthSession | null, persist = true): void {
 
 function closeAccountContext(persist = true): number {
   const epoch = ++accountEpoch;
+  localStorageRecoveryMessage = null;
   AuthTokenStore.clearAllTokens();
   OfflineUnlockService.clearUnlockedAccountData();
   if (typeof window !== 'undefined') {
@@ -427,19 +431,26 @@ function endServerSession(refreshToken: string | null): Promise<unknown> {
 async function prepareOnlineAccount(session: AuthSession, epoch: number, retainedKey?: CryptoKey | null): Promise<void> {
   assertAccountEpoch(epoch);
   const userId = session.idUsuario;
-  const key = DatabaseManager.getDataKey(userId) ??
-    await getOnlineDomainKey(userId, session.token || undefined, retainedKey ?? undefined, () => accountEpoch === epoch);
-  assertAccountEpoch(epoch);
-  const target = DatabaseManager.activateForUser(userId, key);
   try {
+    const key = DatabaseManager.getDataKey(userId) ??
+      await getOnlineDomainKey(userId, session.token || undefined, retainedKey ?? undefined, () => accountEpoch === epoch);
+    assertAccountEpoch(epoch);
+    const target = DatabaseManager.activateForUser(userId, key);
     await target.protectExistingRows();
     await MigrationService.importOwnedHistory(target, userId);
     await MigrationService.protectOwnedArchive(target, userId);
   } catch (error) {
-    if (epoch === accountEpoch) DatabaseManager.lockActiveDatabase();
+    if (epoch === accountEpoch) {
+      DatabaseManager.lockActiveDatabase();
+      if (error instanceof LocalStorageKeyRecoveryError) {
+        localStorageRecoveryMessage = error.message;
+        notifyAuthListeners();
+      }
+    }
     throw error;
   }
   assertAccountEpoch(epoch);
+  localStorageRecoveryMessage = null;
 }
 
 function buildSessionFromLoginResponse(
@@ -751,6 +762,10 @@ export const AuthService = {
 
   getSnapshot(): AuthSession | null {
     return currentSession;
+  },
+
+  getLocalStorageRecoveryMessage(): string | null {
+    return localStorageRecoveryMessage;
   },
 
   getLastActivityAt(userId: string): number | null {

@@ -7,7 +7,6 @@ using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
 using FarmBovi.Api.Services.Storage;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
@@ -94,10 +93,7 @@ builder.Services.AddHttpContextAccessor();
 var secureDeployment = !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing");
 builder.Services.AddFarmBoviAuthenticationAndAuthorization(builder.Configuration, secureDeployment);
 builder.Services.AddFarmBoviRateLimits();
-var localStorageProtection = builder.Services.AddDataProtection().SetApplicationName("GanaBivi.LocalStorage");
-var localStorageKeyRing = builder.Configuration["LocalStorage:KeyRingPath"];
-if (!string.IsNullOrWhiteSpace(localStorageKeyRing))
-    localStorageProtection.PersistKeysToFileSystem(new DirectoryInfo(localStorageKeyRing));
+builder.Services.AddGanaBiviDataProtection(builder.Configuration, secureDeployment);
 var trustedProxyAddresses = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
 builder.Services.PostConfigure<ForwardedHeadersOptions>(options =>
 {

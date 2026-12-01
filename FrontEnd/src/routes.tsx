@@ -12,6 +12,7 @@ import { isRunningAsInstalledPwa } from './platform/runtime';
 // Rutas secundarias y módulos operativos cargados bajo demanda (code splitting por ruta)
 const InstallPage = lazy(() => import('./components/public/InstallPage'));
 const OfflineUnlockPage = lazy(() => import('./components/auth/OfflineUnlockPage'));
+const HistoricalCustodyPage = lazy(() => import('./components/auth/HistoricalCustodyPage'));
 const SessionStatusScreen = lazy(() => import('./components/native/SessionStatusScreen'));
 const DashboardPage = lazy(() => import('./components/dashboard/DashboardPage'));
 
@@ -84,6 +85,7 @@ export const APP_ROUTES: RouteObject[] = [
 
   // Desbloqueo local offline PWA (Passkey/WebAuthn + PIN cifrado AES-256-GCM)
   { path: '/unlock', element: withRouteSuspense(OfflineUnlockPage) },
+  { path: '/custodia-historica', element: withRouteSuspense(HistoricalCustodyPage) },
 
   // Estados nativos de sesión expirada, revocada o servidor no disponible
   { path: '/session-status', element: withRouteSuspense(SessionStatusScreen) },

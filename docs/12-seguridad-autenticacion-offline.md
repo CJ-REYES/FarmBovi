@@ -81,7 +81,25 @@ Las tablas de dominio, Outbox, conflictos, Checkpoints, metadatos de sincronizac
 
 Una sesión online válida abre el sobre de la clave de datos por HTTPS a través de `POST /api/auth/local-storage-key`. Kestrel vincula el sobre a la cuenta y a la sesión autenticada del dispositivo con ASP.NET Core Data Protection. El navegador conserva el sobre y usa la clave únicamente en memoria. El PIN o la Passkey con PRF permiten abrir una segunda envoltura local de la misma clave. Cambiar el PIN vuelve a envolver esa clave y conserva el Outbox. Las cuentas sin PIN pueden retomar sus operaciones al volver a autenticarse online. Un arranque o una recarga sin conexión exige desbloqueo local. HTTP por IP de la LAN no dispone de Web Crypto ni admite el nuevo inicio de sesión. Para una prueba en teléfono, usa HTTPS confiable.
 
-En despliegue define `LocalStorage__KeyRingPath` en un volumen privado, persistente y accesible al usuario de Kestrel. Comparte el mismo anillo en todas las réplicas y respáldalo junto con los datos. En el almacenamiento explícitamente configurado, protege el volumen en reposo y restringe el acceso al proceso de la API. Al perder ese anillo o el identificador del dispositivo se pierde la apertura online de los sobres existentes. Una envoltura PIN/PRF vigente permite recuperar localmente los datos mientras se conserva el perfil del navegador.
+En despliegue configura `LocalStorage__KeyRingPath` como ruta absoluta de un volumen privado y persistente. Indica también `LocalStorage__KeyEncryptionCertificatePath` con la ruta absoluta de un PFX RSA de al menos 2048 bits que incluya su clave privada. Si el PFX tiene contraseña, entrega `LocalStorage__KeyEncryptionCertificatePassword` mediante el mecanismo de secretos del entorno. En Linux el servicio exige un directorio de anillo privado y un certificado sin lectura ni escritura para otros usuarios. Comparte el material autorizado en las réplicas y respáldalo bajo control de acceso junto con base de datos y medios. El cambio de esta configuración debe conservar las claves anteriores del anillo para abrir los sobres históricos.
+
+Si el anillo recuperado no abre un sobre, la API devuelve `LOCAL_STORAGE_ENVELOPE_UNAVAILABLE` con HTTP 400 y `Cache-Control: no-store`. La PWA conserva el sobre anterior y el Outbox cifrado. Si existe una envoltura PIN o WebAuthn PRF vigente, el titular puede desbloquear su clave original y volver a iniciar sesión o revalidar la sesión online. La PWA comprueba que la apertura o el nuevo sobre correspondan a esa misma clave antes de sustituir el sobre local. La ausencia del sobre con una base cifrada existente exige la misma recuperación. Para recuperar sin una vía de desbloqueo vigente, conserva el perfil de navegador y restaura el anillo y el registro de bóveda correspondientes. El ensayo sintético de despliegue verifica el rechazo con un anillo diferente y la restauración del sobre original.
+
+### Custodia del historial compartido
+
+El propietario entrega al equipo de despliegue únicamente la llave pública RSA de 3072 bits o más, codificada como Base64 DER/SPKI, en `VITE_HISTORICAL_CUSTODY_PUBLIC_KEY`. La llave privada permanece fuera de la PWA, bajo la custodia designada. La pantalla `/custodia-historica` requiere una acción explícita en el mismo perfil y origen donde existe el historial. Lee una instantánea de la base compartida, sella los registros y adjuntos con AES-256-GCM y guarda el archivo en un almacén independiente. El manifiesto cifrado vincula el esquema, las claves primarias y los registros. El sellado preserva el origen y funciona fuera de las cuentas y de la sincronización ordinaria.
+
+Durante la entrega, registra el SHA-256 de la descarga en la solicitud de custodia autorizada por el propietario. El custodio verifica o recupera el archivo en un equipo controlado con Node 22.12 o posterior. La llave privada debe tener permisos de archivo `0600`. Cuando se proteja con contraseña, entrega `GANABIVI_CUSTODY_KEY_PASSPHRASE` en el entorno de la sesión del custodio.
+
+```sh
+node --experimental-strip-types scripts/recover-historical-custody.mjs \
+  --archive /ruta/a/la-copia.gac --private-key /ruta/privada/custodio.pem \
+  --sha256 HASH_AUTORIZADO_DE_LA_DESCARGA --authorization REFERENCIA_DE_AUTORIZACION \
+  --audit /volumen-privado/custodia.jsonl \
+  --output /volumen-privado/historial-recuperado.json
+```
+
+Omite `--output` para verificar integridad y recuperabilidad sin crear un archivo en claro. El archivo de revisión recuperado conserva el esquema, valores tipados y bytes de adjuntos en Base64. El comando escribe el resultado y su bitácora con permisos restringidos. La cuenta, los permisos del rancho y los recibos se comprueban por separado si se autoriza posteriormente una importación identificada. El retiro del historial original requiere autorización específica tras verificar el archivo bajo custodia.
 
 ---
 

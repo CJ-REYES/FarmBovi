@@ -27,6 +27,7 @@ public sealed class LocalStorageKeyController(IDataProtectionProvider protection
     [ProducesResponseType(typeof(LocalStorageKeyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public ActionResult<LocalStorageKeyResponse> Open(LocalStorageKeyRequest request)
     {
         var userId = RanchAccessService.GetUserId(User);
@@ -50,9 +51,21 @@ public sealed class LocalStorageKeyController(IDataProtectionProvider protection
             var encoded = Convert.ToBase64String(key);
             return Ok(new LocalStorageKeyResponse(request.Envelope ?? protector.Protect(encoded), encoded));
         }
-        catch (Exception error) when (error is FormatException or CryptographicException)
+        catch (Exception error) when (request.Envelope is not null && (error is FormatException or CryptographicException))
         {
-            return Problem(statusCode: StatusCodes.Status400BadRequest, detail: "El sobre de la clave local no se puede abrir.");
+            return Problem(statusCode: StatusCodes.Status400BadRequest,
+                detail: "El sobre de la clave local no se puede abrir. Conserva el perfil del navegador y las operaciones pendientes.",
+                extensions: new Dictionary<string, object?> { ["errorCode"] = "LOCAL_STORAGE_ENVELOPE_UNAVAILABLE" });
+        }
+        catch (FormatException)
+        {
+            return Problem(statusCode: StatusCodes.Status400BadRequest, detail: "La clave local no tiene un formato válido.");
+        }
+        catch (CryptographicException)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                detail: "No se pudo proteger el sobre de la clave local.",
+                extensions: new Dictionary<string, object?> { ["errorCode"] = "LOCAL_STORAGE_PROTECTION_UNAVAILABLE" });
         }
         finally
         {

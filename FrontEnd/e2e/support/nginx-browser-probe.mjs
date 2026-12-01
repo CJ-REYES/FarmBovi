@@ -25,6 +25,13 @@ try {
     });
   });
   const page = await context.newPage();
+  const authStatus = [];
+  page.on('response', (response) => {
+    const route = new URL(response.url()).pathname;
+    if (route.startsWith('/api/auth/') || route === '/api/ranchos') {
+      authStatus.push({ route, status: response.status() });
+    }
+  });
   await page.goto('/install');
   await page.getByRole('heading', { name: /Instala GanaBivi directamente/ }).waitFor();
   await page.waitForFunction(() => Boolean(window.isSecureContext && navigator.serviceWorker.controller));
@@ -43,7 +50,16 @@ try {
   await page.getByLabel(/Correo electrónico/i).fill('restore@example.test');
   await page.getByLabel(/^Contraseña/i).fill('Fixture-restore-7201!');
   await page.getByRole('button', { name: /^Iniciar Sesión$/i }).last().click();
-  await page.waitForURL('**/dashboard');
+  try {
+    await page.waitForURL('**/dashboard');
+  } catch (error) {
+    console.error('Navegación del fixture HTTPS', JSON.stringify({
+      route: new URL(page.url()).pathname,
+      authStatus,
+      alerts: await page.getByRole('alert').allTextContents()
+    }));
+    throw error;
+  }
   await page.goto('/cattle');
   await page.getByText('00007201', { exact: true }).first().waitFor();
 

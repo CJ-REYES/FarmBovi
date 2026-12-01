@@ -261,7 +261,7 @@ describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, c
     expect(delOps[0].tipoOperacion).toBe('DELETE');
     expect(delOps[0].versionBase).toBe(2);
 
-    // 3c. Movimiento con efectos secundarios sobre bovino: atómico y con idRancho en ambas ops
+    // 3c. El movimiento y su efecto local sobre el bovino se conservan con una sola operación adicional.
     const animalId = generateUuid();
     await CattleRepository.create(
       {
@@ -301,9 +301,11 @@ describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, c
     const movOps = await OutboxRepository.getByEntity('movements', movId);
     const cattleOps = await OutboxRepository.getByEntity('cattle', animalId);
     expect(movOps[0].idRancho).toBe(createdRanch.ranch.id);
-    expect(cattleOps).toHaveLength(2);
-    expect(cattleOps[1].idRancho).toBe(createdRanch.ranch.id);
-    expect(cattleOps[1].fechaCreacion > cattleOps[0].fechaCreacion).toBe(true);
+    expect(movOps).toHaveLength(1);
+    expect(cattleOps).toHaveLength(1);
+    expect(cattleOps[0]).toMatchObject({ idRancho: createdRanch.ranch.id, tipoOperacion: 'CREATE' });
+    expect(movOps[0]).toMatchObject({ tipoOperacion: 'CREATE', idEntidad: movId });
+    expect(await db.cattle.get(animalId)).toMatchObject({ estado: 'Vendido', fechaSalida: '2026-11-28' });
   });
 
   it('4. Fallos de cuota (QuotaExceededError) y política de limpieza segura: revierte atómicamente y limpia SOLO datos confirmados/prescindibles', async () => {

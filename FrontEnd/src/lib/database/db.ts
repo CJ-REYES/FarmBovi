@@ -160,6 +160,21 @@ export const DatabaseManager = {
     return !databaseLocked && activeUserId === sanitizeUserIdForDbName(userId) ? activeDbInstance.getDataKey() : null;
   },
 
+  async hasProtectedAccountData(userId: string): Promise<boolean> {
+    const name = this.getDatabaseNameForUser(userId);
+    if (!await Dexie.exists(name)) return false;
+    const source = await new Dexie(name).open();
+    try {
+      const migration = source.tables.find(({ name: table }) => table === 'localMigrations');
+      if (!migration || !await migration.get(PRIVATE_ROWS_MIGRATION)) return false;
+      return (await Promise.all(source.tables
+        .filter(({ name: table }) => table !== 'localMigrations')
+        .map((table) => table.count()))).some((count) => count > 0);
+    } finally {
+      source.close();
+    }
+  },
+
   isLocked(): boolean {
     return databaseLocked;
   },

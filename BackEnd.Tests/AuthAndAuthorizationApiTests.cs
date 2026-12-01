@@ -168,10 +168,15 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-b"));
         using var otherDevice = await client.PostAsJsonAsync(endpoint, new { envelope });
         Assert.Equal(HttpStatusCode.BadRequest, otherDevice.StatusCode);
+        Assert.True(otherDevice.Headers.CacheControl?.NoStore);
+        Assert.Equal("LOCAL_STORAGE_ENVELOPE_UNAVAILABLE",
+            (await otherDevice.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errorCode").GetString());
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("adminb", "storage-device-a"));
         using var otherAccount = await client.PostAsJsonAsync(endpoint, new { envelope });
         Assert.Equal(HttpStatusCode.BadRequest, otherAccount.StatusCode);
+        Assert.Equal("LOCAL_STORAGE_ENVELOPE_UNAVAILABLE",
+            (await otherAccount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errorCode").GetString());
     }
 
     public async Task InitializeAsync()
