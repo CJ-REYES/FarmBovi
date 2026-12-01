@@ -22,7 +22,7 @@ public sealed class BoviScaleRailwayContractTests
         {
             sentRequest = request;
             sentBody = await request.Content!.ReadAsStringAsync();
-            var response = JsonResponse(HttpStatusCode.OK, """{"estimated_weight_kg":341.4}""");
+            var response = JsonResponse(HttpStatusCode.OK, """{"estimated_weight_kg":341.4,"model_version":"body-model-v0"}""");
             response.Headers.Add("X-BoviScale-Model-Version", "field-bandas-v1");
             return response;
         });
@@ -48,6 +48,50 @@ public sealed class BoviScaleRailwayContractTests
         Assert.Equal(JsonValueKind.Array, body.RootElement.GetProperty("images").ValueKind);
         Assert.Equal(request.Image.Data, body.RootElement.GetProperty("images")[0].GetString());
         Assert.Single(body.RootElement.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task VersionDeModelo_SiSoloExisteEnJsonSeUsaComoCompatibilidad()
+    {
+        using var handler = new RecordingHttpHandler((_, _) => Task.FromResult(
+            JsonResponse(HttpStatusCode.OK,
+                """{"estimated_weight_kg":341.4,"model_version":"body-model-v1"}""")));
+        using var httpClient = NewHttpClient(handler);
+
+        var result = await NewClient(httpClient, NewOptions()).EstimateWeightAsync(NewRequest());
+
+        Assert.True(result.Ok);
+        Assert.Equal("body-model-v1", result.Data!.ModelVersion);
+    }
+
+    [Fact]
+    public async Task VersionDeModelo_SiFaltaEnCabeceraYJsonQuedaNula()
+    {
+        using var handler = new RecordingHttpHandler((_, _) => Task.FromResult(
+            JsonResponse(HttpStatusCode.OK, """{"estimated_weight_kg":341.4}""")));
+        using var httpClient = NewHttpClient(handler);
+
+        var result = await NewClient(httpClient, NewOptions()).EstimateWeightAsync(NewRequest());
+
+        Assert.True(result.Ok);
+        Assert.Null(result.Data!.ModelVersion);
+    }
+
+    [Fact]
+    public async Task PerfilBoviScaleIa_InferenciaValidaPuedeSuperarLos40Segundos()
+    {
+        using var handler = new RecordingHttpHandler(async (_, cancellationToken) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(41), cancellationToken);
+            return JsonResponse(HttpStatusCode.OK, """{"estimated_weight_kg":341.4}""");
+        });
+        using var httpClient = NewHttpClient(handler);
+
+        var result = await NewClient(httpClient, NewOptions()).EstimateWeightAsync(NewRequest());
+
+        Assert.True(result.Ok);
+        Assert.Equal(341.4m, result.Data!.EstimatedWeightKg);
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Fact]

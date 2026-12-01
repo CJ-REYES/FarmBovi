@@ -1451,9 +1451,64 @@ export const mediaApi = {
   }
 };
 
+export interface BoviScaleClientCapabilities {
+  requestTimeoutMs: number;
+  maxPhotoBytes: number | null;
+}
+
+const LEGACY_BOVISCALE_CAPABILITIES: BoviScaleClientCapabilities = {
+  requestTimeoutMs: 40_000,
+  maxPhotoBytes: null
+};
+let boviScaleCapabilitiesCache: { value: BoviScaleClientCapabilities; expiresAt: number } | null = null;
+
+function parseBoviScaleCapabilities(raw: unknown): BoviScaleClientCapabilities | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const timeout = value.requestTimeoutMs;
+  const maxPhotoBytes = value.maxPhotoBytes;
+  if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1_000 || timeout > 180_000) {
+    return null;
+  }
+  if (maxPhotoBytes !== null &&
+      (typeof maxPhotoBytes !== 'number' || !Number.isSafeInteger(maxPhotoBytes) || maxPhotoBytes <= 0)) {
+    return null;
+  }
+  return { requestTimeoutMs: timeout, maxPhotoBytes: maxPhotoBytes as number | null };
+}
+
 export const boviScaleApi = {
+  async getClientCapabilities(forceRefresh = false): Promise<BoviScaleClientCapabilities> {
+    if (!forceRefresh && boviScaleCapabilitiesCache && boviScaleCapabilitiesCache.expiresAt > Date.now()) {
+      return boviScaleCapabilitiesCache.value;
+    }
+    try {
+      const res = await apiRequest<unknown>(`${BACKEND_ROUTES.BOVISCALE}/capabilities`, {
+        method: 'GET',
+        timeoutMs: 10_000
+      });
+      const capabilities = parseBoviScaleCapabilities(res.data);
+      if (!capabilities) {
+        throw new ApiError('El servidor devolvió límites de BoviScale inválidos.', 502);
+      }
+      boviScaleCapabilitiesCache = { value: capabilities, expiresAt: Date.now() + 60_000 };
+      return capabilities;
+    } catch (error) {
+      // Un Backend anterior al endpoint mantiene el contrato legado de 40 s y sin límite propio.
+      if (error instanceof ApiError && error.status === 404) {
+        boviScaleCapabilitiesCache = {
+          value: LEGACY_BOVISCALE_CAPABILITIES,
+          expiresAt: Date.now() + 60_000
+        };
+        return LEGACY_BOVISCALE_CAPABILITIES;
+      }
+      throw error;
+    }
+  },
+
   async requestEstimation(
-    input: SolicitarEstimacionPesoPayload
+    input: SolicitarEstimacionPesoPayload,
+    timeoutMs = LEGACY_BOVISCALE_CAPABILITIES.requestTimeoutMs
   ): Promise<EstimacionPesoBoviScaleDto> {
     const res = await apiRequest<EstimacionPesoBoviScaleDto>(
       `${BACKEND_ROUTES.BOVISCALE}/estimaciones`,
@@ -1463,7 +1518,7 @@ export const boviScaleApi = {
         headers: {
           'X-Idempotency-Key': input.idSolicitud
         },
-        timeoutMs: 75000
+        timeoutMs
       }
     );
     return res.data;

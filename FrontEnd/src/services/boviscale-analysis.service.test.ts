@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PERSISTED_SESSION_META_KEY, registerUnauthorizedHandler } from '../lib/api';
+import { boviScaleApi, PERSISTED_SESSION_META_KEY, registerUnauthorizedHandler } from '../lib/api';
 import { db } from '../lib/database/db';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
 import type { LocalRanch } from '../lib/database/schema';
@@ -78,10 +78,18 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     const steps: BoviScaleEstimationStep[] = [];
     const calledUrls: string[] = [];
     let estimationPayload: Record<string, unknown> | null = null;
+    const estimationRequestSpy = vi.spyOn(boviScaleApi, 'requestEstimation');
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       calledUrls.push(url);
+
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
 
       if (url.includes('/api/media/archivos') && init?.method === 'POST') {
         const fd = init.body as FormData;
@@ -179,6 +187,7 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
       idAnimal: ANIMAL_ID,
       idRancho: RANCH_ID
     });
+    expect(estimationRequestSpy).toHaveBeenCalledWith(expect.anything(), 75000);
 
     // Historial de pesajes actualizado en IndexedDB como sincronizado (sin duplicar outbox)
     const weighings = await db.weighings.where('cattleId').equals(ANIMAL_ID).toArray();
@@ -229,16 +238,6 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(oversized.step).toBe('error_procesamiento');
     expect(oversized.error).toMatch(/10 MB/i);
 
-    // BoviScale-IA admite 8 MiB; el rechazo previo evita subir una foto que el proveedor no aceptará.
-    const providerOversized = await BoviScaleAnalysisService.requestWeightEstimation({
-      cattleId: ANIMAL_ID,
-      blob: { size: 9 * 1024 * 1024, type: 'image/jpeg' } as Blob
-    });
-    expect(providerOversized.ok).toBe(false);
-    expect(providerOversized.httpStatus).toBe(413);
-    expect(providerOversized.retryable).toBe(false);
-    expect(providerOversized.error).toMatch(/8 MiB/i);
-
     // Escenario 4: Animal inexistente
     const missingAnimal = await BoviScaleAnalysisService.requestWeightEstimation({
       cattleId: crypto.randomUUID(),
@@ -250,6 +249,72 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(await db.weighings.count()).toBe(0);
+  });
+
+  it('aplica límites por perfil: permite >8 MiB en legado y conserva 40 s; IA rechaza >8 MiB sin reintento', async () => {
+    const mediaId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await db.media.put({
+      id: mediaId,
+      remoteId: mediaId,
+      ranchId: RANCH_ID,
+      cattleId: ANIMAL_ID,
+      entidadRelacionada: 'cattle',
+      idEntidadRelacionada: ANIMAL_ID,
+      tipo: 'BoviScaleVision',
+      nombreArchivo: 'lateral.jpg',
+      mimeType: 'image/jpeg',
+      tamanoBytes: 9 * 1024 * 1024,
+      blobData: new Blob([new Uint8Array(9 * 1024 * 1024)], { type: 'image/jpeg' }),
+      urlRemota: `/api/media/archivos/${mediaId}/contenido`,
+      estadoArchivo: 'subido',
+      intentosSubida: 0,
+      fechaCaptura: now,
+      createdAt: now,
+      updatedAt: now,
+      syncStatus: 'synced',
+      deletedAt: null
+    });
+
+    const requests: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requests.push(url);
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 40000, maxPhotoBytes: null }), {
+          status: 200, headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ detail: 'El proveedor rechazó esta fotografía.' }), {
+        status: 413, headers: { 'Content-Type': 'application/problem+json' }
+      });
+    });
+    const estimationRequestSpy = vi.spyOn(boviScaleApi, 'requestEstimation');
+    await boviScaleApi.getClientCapabilities(true);
+
+    const legacyResult = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId
+    });
+    expect(legacyResult.httpStatus).toBe(413);
+    expect(estimationRequestSpy).toHaveBeenCalledWith(expect.anything(), 40000);
+    expect(requests.some((url) => url.endsWith('/api/boviscale/estimaciones'))).toBe(true);
+
+    fetchSpy.mockResolvedValueOnce(new Response(
+      JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    ));
+    await boviScaleApi.getClientCapabilities(true);
+    const iaResult = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId
+    });
+    expect(iaResult.httpStatus).toBe(413);
+    expect(iaResult.retryable).toBe(false);
+    expect(iaResult.error).toMatch(/8 MiB/i);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect((await MediaRepository.getPendingAnalysisJobs()).some((job) =>
+      job.idTrabajo === iaResult.idSolicitud)).toBe(false);
   });
 
   it('maneja timeout (504), JSON incompleto, peso negativo, unidad incorrecta (lb) y error de persistencia MySQL (500) sin registrar ningún pesaje', async () => {
@@ -541,6 +606,63 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(res.httpStatus).toBe(401);
     expect(unauthorizedSpy).toHaveBeenCalledTimes(1);
     expect(await db.weighings.count()).toBe(0);
+  });
+
+  it('credencial externa rechazada usa error no reintentable y conserva la sesión del usuario', async () => {
+    const unauthorizedSpy = vi.fn();
+    registerUnauthorizedHandler(unauthorizedSpy);
+    const mediaId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await db.media.put({
+      id: mediaId,
+      remoteId: mediaId,
+      ranchId: RANCH_ID,
+      cattleId: ANIMAL_ID,
+      entidadRelacionada: 'cattle',
+      idEntidadRelacionada: ANIMAL_ID,
+      tipo: 'BoviScaleVision',
+      nombreArchivo: 'vaca.png',
+      mimeType: 'image/png',
+      tamanoBytes: VALID_PNG.byteLength,
+      blobData: new Blob([VALID_PNG], { type: 'image/png' }),
+      urlRemota: `/api/media/archivos/${mediaId}/contenido`,
+      estadoArchivo: 'subido',
+      intentosSubida: 0,
+      fechaCaptura: now,
+      createdAt: now,
+      updatedAt: now,
+      syncStatus: 'synced',
+      deletedAt: null
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }), {
+          status: 200, headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({
+        status: 502,
+        title: 'Falló la autenticación del proveedor BoviScale.',
+        detail: 'La credencial configurada para el proveedor fue rechazada.',
+        errorCode: 'BOVISCALE_UPSTREAM_AUTH_FAILED'
+      }), { status: 502, headers: { 'Content-Type': 'application/problem+json' } });
+    });
+
+    const result = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId
+    });
+
+    expect(result.httpStatus).toBe(502);
+    expect(result.retryable).toBe(false);
+    expect(result.error).toMatch(/administrador debe corregir/i);
+    expect(unauthorizedSpy).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem('farmbovi_access_token')).toBe('jwt-boviscale-test');
+    expect(await db.weighings.count()).toBe(0);
+    expect(await db.weighingAnalysisJobs.get(result.idSolicitud)).toMatchObject({
+      estado: 'error_analisis', proximoIntento: null
+    });
   });
 
   it('en modo offline guarda la fotografía y la solicitud pendiente en IndexedDB, no inventa peso y la recupera automáticamente al reconectar vía SyncEngine', async () => {

@@ -57,7 +57,6 @@ export interface BoviScaleQueueSummary {
 const inFlightJobIds = new Set<string>();
 const inFlightRequestIds = new Set<string>();
 const MAX_ANALYSIS_ATTEMPTS = 12;
-const BOVISCALE_IA_MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 let queueProcessingLock = false;
 
 function isValidBackendEstimationResponse(
@@ -96,6 +95,13 @@ function mapEstimationApiError(err: unknown): {
 } {
   if (err instanceof ApiError) {
     const status = err.status;
+    if (err.errorCode === 'BOVISCALE_UPSTREAM_AUTH_FAILED') {
+      return {
+        message: 'La credencial del servicio BoviScale fue rechazada. El administrador debe corregir la configuración antes de volver a solicitar el análisis.',
+        httpStatus: status,
+        retryable: false
+      };
+    }
     if (status === 401) {
       return {
         message: 'Tu sesión JWT expiró. Inicia sesión nuevamente para solicitar la estimación.',
@@ -134,7 +140,7 @@ function mapEstimationApiError(err: unknown): {
       return {
         message:
           err.message ||
-          'La fotografía supera el límite de 8 MiB de BoviScale-IA. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
+          'La fotografía supera el límite de tamaño del proveedor configurado. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
         httpStatus: 413,
         retryable: false
       };
@@ -366,17 +372,6 @@ export const BoviScaleAnalysisService = {
         };
       }
 
-      if (input.blob.size > BOVISCALE_IA_MAX_PHOTO_BYTES) {
-        onStepChange?.('error_procesamiento');
-        return {
-          ok: false,
-          step: 'error_procesamiento',
-          idSolicitud,
-          error: 'BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
-          httpStatus: 413,
-          retryable: false
-        };
-      }
     }
 
     if (inFlightRequestIds.has(idSolicitud)) {
@@ -408,19 +403,6 @@ export const BoviScaleAnalysisService = {
             step: 'error_procesamiento',
             idSolicitud,
             error: 'La fotografía seleccionada ya no está disponible en el dispositivo.',
-            retryable: false
-          };
-        }
-        if (Math.max(existingMedia.tamanoBytes, existingMedia.blobData?.size ?? 0) > BOVISCALE_IA_MAX_PHOTO_BYTES) {
-          onStepChange?.('error_procesamiento');
-          return {
-            ok: false,
-            step: 'error_procesamiento',
-            idSolicitud,
-            mediaId: existingMedia.id,
-            photo: PhotoCaptureService.toStoredPhoto(existingMedia),
-            error: 'BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
-            httpStatus: 413,
             retryable: false
           };
         }
@@ -510,6 +492,34 @@ export const BoviScaleAnalysisService = {
         };
       }
 
+      const clientCapabilities = await boviScaleApi.getClientCapabilities();
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+      const mediaForLimitCheck = await MediaRepository.getById(resolvedMediaId);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+      const photoSizeBytes = Math.max(
+        input.blob?.size ?? 0,
+        mediaForLimitCheck?.tamanoBytes ?? 0,
+        mediaForLimitCheck?.blobData?.size ?? 0
+      );
+      if (clientCapabilities.maxPhotoBytes !== null && photoSizeBytes > clientCapabilities.maxPhotoBytes) {
+        const limitMiB = (clientCapabilities.maxPhotoBytes / (1024 * 1024)).toFixed(0);
+        const error = `El proveedor configurado acepta fotografías de hasta ${limitMiB} MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.`;
+        if (job) {
+          await this.recordAnalysisFailure(job, { error, httpStatus: 413, retryable: false });
+        }
+        onStepChange?.('error_procesamiento');
+        return {
+          ok: false,
+          step: 'error_procesamiento',
+          idSolicitud,
+          mediaId: resolvedMediaId,
+          photo: resolvedPhoto,
+          error,
+          httpStatus: 413,
+          retryable: false
+        };
+      }
+
       await MediaRepository.markJobAnalyzing(idSolicitud);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
@@ -563,7 +573,7 @@ export const BoviScaleAnalysisService = {
       onStepChange?.('solicitud_enviada');
       onStepChange?.('procesando_estimacion');
 
-      const responseDto = await boviScaleApi.requestEstimation(payload);
+      const responseDto = await boviScaleApi.requestEstimation(payload, clientCapabilities.requestTimeoutMs);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (!isValidBackendEstimationResponse(responseDto, payload)) {

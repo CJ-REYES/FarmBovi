@@ -401,13 +401,21 @@ public sealed class BoviScalePythonClient(
             weight,
             elapsedMs);
 
+        var headerModelVersion = NormalizeModelVersion(responseModelVersion);
+        var bodyModelVersion = NormalizeModelVersion(parsed.ModelVersion);
+        if (headerModelVersion is not null && bodyModelVersion is not null &&
+            !string.Equals(headerModelVersion, bodyModelVersion, StringComparison.Ordinal))
+        {
+            logger.LogWarning(
+                "El proveedor devolvió versiones de modelo contradictorias; se toma X-BoviScale-Model-Version como fuente autoritativa. RequestId={RequestId}",
+                request.RequestId);
+        }
+
         return PythonEstimationCallResult.Success(new PythonEstimationSuccess(
             EstimatedWeightKg: decimal.Round(weight, 3, MidpointRounding.AwayFromZero),
             WeightUnit: expectedUnit,
             Confidence: normalizedConfidence,
-            ModelVersion: string.IsNullOrWhiteSpace(parsed.ModelVersion)
-                ? NormalizeModelVersion(responseModelVersion)
-                : parsed.ModelVersion.Trim(),
+            ModelVersion: headerModelVersion ?? bodyModelVersion,
             Notes: string.IsNullOrWhiteSpace(parsed.Notes) ? null : parsed.Notes.Trim(),
             ProcessingTimeMs: parsed.ProcessingTimeMs));
     }

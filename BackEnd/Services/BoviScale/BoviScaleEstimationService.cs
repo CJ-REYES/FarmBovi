@@ -85,7 +85,8 @@ public sealed record BoviScaleServiceOutcome(
     string? ErrorTitle = null,
     string? ErrorDetail = null,
     string? ValidationField = null,
-    int? RetryAfterSeconds = null)
+    int? RetryAfterSeconds = null,
+    string? ErrorCode = null)
 {
     public bool IsSuccess => StatusCode is >= 200 and < 300;
 }
@@ -528,6 +529,12 @@ public sealed class BoviScaleEstimationService(
                 StatusCodes.Status504GatewayTimeout,
                 ErrorTitle: "Tiempo de espera agotado.",
                 ErrorDetail: failure.ErrorMessage),
+
+            PythonEstimationErrorKind.UpstreamAuthError => new BoviScaleServiceOutcome(
+                StatusCodes.Status502BadGateway,
+                ErrorTitle: "Falló la autenticación del proveedor BoviScale.",
+                ErrorDetail: "La credencial configurada para el proveedor fue rechazada. Revisa la configuración antes de volver a solicitar el análisis.",
+                ErrorCode: "BOVISCALE_UPSTREAM_AUTH_FAILED"),
 
             PythonEstimationErrorKind.RateLimited => new BoviScaleServiceOutcome(
                 StatusCodes.Status429TooManyRequests,
