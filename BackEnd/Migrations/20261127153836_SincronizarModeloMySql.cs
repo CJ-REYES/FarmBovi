@@ -67,11 +67,23 @@ namespace FarmBovi.Api.Migrations
                 principalColumn: "IdAnimal",
                 onDelete: ReferentialAction.Restrict);
 
+            migrationBuilder.AddForeignKey(
+                name: "FK_Reproduccion_Usuario_IdAutor",
+                table: "Reproduccion",
+                column: "IdAutor",
+                principalTable: "Usuario",
+                principalColumn: "IdUsuario",
+                onDelete: ReferentialAction.Restrict);
+
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropForeignKey(
+                name: "FK_Reproduccion_Usuario_IdAutor",
+                table: "Reproduccion");
+
             migrationBuilder.DropForeignKey(
                 name: "FK_Reproduccion_Animal_IdAnimal",
                 table: "Reproduccion");

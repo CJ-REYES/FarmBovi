@@ -102,7 +102,7 @@ public sealed class EventosSanitariosController(
         item.IdAutor = authorId;
 
         var validationError = await validator.ValidateEventoSanitarioAsync(item, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.Tipo = item.Tipo.Trim();
         item.Responsable = item.Responsable.Trim();
@@ -144,7 +144,7 @@ public sealed class EventosSanitariosController(
         int authorId = userId.Value;
 
         var validationError = await validator.ValidateEventoSanitarioAsync(input, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.IdAnimal = input.IdAnimal;
         item.Tipo = input.Tipo.Trim();

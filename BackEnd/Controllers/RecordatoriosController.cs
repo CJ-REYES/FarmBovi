@@ -88,7 +88,7 @@ public sealed class RecordatoriosController(
         item.IdAutor = authorId;
 
         var validationError = await validator.ValidateRecordatorioAsync(item, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.Tipo = item.Tipo.Trim();
         item.Descripcion = item.Descripcion.Trim();
@@ -132,7 +132,7 @@ public sealed class RecordatoriosController(
         int authorId = userId.Value;
 
         var validationError = await validator.ValidateRecordatorioAsync(input, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.IdRancho = input.IdRancho;
         item.IdAnimal = input.IdAnimal;

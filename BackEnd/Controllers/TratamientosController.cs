@@ -106,7 +106,7 @@ public sealed class TratamientosController(
         item.IdAutor = authorId;
 
         var validationError = await validator.ValidateTratamientoAsync(item, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.Tipo = item.Tipo.Trim();
         item.Medicamento = item.Medicamento.Trim();
@@ -149,7 +149,7 @@ public sealed class TratamientosController(
         int authorId = userId.Value;
 
         var validationError = await validator.ValidateTratamientoAsync(input, ct);
-        if (validationError is not null) return BadRequest(validationError);
+        if (validationError is not null) return this.ValidationError(validationError);
 
         item.IdEventoSanitario = input.IdEventoSanitario;
         item.Tipo = input.Tipo.Trim();

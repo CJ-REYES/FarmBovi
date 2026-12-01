@@ -190,6 +190,9 @@ public sealed class FarmDomainValidationService(FarmDbContext db)
         if (string.IsNullOrWhiteSpace(item.Tipo) || string.IsNullOrWhiteSpace(item.Responsable))
             return "El tipo y el responsable del evento sanitario son obligatorios.";
 
+        if (item.Tipo.Trim().Length > 35)
+            return "El tipo del evento sanitario no puede superar 35 caracteres.";
+
         var animalExists = await db.Animales.AsNoTracking()
             .AnyAsync(a => a.IdAnimal == item.IdAnimal && a.EliminadoEn == null, ct);
         if (!animalExists)
