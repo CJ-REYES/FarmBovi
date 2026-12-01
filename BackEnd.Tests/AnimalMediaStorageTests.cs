@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
@@ -12,6 +13,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace FarmBovi.Tests;
@@ -50,9 +52,11 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     private readonly Guid _animalA2 = Guid.NewGuid();
     private readonly Guid _animalB1 = Guid.NewGuid();
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => SeedAsync(_factory);
+
+    private async Task SeedAsync(FarmBoviApiFactory api)
     {
-        await _factory.SeedAsync(db =>
+        await api.SeedAsync(db =>
         {
             var uA = NewUser(_userA, "Ganadero A", "ganadero.a@farmbovi.test", "Activo");
             var uB = NewUser(_userB, "Ganadero B", "ganadero.b@farmbovi.test", "Activo");
@@ -167,6 +171,29 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
 
     private static string Sha256Hex(byte[] bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    [Fact]
+    public async Task DocumentacionDeFoto_PersisteYSeRecuperaConLaMismaImagen()
+    {
+        using var author = Client(_userA);
+        using var otherDevice = Client(_userA);
+        var id = Guid.NewGuid();
+        var capture = new DateTime(2026, 11, 20, 14, 30, 0, DateTimeKind.Utc);
+        using var form = BuildUploadForm(ValidPngBytes, "documentada.png", "image/png", _animalA1, _ranchA, id,
+            checksumSha256: Sha256Hex(ValidPngBytes), fechaCaptura: capture);
+        form.Add(new StringContent("captura"), "origenFechaCaptura");
+        form.Add(new StringContent("Lateral izquierda"), "vistaCaptura");
+        form.Add(new StringContent("Luz natural en el potrero"), "condicionesCaptura");
+        using var upload = await author.PostAsync("/api/media/archivos", form);
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        var url = $"/api/media/archivos/{id}";
+        var media = await otherDevice.GetFromJsonAsync<JsonElement>(url);
+        Assert.Equal("Lateral izquierda", media.GetProperty("vistaCaptura").GetString());
+        Assert.Equal("Luz natural en el potrero", media.GetProperty("condicionesCaptura").GetString());
+        Assert.Equal("captura", media.GetProperty("origenFechaCaptura").GetString());
+        Assert.Equal(capture, media.GetProperty("fechaCaptura").GetDateTime());
+        Assert.Equal(ValidPngBytes, await otherDevice.GetByteArrayAsync(url + "/contenido"));
+    }
 
     [Fact]
     public async Task CargaConsultaDescargaYEliminacion_FlujoCompletoMetadatosYAlmacenamientoPrivado()
@@ -311,7 +338,7 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AccesoNoAutorizadoYAislamientoPorRancho_Bloquea401Y403EnTodosLosEndpoints()
+    public async Task AccesoNoAutorizadoYAislamientoPorRancho_ProtegeListasArchivosYColisiones()
     {
         var clientA = Client(_userA);
         var clientB = Client(_userB);
@@ -344,12 +371,12 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await clientAnon.GetAsync($"/api/media/App_Data/media/{mediaA.RutaArchivo}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await clientAnon.GetAsync($"/api/media/public/imagenes/perfil-ganado/{_animalA1:N}/foto.png")).StatusCode);
 
-        // 3. Usuario de Rancho B -> 403 Forbidden al consultar, descargar, subir o eliminar recursos de Rancho A
+        // 3. Los filtros fuera de alcance devuelven 403 y los archivos por UUID quedan ocultos.
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos?idRancho={_ranchA}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos?idAnimal={_animalA1}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.GetAsync(mediaA.UrlContenido)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientB.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.GetAsync(mediaA.UrlContenido)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await clientB.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
 
         // Listado general de Usuario B no debe filtrar archivos de Rancho A
         var listB = await (await clientB.GetAsync("/api/media/archivos")).Content.ReadFromJsonAsync<List<ArchivoMultimediaDto>>();
@@ -364,16 +391,16 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         {
             Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsync("/api/media/archivos", crossUpload2)).StatusCode);
         }
-        // Usuario B probando idempotencia con el IdArchivo de Rancho A -> 403 (nunca filtra metadatos ajenos)
+        // Colisión con identificador de otro rancho -> 409 (nunca filtra metadatos ajenos)
         using (var idempProbe = BuildUploadForm(ValidPngBytes, "probe.png", "image/png", idAnimal: _animalB1, idArchivo: mediaAId))
         {
-            Assert.Equal(HttpStatusCode.Forbidden, (await clientB.PostAsync("/api/media/archivos", idempProbe)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await clientB.PostAsync("/api/media/archivos", idempProbe)).StatusCode);
         }
 
-        // 4. Usuario inactivo -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        // 4. Usuario inactivo -> 401 antes de consultar o modificar recursos
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.GetAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.GetAsync(mediaA.UrlContenido)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await clientInactive.DeleteAsync($"/api/media/archivos/{mediaAId}")).StatusCode);
 
         // 5. Usuario miembro de ambos ranchos enviando incoherencia (animal de Rancho A con idRancho = Rancho B) -> 400 BadRequest
         using (var mismatchForm = BuildUploadForm(ValidPngBytes, "mismatch.png", "image/png", idAnimal: _animalA1, idRancho: _ranchB))
@@ -617,6 +644,126 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         var deleteRes = await clientA.DeleteAsync($"/api/media/archivos/{mediaId}");
         Assert.Equal(HttpStatusCode.NoContent, deleteRes.StatusCode);
         Assert.False(await fakeCloud.ExistsAsync(dto.RutaArchivo));
+    }
+
+    [MySqlIntegrationFact]
+    public Task BajaDeSubidaIncierta_LlegaAntesDePersistirMetadatos() => VerifyPendingDeletionAsync(false);
+
+    [MySqlIntegrationFact]
+    public Task BajaDeSubidaIncierta_LlegaDespuesDePersistirMetadatos() => VerifyPendingDeletionAsync(true);
+
+    private async Task VerifyPendingDeletionAsync(bool uploadCommitted)
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("media_delete");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            using var api = new FarmBoviApiFactory(connection);
+            await SeedAsync(api);
+            await VerifyPendingDeletionAsync(api, uploadCommitted);
+        }
+        finally { await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database); }
+    }
+
+    private async Task VerifyPendingDeletionAsync(FarmBoviApiFactory api, bool uploadCommitted)
+    {
+        var realStorage = api.Services.GetRequiredService<IMediaStorageProvider>();
+        var storage = new PausedMediaStorageProvider(realStorage, !uploadCommitted);
+        using var factory = api.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IMediaStorageProvider>();
+            services.AddSingleton<IMediaStorageProvider>(storage);
+        }));
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userA));
+        var id = Guid.NewGuid();
+        var checksum = Sha256Hex(ValidPngBytes);
+        using var upload = BuildUploadForm(ValidPngBytes, "baja.png", "image/png", _animalA1, _ranchA, id, checksumSha256: checksum);
+        var posting = client.PostAsync("/api/media/archivos", upload);
+        var stored = await storage.Saved.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.NotNull(stored.StorageLocation);
+        Assert.True(await realStorage.ExistsAsync(stored.StorageLocation));
+
+        try
+        {
+            if (uploadCommitted) Assert.Equal(HttpStatusCode.Created, (await posting).StatusCode);
+            async Task<ArchivoMultimediaDto> ConfirmAsync()
+            {
+                using var cancel = new MultipartFormDataContent();
+                cancel.Add(new StringContent(id.ToString()), "idArchivo");
+                cancel.Add(new StringContent(_animalA1.ToString()), "idAnimal");
+                cancel.Add(new StringContent(_ranchA.ToString()), "idRancho");
+                cancel.Add(new StringContent(checksum), "checksumSha256");
+                cancel.Add(new StringContent("true"), "confirmarBaja");
+                using var result = await client.PostAsync("/api/media/archivos", cancel);
+                Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+                return (await result.Content.ReadFromJsonAsync<ArchivoMultimediaDto>())!;
+            }
+
+            var first = await ConfirmAsync();
+            Assert.Equal(id, first.IdArchivo);
+            Assert.Equal(EstadosArchivoMultimedia.Eliminado, first.Estado);
+            Assert.NotNull(first.EliminadoEn);
+            if (!uploadCommitted)
+            {
+                storage.Release.TrySetResult();
+                using var late = await posting;
+                Assert.True(late.StatusCode == HttpStatusCode.Conflict, await late.Content.ReadAsStringAsync());
+            }
+            var replay = await ConfirmAsync();
+            Assert.Equal(first.VersionRegistro, replay.VersionRegistro);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(replay.UrlContenido)).StatusCode);
+            Assert.False(await realStorage.ExistsAsync(stored.StorageLocation));
+
+            if (uploadCommitted)
+            {
+                using var foreignClient = factory.CreateClient();
+                foreignClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", FarmBoviApiFactory.CreateToken(_userB));
+                using var foreign = new MultipartFormDataContent();
+                foreign.Add(new StringContent(id.ToString()), "idArchivo");
+                foreign.Add(new StringContent(_animalB1.ToString()), "idAnimal");
+                foreign.Add(new StringContent(_ranchB.ToString()), "idRancho");
+                foreign.Add(new StringContent("true"), "confirmarBaja");
+                using var rejected = await foreignClient.PostAsync("/api/media/archivos", foreign);
+                Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+                var problem = await rejected.Content.ReadAsStringAsync();
+                Assert.DoesNotContain(_animalA1.ToString(), problem, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(_ranchA.ToString(), problem, StringComparison.OrdinalIgnoreCase);
+            }
+
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+            var persisted = await db.ArchivosMultimedia.AsNoTracking().SingleAsync(item => item.IdArchivo == id);
+            Assert.Equal(_animalA1, persisted.IdAnimal);
+            Assert.Equal(_ranchA, persisted.IdRancho);
+            Assert.Equal(checksum, persisted.ChecksumSha256);
+            Assert.Equal(EstadosArchivoMultimedia.Eliminado, persisted.Estado);
+            Assert.Equal(replay.VersionRegistro, persisted.VersionRegistro);
+        }
+        finally { storage.Release.TrySetResult(); }
+    }
+
+    private sealed class PausedMediaStorageProvider(IMediaStorageProvider inner, bool pause) : IMediaStorageProvider
+    {
+        public TaskCompletionSource<MediaStoreResult> Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string ProviderName => inner.ProviderName;
+
+        public async Task<MediaStoreResult> SaveAsync(MediaStoreRequest request, CancellationToken ct = default)
+        {
+            var result = await inner.SaveAsync(request, ct);
+            Saved.TrySetResult(result);
+            if (pause) await Release.Task.WaitAsync(ct);
+            return result;
+        }
+
+        public Task<MediaReadResult?> OpenReadAsync(string location, string contentType, CancellationToken ct = default) =>
+            inner.OpenReadAsync(location, contentType, ct);
+
+        public Task<bool> DeleteAsync(string location, CancellationToken ct = default) => inner.DeleteAsync(location, ct);
+
+        public Task<bool> ExistsAsync(string location, CancellationToken ct = default) => inner.ExistsAsync(location, ct);
     }
 
     private sealed class InMemoryCloudMediaStorageProvider(string providerName) : IMediaStorageProvider

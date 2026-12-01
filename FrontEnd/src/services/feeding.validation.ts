@@ -111,8 +111,8 @@ export function validateFeedingInput(
 
   if (hasAnimal === hasLot) {
     errors.target = hasAnimal
-      ? 'Selecciona únicamente un animal individual o un potrero/lote (son mutuamente excluyentes).'
-      : 'Debes seleccionar un potrero/lote o un animal individual.';
+      ? 'Selecciona únicamente un animal individual o un lote (son mutuamente excluyentes).'
+      : 'Debes seleccionar un lote o un animal individual.';
   }
 
   if (idAnimal) {
@@ -128,11 +128,11 @@ export function validateFeedingInput(
 
   if (idLote) {
     if (!isValidGuid(idLote)) {
-      errors.idLote = 'El identificador del potrero / lote debe ser un UUID válido.';
+      errors.idLote = 'El identificador del lote debe ser un UUID válido.';
     } else if (context.lots) {
       const exists = context.lots.some((l) => l.id === idLote);
       if (!exists) {
-        errors.idLote = 'El potrero / lote seleccionado no existe o está desactivado.';
+        errors.idLote = 'El lote seleccionado no existe o está desactivado.';
       }
     }
   }

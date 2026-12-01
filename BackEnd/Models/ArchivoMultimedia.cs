@@ -83,6 +83,9 @@ public sealed class ArchivoMultimedia
     public string Estado { get; set; } = EstadosArchivoMultimedia.Disponible;
 
     public DateTime FechaCaptura { get; set; } = DateTime.UtcNow;
+    public string? OrigenFechaCaptura { get; set; }
+    public string? VistaCaptura { get; set; }
+    public string? CondicionesCaptura { get; set; }
 
     /// <summary>
     /// Marca temporal UTC en la que el archivo fue cargado y persistido en el servidor.
@@ -91,6 +94,7 @@ public sealed class ArchivoMultimedia
 
     public Guid IdAutor { get; set; }
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
     public long VersionRegistro { get; set; } = 1;
     public DateTime? EliminadoEn { get; set; }
 }

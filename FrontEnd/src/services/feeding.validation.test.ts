@@ -74,7 +74,7 @@ describe('feeding.validation', () => {
       validLotFeeding({ idAnimal: null, idLote: null }),
       { animals: ANIMALS, lots: LOTS }
     );
-    expect(noneErrors.target).toMatch(/potrero\/lote o un animal/i);
+    expect(noneErrors.target).toMatch(/lote o un animal/i);
 
     const bothErrors = validateFeedingInput(
       validLotFeeding({ idAnimal: ANIMAL_1, idLote: LOT_1 }),

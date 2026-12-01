@@ -1,83 +1,128 @@
-import { useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import NativeStatusBanners from '../native/NativeStatusBanners';
 import PwaStatus from '../shared/PwaStatus';
-import SyncStatusBadge from '../shared/SyncStatusBadge';
-import SyncStatusPanel from '../shared/SyncStatusPanel';
+import ModalOverlay from '../ui/ModalOverlay';
+
+const SyncStatusPanel = lazy(() => import('../shared/SyncStatusPanel'));
 
 export default function AppShell() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [syncDrawerOpen, setSyncDrawerOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const closeMenuButton = useRef<HTMLButtonElement>(null);
+
+  const handleCloseMobile = useCallback(() => {
+    setIsMobileMenuOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+
+    const trigger = menuButton.current;
+    closeMenuButton.current?.focus();
+    const desktop = window.matchMedia('(min-width: 64rem)');
+    const handleDesktop = () => {
+      if (desktop.matches) handleCloseMobile();
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        handleCloseMobile();
+      }
+    };
+
+    desktop.addEventListener('change', handleDesktop);
+    window.addEventListener('popstate', handleCloseMobile);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      desktop.removeEventListener('change', handleDesktop);
+      window.removeEventListener('popstate', handleCloseMobile);
+      window.removeEventListener('keydown', handleEscape);
+      if (!desktop.matches) queueMicrotask(() => trigger?.focus());
+    };
+  }, [handleCloseMobile, isMobileMenuOpen]);
+
+  const handleOpenSyncPanel = useCallback(() => {
+    setSyncDrawerOpen(true);
+  }, []);
 
   return (
-    <div className="flex h-screen w-full bg-surface-app overflow-hidden">
-      {/* Overlay Móvil */}
+    <div className="app-shell-viewport flex w-full overflow-hidden">
       {isMobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-brand-slate/40 z-30 lg:hidden backdrop-blur-sm transition-opacity"
-          onClick={() => setIsMobileMenuOpen(false)}
+          aria-hidden="true"
+          className="fixed inset-0 z-30 bg-brand-slate/55 lg:hidden"
+          onClick={handleCloseMobile}
         />
       )}
 
-      {/* Modal del Centro de Sincronización */}
       {syncDrawerOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => setSyncDrawerOpen(false)}
-        >
-          <div
-            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl bg-surface-white shadow-xl relative"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-surface-white border-b border-border-light">
-              <span className="text-[13px] font-bold text-brand-slate">
-                Estado de Sincronización Offline-First
-              </span>
+        <ModalOverlay labelledBy="sync-dialog-title" onDismiss={() => setSyncDrawerOpen(false)}>
+          <div className="w-full max-w-2xl rounded-xl bg-surface-white text-brand-slate shadow-xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-surface-white border-b border-border-light px-4 py-2 sm:px-5">
+              <h2 id="sync-dialog-title" className="text-[15px] font-bold text-brand-slate">
+                Centro de sincronización
+              </h2>
               <button
                 type="button"
                 onClick={() => setSyncDrawerOpen(false)}
-                className="p-1.5 rounded-lg text-brand-slate/65 hover:text-brand-slate hover:bg-surface-secondary"
+                className="grid size-11 shrink-0 place-items-center rounded-lg text-brand-slate/70 hover:text-brand-slate hover:bg-surface-secondary"
                 aria-label="Cerrar panel de sincronización"
               >
-                <X size={16} />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
-            <div className="p-4">
-              <SyncStatusPanel />
+            <div className="p-3 sm:p-4">
+              <Suspense
+                fallback={
+                  <div role="status" className="py-10 text-center text-[13px] text-brand-slate/70">
+                    Cargando centro de sincronización…
+                  </div>
+                }
+              >
+                <SyncStatusPanel />
+              </Suspense>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
-      {/* Sidebar (fijo en desktop, off-canvas en móvil) */}
       <div
-        className={`fixed inset-y-0 left-0 z-40 transform transition-transform duration-300 ease-in-out lg:relative lg:translate-x-0 ${
-          isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        id="mobile-navigation-drawer"
+        role={isMobileMenuOpen ? 'dialog' : undefined}
+        aria-modal={isMobileMenuOpen || undefined}
+        aria-label={isMobileMenuOpen ? 'Menú de navegación' : undefined}
+        className={`app-navigation-drawer fixed z-40 lg:static lg:visible ${
+          isMobileMenuOpen ? 'visible' : 'invisible'
         }`}
       >
-        <Sidebar onCloseMobile={() => setIsMobileMenuOpen(false)} />
+        <Sidebar closeButtonRef={closeMenuButton} onCloseMobile={handleCloseMobile} />
       </div>
 
-      <div className="flex flex-col flex-1 min-w-0">
+      <div inert={isMobileMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-app">
+        <a
+          href="#main-content"
+          className="app-skip-link sr-only focus:not-sr-only focus:absolute focus:z-30 focus:bg-surface-white focus:px-4 focus:py-2"
+        >
+          Saltar al contenido
+        </a>
         <Topbar
+          menuButtonRef={menuButton}
+          isMobileMenuOpen={isMobileMenuOpen}
           onMenuClick={() => setIsMobileMenuOpen(true)}
-          onOpenSyncPanel={() => setSyncDrawerOpen(true)}
+          onOpenSyncPanel={handleOpenSyncPanel}
         />
-        <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8 scroll-smooth">
-          <div className="mx-auto max-w-7xl animate-in fade-in duration-300">
-            <NativeStatusBanners onOpenSyncPanel={() => setSyncDrawerOpen(true)} />
-
-            <div className="flex justify-end mb-4">
-              <SyncStatusBadge onOpenPanel={() => setSyncDrawerOpen(true)} />
-            </div>
-            {/* React Router inyecta las pantallas aquí */}
+        <main id="main-content" tabIndex={-1} data-viewport-scroll className="min-h-0 flex-1 overflow-auto overscroll-y-contain p-3 sm:p-4 md:p-6 lg:p-8">
+          <div className="mx-auto max-w-7xl">
+            <PwaStatus />
+            <NativeStatusBanners onOpenSyncPanel={handleOpenSyncPanel} />
             <Outlet />
           </div>
         </main>
-        <PwaStatus />
       </div>
     </div>
   );

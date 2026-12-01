@@ -3,6 +3,7 @@ using FarmBovi.Api.Services;
 using FarmBovi.Api.Services.BoviScale;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace FarmBovi.Api.Controllers;
 
@@ -12,6 +13,7 @@ namespace FarmBovi.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/boviscale")]
+[EnableRateLimiting(ApiRateLimits.BoviScale)]
 [Authorize]
 public sealed class BoviScaleController(BoviScaleEstimationService estimationService) : ControllerBase
 {

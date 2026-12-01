@@ -52,18 +52,23 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
         RanchoCreateDto dto,
         CancellationToken ct)
     {
+        if (RanchAccessService.GetUserId(User) is not { } creatorId)
+            return this.UnauthorizedProblem();
+        if (!await access.IsActiveAccountAsync(creatorId, ct))
+            return this.ForbiddenProblem("Solo una cuenta activa puede crear y administrar un rancho.");
+
         var id = dto.IdRancho ?? Guid.NewGuid();
 
         var existing = await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(r => r.IdRancho == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Rancho, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesRancho(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un rancho con el identificador proporcionado y contenido diferente o eliminado.");
         }
-
-        var (authorId, authorError) = await validator.ResolveAuthorAsync(User, dto.IdAutor ?? Guid.Empty, ct);
-        if (authorError is not null) return this.ValidationError(authorError, nameof(dto.IdAutor));
 
         var item = new Rancho
         {
@@ -71,24 +76,21 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
             Nombre = dto.Nombre.Trim(),
             UbicacionGeneral = dto.UbicacionGeneral.Trim(),
             Estado = dto.Estado.Trim(),
-            IdAutor = authorId,
+            IdAutor = creatorId,
             CreadoEn = DateTime.UtcNow,
             VersionRegistro = 1
         };
 
         db.Ranchos.Add(item);
-        if (RanchAccessService.GetUserId(User) is { } creatorId)
+        db.UsuarioRanchos.Add(new UsuarioRancho
         {
-            db.UsuarioRanchos.Add(new UsuarioRancho
-            {
-                IdUsuarioRancho = Guid.NewGuid(),
-                IdUsuario = creatorId,
-                IdRancho = item.IdRancho,
-                Rol = "Admin",
-                Estado = "Activo",
-                FechaAlta = DateTime.UtcNow
-            });
-        }
+            IdUsuarioRancho = Guid.NewGuid(),
+            IdUsuario = creatorId,
+            IdRancho = item.IdRancho,
+            Rol = "Admin",
+            Estado = "Activo",
+            FechaAlta = DateTime.UtcNow
+        });
 
         try
         {
@@ -99,15 +101,14 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
             var collision = await db.Ranchos.AsNoTracking().FirstOrDefaultAsync(r => r.IdRancho == id, ct);
             if (collision is not null)
             {
-                var userId = RanchAccessService.GetUserId(User);
-                if (userId is { } uid && await access.CanAccessAsync(uid, collision.IdRancho, ct))
+                if (await access.CanWriteAsync(creatorId, collision.IdRancho, ct))
                 {
                     return collision.EliminadoEn is null && MatchesRancho(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un rancho con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo crear el rancho.");
@@ -156,29 +157,49 @@ public sealed class RanchosController(FarmDbContext db, FarmDomainValidationServ
     }
 
     [HttpDelete("{id:guid}")]
+    [RanchAdministrationContention]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> Delete([FromServices] RanchAccessService access, Guid id, CancellationToken ct)
     {
+        if (RanchAccessService.GetUserId(User) is not { } currentUserId)
+            return this.UnauthorizedProblem();
+
+        await using var transaction = await access.BeginRanchAdministrationAsync(id, currentUserId, currentUserId, ct);
         var item = await db.Ranchos.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El rancho solicitado no existe.");
+        if (!await access.IsAdminAsync(currentUserId, id, ct))
+            return this.ForbiddenProblem("Solo un administrador activo puede cerrar el rancho.");
 
         var hasDependencies =
             await db.Lotes.AsNoTracking().AnyAsync(l => l.IdRancho == id && l.EliminadoEn == null, ct) ||
+            await db.Potreros.AsNoTracking().AnyAsync(p => p.IdRancho == id && p.EliminadoEn == null, ct) ||
             await db.Animales.AsNoTracking().AnyAsync(a => a.IdRancho == id && a.EliminadoEn == null, ct) ||
-            await db.UsuarioRanchos.AsNoTracking().AnyAsync(ur => ur.IdRancho == id && ur.FechaBaja == null, ct);
+            await db.UsuarioRanchos.AsNoTracking().AnyAsync(
+                ur => ur.IdRancho == id && ur.FechaBaja == null && ur.IdUsuario != currentUserId,
+                ct);
 
         if (hasDependencies)
-            return this.ConflictProblem("No se puede eliminar un rancho que tiene lotes, animales o usuarios asociados.");
+            return this.ConflictProblem("No se puede eliminar un rancho que tiene lotes, animales u otros usuarios activos asociados.");
 
-        if (item.EliminadoEn is null)
+        var now = DateTime.UtcNow;
+        item.EliminadoEn = now;
+        item.Estado = "Inactivo";
+        item.VersionRegistro++;
+        await access.StageClosingMemberAsync(id, currentUserId, now, ct);
+
+        try
         {
-            item.EliminadoEn = DateTime.UtcNow;
-            item.VersionRegistro++;
             await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return this.ConflictProblem("Otro cambio modificó el rancho durante el cierre.");
         }
 
         return NoContent();

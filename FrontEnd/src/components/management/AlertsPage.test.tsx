@@ -182,8 +182,8 @@ describe('AlertsPage — Recordatorios, vencidas/próximas, filtros y tratamient
     const fecha2 = within(dialog2).getByLabelText(/Fecha y Hora Programada/i);
     await user.clear(fecha2);
     await user.type(fecha2, toLocalInput(twoDaysAhead));
-    await user.click(within(dialog2).getByRole('button', { name: /Por Potrero \/ Lote/i }));
-    await user.selectOptions(within(dialog2).getByLabelText(/Potrero \/ Lote/i), LOT_ID);
+    await user.click(within(dialog2).getByRole('button', { name: /Por Lote/i }));
+    await user.selectOptions(within(dialog2).getByLabelText(/Lote/i), LOT_ID);
     await user.type(within(dialog2).getByLabelText(/^Descripción/i), 'Pesaje del potrero sur');
     await user.click(within(dialog2).getByRole('button', { name: /Guardar Recordatorio/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

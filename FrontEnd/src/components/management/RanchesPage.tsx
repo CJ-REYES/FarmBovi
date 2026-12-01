@@ -3,8 +3,6 @@ import {
   AlertCircle,
   Building2,
   CheckCircle2,
-  Cloud,
-  CloudUpload,
   Edit3,
   Loader2,
   MapPin,
@@ -12,16 +10,25 @@ import {
   RefreshCw,
   Save,
   Search,
+  Users,
   WifiOff,
   X
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { useSharedCattle } from '../../hooks/useCattle';
 import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
+import { isRanchAdminRole } from '../../types/auth';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
+import RanchMembersPanel from './RanchMembersPanel';
+import RanchInvitationAcceptance from './RanchInvitationAcceptance';
+import { AuthService } from '../../services/auth.service';
 
 export default function RanchesPage() {
+  const { session, isOnlineAuthenticated } = useAuth();
   const { isOnline } = useConnectivity();
   const { refresh: refreshCattleContext } = useSharedCattle();
 
@@ -35,21 +42,38 @@ export default function RanchesPage() {
   const [ubicacionGeneral, setUbicacionGeneral] = useState<string>('');
   const [estado, setEstado] = useState<string>('Activo');
   const [saving, setSaving] = useState<boolean>(false);
+  const [memberRanchId, setMemberRanchId] = useState<string | null>(null);
 
   // Búsqueda y filtro
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'Todos' | 'Activo' | 'Inactivo'>('Todos');
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [apiWarning, setApiWarning] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const canEditRanch = useCallback(
+    (ranch: LocalRanch): boolean => {
+      const membership = session?.ranchos.find((r) => r.idRancho === ranch.id);
+      return membership ? isRanchAdminRole(membership.rol) : !ranch.remoteId && ranch.syncStatus === 'pending';
+    },
+    [session]
+  );
+
+  useEffect(() => {
+    return SyncScheduler.subscribeToDataUpdates(['ranches'], () => {
+      setRefreshTick((prev) => prev + 1);
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const list = await RanchService.list(true);
+        const result = await RanchService.listWithStatus(true);
         if (active) {
-          setRanches(list);
+          setRanches(result.ranches);
+          setApiWarning(result.apiWarning);
           setErrorMsg(null);
         }
       } catch (err) {
@@ -128,6 +152,10 @@ export default function RanchesPage() {
   }, [ranches, searchTerm, statusFilter]);
 
   const activeCount = ranches.filter((r) => (r.estado || 'Activo') === 'Activo').length;
+  const canManageMembers = (ranch: LocalRanch) =>
+    Boolean(ranch.remoteId) && isOnline && isOnlineAuthenticated &&
+    isRanchAdminRole(session?.ranchos.find((membership) => membership.idRancho === ranch.id)?.rol);
+  const memberRanch = ranches.find((ranch) => ranch.id === memberRanchId);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300 pb-8 max-w-6xl mx-auto">
@@ -155,6 +183,14 @@ export default function RanchesPage() {
         </button>
       </header>
 
+      {isOnline && isOnlineAuthenticated && session && (
+        <RanchInvitationAcceptance key={session.idUsuario} onAccepted={async () => {
+          await AuthService.bootstrapSession();
+          handleRefresh();
+          await refreshCattleContext();
+        }} />
+      )}
+
       {!isOnline && (
         <div
           role="status"
@@ -162,7 +198,7 @@ export default function RanchesPage() {
         >
           <WifiOff size={16} className="text-status-warning shrink-0" />
           <span>
-            Modo sin conexión: los ranchos que registres se guardan en IndexedDB y se sincronizarán
+            Modo sin conexión: los ranchos que registres se guardan en este dispositivo y se sincronizarán
             con el servidor al recuperar red.
           </span>
         </div>
@@ -185,6 +221,16 @@ export default function RanchesPage() {
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {apiWarning && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-status-warning/15 border border-status-warning/35 text-amber-950 text-[13px] flex items-center gap-2.5"
+        >
+          <AlertCircle size={16} className="text-status-warning shrink-0" />
+          <span>{apiWarning}</span>
         </div>
       )}
 
@@ -424,15 +470,7 @@ export default function RanchesPage() {
                         >
                           {ranch.estado || 'Activo'}
                         </span>
-                        {ranch.syncStatus === 'synced' ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-status-success/10 text-status-success">
-                            <Cloud size={11} /> Sincronizado
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-status-warning/20 text-amber-900">
-                            <CloudUpload size={11} /> Pendiente sync
-                          </span>
-                        )}
+                        <RecordSyncBadge syncStatus={ranch.syncStatus} />
                       </div>
                       <p className="text-[13px] text-brand-slate/75 flex items-center gap-1.5">
                         <MapPin size={13} className="text-brand-primary shrink-0" />
@@ -442,13 +480,27 @@ export default function RanchesPage() {
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => startEdit(ranch)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface-white border border-border-light hover:border-brand-primary hover:text-brand-primary text-brand-slate text-[12px] font-semibold transition-colors shrink-0 cursor-pointer"
-                    >
-                      <Edit3 size={14} /> Editar
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      {canEditRanch(ranch) && (
+                        <button
+                          type="button"
+                          onClick={() => startEdit(ranch)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface-white border border-border-light hover:border-brand-primary hover:text-brand-primary text-brand-slate text-[12px] font-semibold transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Edit3 size={14} /> Editar
+                        </button>
+                      )}
+                      {canManageMembers(ranch) && (
+                        <button
+                          type="button"
+                          onClick={() => setMemberRanchId(ranch.id)}
+                          aria-label={`Administrar personal de ${ranch.nombre}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-border-light bg-surface-white px-3 py-2 text-xs font-semibold text-brand-slate hover:border-brand-primary hover:text-brand-primary"
+                        >
+                          <Users size={14} aria-hidden="true" /> Administrar permisos
+                        </button>
+                      )}
+                    </div>
                   </article>
                 ))}
               </div>
@@ -456,6 +508,16 @@ export default function RanchesPage() {
           </div>
         </section>
       </div>
+      {memberRanch && session && canManageMembers(memberRanch) && (
+        <RanchMembersPanel
+          key={`${session.idUsuario}:${memberRanch.id}`}
+          ranchId={memberRanch.id}
+          ranchName={memberRanch.nombre}
+          userId={session.idUsuario}
+          onClose={() => setMemberRanchId(null)}
+          onOwnMembershipChange={handleRefresh}
+        />
+      )}
     </div>
   );
 }

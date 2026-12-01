@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
@@ -286,8 +287,9 @@ public sealed class UserProfileAndRegistrationTests : IClassFixture<FarmBoviApiF
             }
         });
         Assert.Equal(HttpStatusCode.Conflict, dupCreateRes.StatusCode);
-        var dupBody = await dupCreateRes.Content.ReadAsStringAsync();
-        Assert.Contains("DUP-409-A", dupBody, StringComparison.OrdinalIgnoreCase);
+        var dupBody = await dupCreateRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("EAR_TAG_UNAVAILABLE", dupBody.GetProperty("errorCode").GetString());
+        Assert.Equal("arete", dupBody.GetProperty("campo").GetString());
 
         // 3. Eliminar el animal (v1 -> v2)
         var del1Res = await client.PostAsJsonAsync("/api/sync/operaciones", new
@@ -433,6 +435,7 @@ public sealed class UserProfileAndRegistrationTests : IClassFixture<FarmBoviApiF
         Assert.Equal(HttpStatusCode.OK, moveAnimalRes.StatusCode);
         var animalTransfer = (await moveAnimalRes.Content.ReadFromJsonAsync<TrasladoRanchoResultDto>())!;
         Assert.Equal(1, animalTransfer.AnimalesTrasladados);
+        Assert.Equal(animal1, animalTransfer.Animales[0].IdAnimal);
         Assert.Equal(ranchB, animalTransfer.Animales[0].IdRancho);
         Assert.Equal(lotB1, animalTransfer.Animales[0].IdLote);
         Assert.Single(animalTransfer.Movimientos);
@@ -458,9 +461,9 @@ public sealed class UserProfileAndRegistrationTests : IClassFixture<FarmBoviApiF
         Assert.Single(lotTransfer.Movimientos);
         Assert.Equal("Traslado", lotTransfer.Movimientos[0].Tipo);
 
-        // 4. Si existe mismo arete en rancho destino -> 409 Conflict
+        // 4. Después del traslado, el arete sigue reservado para el mismo bovino.
         var dupAnimal = Guid.NewGuid();
-        Assert.Equal(HttpStatusCode.Created, (await client1.PostAsJsonAsync("/api/animales", new
+        using var duplicate = await client1.PostAsJsonAsync("/api/animales", new
         {
             idAnimal = dupAnimal,
             idRancho = ranchA,
@@ -470,14 +473,10 @@ public sealed class UserProfileAndRegistrationTests : IClassFixture<FarmBoviApiF
             fechaIngreso = "2026-11-21",
             procedencia = "Propio",
             estado = "Activo"
-        })).StatusCode);
-
-        var dupMoveRes = await client1.PostAsJsonAsync("/api/movimientos-animales/traslado-rancho/animal", new
-        {
-            idAnimal = dupAnimal,
-            idRanchoDestino = ranchB
         });
-        Assert.Equal(HttpStatusCode.Conflict, dupMoveRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        var conflict = await duplicate.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("EAR_TAG_UNAVAILABLE", conflict.GetProperty("errorCode").GetString());
     }
 
     [Fact]

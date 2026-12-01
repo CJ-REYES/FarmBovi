@@ -1,11 +1,13 @@
 import type Dexie from 'dexie';
 import { generateUuid } from '../uuid';
+import { classifyStoredWeighing } from './weighing-origin';
 import type {
   LocalCattle,
   LocalMedia,
   LocalOutboxQueue,
   LocalSyncCheckpoint,
   LocalSyncMetadata,
+  LocalWeighing,
   OutboxOperationState,
   OutboxOperationType,
   SyncEntityName,
@@ -23,26 +25,61 @@ export function computeStableNegativeId(uuid: string): number {
   return -positive;
 }
 
-function normalizeLegacyOutboxState(rawState: unknown): OutboxOperationState {
-  switch (rawState) {
+export function migrateLegacyOutboxStateV7(
+  rawState: unknown,
+  context?: {
+    ultimoError?: string | null;
+    proximoIntento?: string | null;
+    intentos?: number;
+  }
+): OutboxOperationState {
+  const current = typeof rawState === 'string' ? rawState : 'pending';
+  const lastErr = typeof context?.ultimoError === 'string' ? context.ultimoError : '';
+  const hasRetrySchedule =
+    typeof context?.proximoIntento === 'string' && context.proximoIntento.trim().length > 0;
+  const attempts =
+    typeof context?.intentos === 'number' && Number.isFinite(context.intentos)
+      ? context.intentos
+      : 0;
+
+  switch (current) {
     case 'pendiente':
     case 'pending':
-      return 'pendiente';
+      return 'pending';
     case 'en_proceso':
-    case 'syncing':
-      return 'en_proceso';
+      // Si quedó en proceso tras cierre inesperado antes de v7, el servidor pudo haberla aplicado: reconciliar primero
+      return 'unknown_result';
+    case 'processing':
+      return 'processing';
     case 'confirmado':
     case 'confirmed':
     case 'synced':
-      return 'confirmado';
+      return 'confirmed';
     case 'conflicto':
     case 'conflict':
-      return 'conflicto';
-    case 'fallido':
+      return 'conflict';
+    case 'retryable':
+      return 'retryable';
+    case 'unknown_result':
+      return 'unknown_result';
     case 'failed':
-      return 'fallido';
+      return 'failed';
+    case 'fallido': {
+      const isExplicitValidationError = /^Validaci[oó]n rechazada:/i.test(lastErr);
+      if (isExplicitValidationError) {
+        return 'failed';
+      }
+      if (hasRetrySchedule && attempts < 8) {
+        return 'retryable';
+      }
+      if (attempts > 0) {
+        // Fallo de transporte/servidor agotado antes de existir reconciliación: verificar contra servidor primero
+        return 'unknown_result';
+      }
+      return 'failed';
+    }
     default:
-      return 'pendiente';
+      return 'pending';
   }
 }
 
@@ -142,7 +179,7 @@ export function configureMigrations(db: Dexie): void {
           tipoOperacion: normalizeLegacyOperationType(raw.tipoOperacion || raw.operation),
           versionBase: (raw.versionBase as number | string | null | undefined) ?? null,
           payload: raw.payload ?? null,
-          estado: normalizeLegacyOutboxState(raw.estado || raw.status),
+          estado: migrateLegacyOutboxStateV7(raw.estado || raw.status),
           fechaCreacion: String(raw.fechaCreacion || raw.createdAt || now),
           intentos: typeof raw.intentos === 'number'
             ? raw.intentos
@@ -422,4 +459,201 @@ export function configureMigrations(db: Dexie): void {
         }
       }
     });
+
+  // v7 (Reconciliación Transaccional de Operaciones):
+  // Migra de forma segura los estados legados en español del Outbox al ciclo de vida canónico
+  // de 7 estados (`pending`, `processing`, `confirmed`, `retryable`, `failed`, `conflict`, `unknown_result`)
+  // e inicializa campos de trazabilidad de envío y reconciliación sin perder operaciones.
+  db.version(7)
+    .stores({
+      ranches: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      cattle:
+        'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, estado, syncStatus, updatedAt, createdAt',
+      weighings:
+        'id, localNumericId, remoteId, ranchId, cattleId, sourceAnalysisJobId, fecha, syncStatus, updatedAt',
+      healthRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, tipo, fecha, syncStatus, updatedAt',
+      treatments:
+        'id, localNumericId, remoteId, ranchId, eventoSanitarioId, cattleId, estado, fechaInicio, syncStatus, updatedAt',
+      feedingRecords:
+        'id, localNumericId, remoteId, ranchId, lotId, cattleId, fecha, syncStatus, updatedAt',
+      reproductionRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, evento, fecha, syncStatus, updatedAt',
+      lots: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      movements: 'id, localNumericId, remoteId, ranchId, cattleId, fecha, syncStatus, updatedAt',
+      genealogy:
+        'id, localNumericId, remoteId, ranchId, cattleId, padreId, madreId, syncStatus, updatedAt',
+      alerts:
+        'id, localNumericId, remoteId, ranchId, cattleId, lotId, treatmentId, tipo, prioridad, estado, leida, fecha, syncStatus, updatedAt',
+      media:
+        'id, remoteId, ranchId, cattleId, idEntidadRelacionada, tipo, estadoArchivo, idOperacionSubida, fechaCaptura, syncStatus, updatedAt',
+      weighingAnalysisJobs:
+        'idTrabajo, idMedia, idBovino, ranchId, idPesajeConfirmado, estado, proximoIntento, fechaCreacion, actualizadoEn',
+      outbox:
+        'id, &idOperacion, entidad, idEntidad, [entidad+idEntidad], tipoOperacion, estado, fechaCreacion, proximoIntento',
+      syncConflicts:
+        'idConflicto, idOperacion, entidad, idEntidad, tipoConflicto, estadoResolucion, fechaDeteccion',
+      syncCheckpoints: 'entidad, cursorOpaco, actualizadoEn',
+      syncMetadata: 'entityName'
+    })
+    .upgrade(async (tx) => {
+      const outboxTable = tx.table<Record<string, unknown>, string>('outbox');
+      await outboxTable.toCollection().modify((raw) => {
+        const current = typeof raw.estado === 'string' ? raw.estado : 'pending';
+        const lastErr = typeof raw.ultimoError === 'string' ? raw.ultimoError : '';
+        const proximoIntento =
+          typeof raw.proximoIntento === 'string' ? raw.proximoIntento : null;
+        const attempts = typeof raw.intentos === 'number' && Number.isFinite(raw.intentos) ? raw.intentos : 0;
+
+        const nextState = migrateLegacyOutboxStateV7(current, {
+          ultimoError: lastErr,
+          proximoIntento,
+          intentos: attempts
+        });
+        raw.estado = nextState;
+
+        if (nextState === 'unknown_result' || nextState === 'failed') {
+          raw.proximoIntento = null;
+        }
+
+        if (raw.ultimoEnvioEn === undefined) {
+          raw.ultimoEnvioEn = attempts > 0 || raw.estado === 'unknown_result' ? (raw.fechaCreacion ?? null) : null;
+        }
+        if (raw.ultimaReconciliacionEn === undefined) {
+          raw.ultimaReconciliacionEn = null;
+        }
+        if (raw.intentosReconciliacion === undefined) {
+          raw.intentosReconciliacion = 0;
+        }
+      });
+    });
+
+  // v8 (Integridad de Almacenamiento Local):
+  // - Agrega índice compuesto `[entidad+estado]` e `idRancho` en `outbox` para consultas y aislamiento.
+  // - Agrega unicidad `&idOperacion` e índice compuesto `[entidad+idEntidad]` en `syncConflicts`
+  //   (deduplicando previamente registros repetidos sin destruir conflictos pendientes).
+  // - Agrega índice `checksumSha256` en `media` para deduplicación binaria O(log n).
+  // - Repara de forma no destructiva `localNumericId`, `idRancho` y coherencia entidad <-> Outbox.
+  db.version(8)
+    .stores({
+      ranches: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      cattle:
+        'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, estado, syncStatus, updatedAt, createdAt',
+      weighings:
+        'id, localNumericId, remoteId, ranchId, cattleId, sourceAnalysisJobId, fecha, syncStatus, updatedAt',
+      healthRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, tipo, fecha, syncStatus, updatedAt',
+      treatments:
+        'id, localNumericId, remoteId, ranchId, eventoSanitarioId, cattleId, estado, fechaInicio, syncStatus, updatedAt',
+      feedingRecords:
+        'id, localNumericId, remoteId, ranchId, lotId, cattleId, fecha, syncStatus, updatedAt',
+      reproductionRecords:
+        'id, localNumericId, remoteId, ranchId, cattleId, evento, fecha, syncStatus, updatedAt',
+      lots: 'id, localNumericId, remoteId, ranchId, nombre, estado, syncStatus, updatedAt',
+      movements: 'id, localNumericId, remoteId, ranchId, cattleId, fecha, syncStatus, updatedAt',
+      genealogy:
+        'id, localNumericId, remoteId, ranchId, cattleId, padreId, madreId, syncStatus, updatedAt',
+      alerts:
+        'id, localNumericId, remoteId, ranchId, cattleId, lotId, treatmentId, tipo, prioridad, estado, leida, fecha, syncStatus, updatedAt',
+      media:
+        'id, remoteId, ranchId, cattleId, idEntidadRelacionada, tipo, estadoArchivo, idOperacionSubida, checksumSha256, fechaCaptura, syncStatus, updatedAt',
+      weighingAnalysisJobs:
+        'idTrabajo, idMedia, idBovino, ranchId, idPesajeConfirmado, estado, proximoIntento, fechaCreacion, actualizadoEn',
+      outbox:
+        'id, &idOperacion, entidad, idEntidad, [entidad+idEntidad], [entidad+estado], idRancho, tipoOperacion, estado, fechaCreacion, proximoIntento',
+      syncConflicts:
+        'idConflicto, idOperacion, entidad, idEntidad, [entidad+idEntidad], tipoConflicto, estadoResolucion, fechaDeteccion',
+      syncCheckpoints: 'entidad, cursorOpaco, actualizadoEn',
+      syncMetadata: 'entityName'
+    })
+    .upgrade(async (tx) => {
+      // 1. Deduplicar `syncConflicts` por `idOperacion` antes de aplicar índice único `&idOperacion`
+      const conflictsTable = tx.table<Record<string, unknown>, string>('syncConflicts');
+      const allConflicts = await conflictsTable.toArray();
+      const conflictsByOp = new Map<string, Record<string, unknown>[]>();
+      for (const c of allConflicts) {
+        const opId = typeof c.idOperacion === 'string' ? c.idOperacion : '';
+        if (!opId) continue;
+        const list = conflictsByOp.get(opId);
+        if (list) list.push(c);
+        else conflictsByOp.set(opId, [c]);
+      }
+      for (const group of conflictsByOp.values()) {
+        if (group.length <= 1) continue;
+        group.sort((a, b) => {
+          const aPend = a.estadoResolucion === 'pendiente' ? 1 : 0;
+          const bPend = b.estadoResolucion === 'pendiente' ? 1 : 0;
+          if (aPend !== bPend) return bPend - aPend;
+          const aDate = typeof a.fechaDeteccion === 'string' ? a.fechaDeteccion : '';
+          const bDate = typeof b.fechaDeteccion === 'string' ? b.fechaDeteccion : '';
+          return bDate.localeCompare(aDate);
+        });
+        for (let i = 1; i < group.length; i++) {
+          const dupKey = group[i].idConflicto;
+          if (typeof dupKey === 'string') {
+            await conflictsTable.delete(dupKey);
+          }
+        }
+      }
+
+      // 2. Garantizar `localNumericId` estable en todas las tablas de entidades de negocio
+      const entityTables = [
+        'ranches',
+        'cattle',
+        'weighings',
+        'healthRecords',
+        'treatments',
+        'feedingRecords',
+        'reproductionRecords',
+        'lots',
+        'movements',
+        'genealogy',
+        'alerts'
+      ];
+      for (const tableName of entityTables) {
+        const table = tx.table<Record<string, unknown>, string>(tableName);
+        await table.toCollection().modify((row) => {
+          if (
+            typeof row.id === 'string' &&
+            (typeof row.localNumericId !== 'number' || !Number.isFinite(row.localNumericId))
+          ) {
+            row.localNumericId = computeStableNegativeId(row.id);
+          }
+        });
+      }
+
+      // 3. Normalizar metadatos faltantes en `outbox` sin eliminar jamás operaciones no confirmadas
+      const outboxTable = tx.table<Record<string, unknown>, string>('outbox');
+      await outboxTable.toCollection().modify((raw) => {
+        if (raw.idRancho === undefined) {
+          const payload =
+            raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+              ? (raw.payload as Record<string, unknown>)
+              : null;
+          const candidateRanch = payload?.idRancho ?? payload?.ranchId;
+          raw.idRancho = typeof candidateRanch === 'string' && candidateRanch.trim() ? candidateRanch.trim() : null;
+        }
+        if (raw.requiereIntervencion === undefined) {
+          raw.requiereIntervencion = raw.estado === 'conflict' || raw.estado === 'failed';
+        }
+        if (raw.reintentosAgotados === undefined) {
+          raw.reintentosAgotados = false;
+        }
+      });
+    });
+
+  db.version(10).stores({}).upgrade(async (tx) => {
+    await tx.table<LocalWeighing, string>('weighings').toCollection().modify((row) => {
+      const amount = classifyStoredWeighing(row, row.origenPesaje, row.fuenteBascula, row.observaciones);
+      delete row.peso;
+      delete row.pesoEstimadoKg;
+      delete row.pesoOrigenNoConfirmadoKg;
+      Object.assign(row, amount);
+    });
+  });
+
+  db.version(11).stores({
+    pastures: 'id, localNumericId, remoteId, ranchId, estado, syncStatus, updatedAt',
+    cattle: 'id, localNumericId, remoteId, ranchId, arete, areteSiniiga, loteId, potreroId, estado, syncStatus, updatedAt, createdAt'
+  });
 }

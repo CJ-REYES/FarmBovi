@@ -5,6 +5,7 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
+import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
@@ -82,7 +83,7 @@ function mapBackendAnimalToLocalSynced(
 ): LocalCattle {
   const now = new Date().toISOString();
   const id = existing?.id || remote.idAnimal;
-  const arete = remote.arete?.trim() || existing?.arete || existing?.areteSiniiga || '';
+  const arete = normalizeEarTag(remote.arete) || existing?.arete || existing?.areteSiniiga || '';
   const sexo = remote.sexo?.trim() || existing?.sexo || 'Hembra';
   return {
     id,
@@ -98,10 +99,12 @@ function mapBackendAnimalToLocalSynced(
     fechaNacimiento: remote.fechaNacimiento ?? existing?.fechaNacimiento,
     fechaIngreso: remote.fechaIngreso || existing?.fechaIngreso || now.slice(0, 10),
     procedencia: remote.procedencia?.trim() || existing?.procedencia || 'Propio',
+    procedenciaDetalle: remote.procedenciaDetalle ?? null,
     estado: remote.estado?.trim() || existing?.estado || 'Activo',
     fechaSalida: remote.fechaSalida ?? null,
     observaciones: remote.observaciones ?? null,
     loteId: remote.idLote ?? undefined,
+    potreroId: remote.idPotrero === null ? undefined : remote.idPotrero ?? existing?.potreroId,
     createdAt: remote.creadoEn || existing?.createdAt || now,
     updatedAt: now,
     syncStatus: 'synced',
@@ -146,7 +149,7 @@ function mapLocalLotToOption(lot: LocalLot): LotOption {
 function normalizeFechaForBackend(rawFecha: string): string {
   const trimmed = rawFecha.trim();
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
-    return `${trimmed}:00`;
+    return new Date(trimmed).toISOString();
   }
   return trimmed;
 }
@@ -165,8 +168,11 @@ function mapBackendMovementToLocal(
     remoteId: remote.idMovimiento,
     ranchId: ranchId || existing?.ranchId,
     cattleId: remote.idAnimal,
-    origenLotId: remote.idLoteOrigen ?? undefined,
-    destinoLotId: remote.idLoteDestino ?? undefined,
+    origenLotId: remote.idLoteOrigen,
+    destinoLotId: remote.idLoteDestino,
+    esTransicionAplicada: remote.esTransicionAplicada,
+    origenPotreroId: remote.idPotreroOrigen ?? undefined,
+    destinoPotreroId: remote.idPotreroDestino ?? undefined,
     tipo: normalizeMovementType(remote.tipo),
     origenExterno: remote.origenExterno ?? undefined,
     destinoExterno: remote.destinoExterno ?? undefined,
@@ -195,8 +201,11 @@ export const MovementService = {
       remoteId: local.remoteId,
       idRancho: local.ranchId || '',
       idAnimal: local.cattleId,
-      idLoteOrigen: local.origenLotId ?? null,
-      idLoteDestino: local.destinoLotId ?? null,
+      idLoteOrigen: local.origenLotId,
+      idLoteDestino: local.destinoLotId,
+      esTransicionAplicada: local.esTransicionAplicada,
+      idPotreroOrigen: local.origenPotreroId ?? null,
+      idPotreroDestino: local.destinoPotreroId ?? null,
       tipo: normalizeMovementType(local.tipo),
       fecha: local.fecha,
       origenExterno: local.origenExterno ?? null,
@@ -265,13 +274,14 @@ export const MovementService = {
           }
         }
 
-        const upserts: LocalMovement[] = [];
-        for (const remote of remoteItems) {
-          const existing = await MovementRepository.resolveByIdentifier(remote.idMovimiento);
-          upserts.push(
-            mapBackendMovementToLocal(remote, ranchByAnimalId.get(remote.idAnimal), existing)
-          );
-        }
+        const existingMovements = await MovementRepository.getIdentifierMap(true);
+        const upserts: LocalMovement[] = remoteItems.map((remote) =>
+          mapBackendMovementToLocal(
+            remote,
+            ranchByAnimalId.get(remote.idAnimal),
+            existingMovements.get(remote.idMovimiento)
+          )
+        );
         if (upserts.length > 0) {
           await MovementRepository.upsertFromServer(upserts);
         }
@@ -376,11 +386,11 @@ export const MovementService = {
 
     const ops = await OutboxRepository.getByEntity('movements', idEntidad);
     const latestOp = ops[ops.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return { synced: true };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -389,12 +399,21 @@ export const MovementService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'El movimiento se guardó localmente, pero el servidor reportó un error al sincronizarlo.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El movimiento se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 
@@ -448,8 +467,8 @@ export const MovementService = {
       ranchId: animal.idRancho,
       tipo: finalInput.tipo,
       fecha: finalInput.fecha,
-      origenLotId: finalInput.idLoteOrigen ?? undefined,
-      destinoLotId: finalInput.idLoteDestino ?? undefined,
+      origenLotId: finalInput.idLoteOrigen,
+      destinoLotId: finalInput.idLoteDestino,
       origenExterno: finalInput.origenExterno ?? undefined,
       destinoExterno: finalInput.destinoExterno ?? undefined,
       motivo: finalInput.motivo ?? '',
@@ -473,10 +492,16 @@ export const MovementService = {
       throw new Error('El movimiento que intentas editar no existe o fue desactivado.');
     }
 
-    // Regla del Backend (`SincronizacionController` AllowedUpdateProperties): IdAnimal es inmutable en edición.
+    if (existing.esTransicionAplicada !== false) {
+      throw new Error('El historial aplicado o de origen incierto se conserva en el expediente.');
+    }
+
     const normalized = normalizeMovementInput({
       ...rawInput,
-      idAnimal: existing.cattleId
+      idAnimal: existing.cattleId,
+      tipo: normalizeMovementType(existing.tipo),
+      idLoteOrigen: existing.origenLotId ?? null,
+      idLoteDestino: existing.destinoLotId ?? null
     });
 
     const { animals, lots } = await this.loadContextData();
@@ -504,8 +529,8 @@ export const MovementService = {
       {
         cattleId: existing.cattleId,
         ranchId: existing.ranchId,
-        origenLotId: finalInput.idLoteOrigen ?? undefined,
-        destinoLotId: finalInput.idLoteDestino ?? undefined,
+        origenLotId: finalInput.idLoteOrigen,
+        destinoLotId: finalInput.idLoteDestino,
         tipo: finalInput.tipo,
         origenExterno: finalInput.origenExterno ?? undefined,
         destinoExterno: finalInput.destinoExterno ?? undefined,
@@ -534,6 +559,10 @@ export const MovementService = {
     const existing = await MovementRepository.resolveByIdentifier(id);
     if (!existing) {
       throw new Error('El movimiento no fue encontrado.');
+    }
+
+    if (existing.esTransicionAplicada !== false) {
+      throw new Error('El historial aplicado o de origen incierto se conserva en el expediente.');
     }
 
     await MovementRepository.softDelete(existing.id, {
@@ -592,6 +621,7 @@ export const MovementService = {
       idAnimal: input.idAnimal,
       idRanchoDestino: input.idRanchoDestino,
       idLoteDestino: input.idLoteDestino || null,
+      idPotreroDestino: input.idPotreroDestino || null,
       fecha: input.fecha ? normalizeFechaForBackend(input.fecha) : undefined,
       motivo: input.motivo?.trim() || null
     };
@@ -625,6 +655,7 @@ export const MovementService = {
         input.modoLote === 'ReubicarAnimalesEnLoteDestino'
           ? input.idLoteDestino || null
           : null,
+      idPotreroDestino: input.idPotreroDestino || null,
       fecha: input.fecha ? normalizeFechaForBackend(input.fecha) : undefined,
       motivo: input.motivo?.trim() || null
     };

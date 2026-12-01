@@ -37,6 +37,8 @@ interface AncestorCardProps {
   animal: Cattle | null;
   emptyLabel: string;
   compact?: boolean;
+  source?: string | null;
+  notes?: string | null;
   onSelectAnimal: (animalId: string) => void;
 }
 
@@ -46,6 +48,8 @@ function AncestorCard({
   animal,
   emptyLabel,
   compact = false,
+  source,
+  notes,
   onSelectAnimal
 }: AncestorCardProps) {
   if (!animal) {
@@ -89,6 +93,8 @@ function AncestorCard({
       <p className="text-[12px] text-brand-slate/70 truncate">
         {animal.raza} · {formatBirthDate(animal.fechaNacimiento)}
       </p>
+      {source && <span className="block break-words text-[12px]">Fuente: {source}</span>}
+      {notes && <span className="block break-words text-[12px] text-brand-slate/70">{notes}</span>}
       <span className="inline-block mt-1.5 text-[11px] font-semibold text-brand-primary/80 group-hover:underline">
         Ver árbol →
       </span>
@@ -124,6 +130,10 @@ export default function GenealogyTreeView({
     abueloPaterno || abuelaPaterna || abueloMaterno || abuelaMaterna
   );
   const deeperAncestors = ancestros.filter((a) => a.generacion >= 3);
+  const ancestorDocument = (childId: string | undefined, role: 'Padre' | 'Madre') => {
+    const link = ancestros.find((entry) => entry.idHijo === childId && entry.vinculo === role);
+    return { source: link?.fuente, notes: link?.observaciones };
+  };
   const deeperDescendants = descendientesMultigeneracion.filter((d) => d.generacion >= 2);
 
   return (
@@ -232,6 +242,8 @@ export default function GenealogyTreeView({
                   </span>
                   <span className="font-bold text-brand-forest">{anc.animal.arete}</span>
                   <span className="text-brand-slate/70 ml-1">· {anc.animal.raza}</span>
+                  {anc.fuente && <span className="block break-words">Fuente: {anc.fuente}</span>}
+                  {anc.observaciones && <span className="block break-words text-brand-slate/70">{anc.observaciones}</span>}
                 </button>
               ))}
             </div>
@@ -249,6 +261,7 @@ export default function GenealogyTreeView({
                 roleLabel="Abuelo Paterno"
                 accentClass="border-t-sky-400"
                 animal={abueloPaterno}
+                {...ancestorDocument(padre?.id, 'Padre')}
                 emptyLabel="Sin registrar"
                 compact
                 onSelectAnimal={onSelectAnimal}
@@ -257,6 +270,7 @@ export default function GenealogyTreeView({
                 roleLabel="Abuela Paterna"
                 accentClass="border-t-pink-400"
                 animal={abuelaPaterna}
+                {...ancestorDocument(padre?.id, 'Madre')}
                 emptyLabel="Sin registrar"
                 compact
                 onSelectAnimal={onSelectAnimal}
@@ -265,6 +279,7 @@ export default function GenealogyTreeView({
                 roleLabel="Abuelo Materno"
                 accentClass="border-t-sky-400"
                 animal={abueloMaterno}
+                {...ancestorDocument(madre?.id, 'Padre')}
                 emptyLabel="Sin registrar"
                 compact
                 onSelectAnimal={onSelectAnimal}
@@ -273,6 +288,7 @@ export default function GenealogyTreeView({
                 roleLabel="Abuela Materna"
                 accentClass="border-t-pink-400"
                 animal={abuelaMaterna}
+                {...ancestorDocument(madre?.id, 'Madre')}
                 emptyLabel="Sin registrar"
                 compact
                 onSelectAnimal={onSelectAnimal}
@@ -297,6 +313,8 @@ export default function GenealogyTreeView({
               roleLabel="Padre (Semental)"
               accentClass="border-t-sky-600"
               animal={padre}
+              source={record?.fuentePadre}
+              notes={record?.observacionesPadre}
               emptyLabel="Padre no registrado"
               onSelectAnimal={onSelectAnimal}
             />
@@ -304,6 +322,8 @@ export default function GenealogyTreeView({
               roleLabel="Madre (Vientre)"
               accentClass="border-t-pink-600"
               animal={madre}
+              source={record?.fuenteMadre}
+              notes={record?.observacionesMadre}
               emptyLabel="Madre no registrada"
               onSelectAnimal={onSelectAnimal}
             />

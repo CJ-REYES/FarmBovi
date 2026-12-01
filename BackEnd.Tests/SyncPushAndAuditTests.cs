@@ -117,10 +117,22 @@ public sealed class SyncPushAndAuditTests
     }
 
     [Fact]
-    public void SincronizacionController_NoDuplicaEndpointPullDeAngel()
+    public void SincronizacionController_UnificaPushPullReconciliacionYAuditoriaSinControladorDuplicado()
     {
+        var syncControllers = typeof(SincronizacionController).Assembly.GetTypes()
+            .Where(t => typeof(ControllerBase).IsAssignableFrom(t) &&
+                        t.GetCustomAttributes<RouteAttribute>().Any(r =>
+                            string.Equals(r.Template, "api/sync", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        Assert.Single(syncControllers);
+        Assert.Equal(typeof(SincronizacionController), syncControllers[0]);
+
         var methods = typeof(SincronizacionController).GetMethods(BindingFlags.Public | BindingFlags.Instance);
-        Assert.DoesNotContain(methods, m => m.Name.Contains("Cambios", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.RecibirOperacion));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.ObtenerOperacion));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.GetCambios));
+        Assert.Contains(methods, m => m.Name == nameof(SincronizacionController.ObtenerAuditoria));
     }
 
     [Fact]
@@ -317,7 +329,20 @@ public sealed class SyncPushAndAuditTests
             }, default);
             Assert.IsType<CreatedAtActionResult>(created);
 
-            // Actualización v1 -> v2 con intento malicioso de cambiar IdRancho e IdAutor
+            var invalidStatus = await sync.RecibirOperacion(new OperacionSyncRequest
+            {
+                IdOperacion = Guid.NewGuid(),
+                IdRancho = ranchoA,
+                IdDispositivo = "dev-1",
+                Entidad = "Animal",
+                IdRegistro = animalId,
+                Operacion = "Actualizar",
+                VersionBase = 1,
+                Payload = JsonSerializer.SerializeToElement(new { estado = "Cuarentena" })
+            }, default);
+            Assert.IsType<BadRequestObjectResult>(invalidStatus);
+
+            // Actualización v1 -> v2 con campos de auditoría que solo controla el servidor.
             var updated = await sync.RecibirOperacion(new OperacionSyncRequest
             {
                 IdOperacion = Guid.NewGuid(),
@@ -333,7 +358,7 @@ public sealed class SyncPushAndAuditTests
                     idAutor = userB,
                     versionRegistro = 999,
                     raza = "Nelore",
-                    estado = "Cuarentena"
+                    estado = "Baja"
                 })
             }, default);
             Assert.IsType<OkObjectResult>(updated);
@@ -390,8 +415,8 @@ public sealed class SyncPushAndAuditTests
                 Payload = JsonSerializer.SerializeToElement(new { raza = "Intruso" })
             }, default);
 
-            var forbidden = Assert.IsType<ObjectResult>(crossRanch);
-            Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+            var unavailable = Assert.IsType<NotFoundObjectResult>(crossRanch);
+            Assert.Equal(StatusCodes.Status404NotFound, unavailable.StatusCode);
         }
     }
 
@@ -516,7 +541,7 @@ public sealed class SyncPushAndAuditTests
                 entidad = "Animal",
                 idRegistro = animalId,
                 operacion = "Crear",
-                datos = new { arete = "HTTP-1", raza = "Angus", sexo = "Macho", procedencia = "Propio", estado = "Activo" }
+                payload = new { arete = "HTTP-1", raza = "Angus", sexo = "Macho", procedencia = "Propio", estado = "Activo" }
             };
 
             var res1 = await client.PostAsJsonAsync("api/sync/operaciones", req);
@@ -527,9 +552,12 @@ public sealed class SyncPushAndAuditTests
             var body2 = await res2.Content.ReadFromJsonAsync<OperacionSyncResponse>();
             Assert.True(body2!.DuplicadoIgnorado);
 
-            var audit = await client.GetFromJsonAsync<List<CambioServidor>>($"api/sync/auditoria?idRancho={ranchoId}&entidad=Animal");
+            var audit = await client.GetFromJsonAsync<AuditoriaSyncResponse>($"api/sync/auditoria?idRancho={ranchoId}&entidad=Animal");
             Assert.NotNull(audit);
-            Assert.Single(audit!);
+            Assert.Equal(ranchoId, audit!.IdRancho);
+            Assert.Single(audit.Cambios);
+            Assert.False(audit.HayMasPaginas);
+            Assert.False(string.IsNullOrWhiteSpace(audit.SiguienteCursorOpaco));
         }
         finally
         {

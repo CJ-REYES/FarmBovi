@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -177,7 +178,7 @@ export default function FeedingPage() {
       }
       if (rec.idLote) {
         const lot = lotById.get(rec.idLote);
-        return lot ? lot.nombre : `Potrero ${rec.idLote.slice(0, 8)}…`;
+        return lot ? lot.nombre : `Lote ${rec.idLote.slice(0, 8)}…`;
       }
       return 'Sin destino';
     },
@@ -420,7 +421,7 @@ export default function FeedingPage() {
         </div>
         <div className="bg-surface-white border border-border-light rounded-xl p-4 shadow-sm">
           <p className="text-[11px] font-bold text-brand-slate/55 uppercase tracking-wider">
-            Por Potrero / Lote
+            Por Lote
           </p>
           <p className="text-2xl font-bold text-brand-primary mt-1">{stats.porLote}</p>
         </div>
@@ -469,19 +470,25 @@ export default function FeedingPage() {
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
               <option value="todos">Destino: Todos</option>
-              <option value="lote">Por Potrero / Lote</option>
+              <option value="lote">Por Lote</option>
               <option value="animal">Por Animal</option>
             </select>
           </div>
 
           <div className="md:col-span-2">
             <select
-              aria-label="Filtrar por potrero"
+              aria-label="Filtrar por lote"
               value={lotFilter}
-              onChange={(e) => setLotFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLotFilter(next);
+                if (next !== 'todos') {
+                  setAnimalFilter('todos');
+                }
+              }}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
-              <option value="todos">Potrero: Todos</option>
+              <option value="todos">Lote: Todos</option>
               {lots.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.nombre}
@@ -494,7 +501,13 @@ export default function FeedingPage() {
             <select
               aria-label="Filtrar por animal"
               value={animalFilter}
-              onChange={(e) => setAnimalFilter(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setAnimalFilter(next);
+                if (next !== 'todos') {
+                  setLotFilter('todos');
+                }
+              }}
               className="w-full min-h-[42px] px-3 bg-surface-app border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
             >
               <option value="todos">Animal: Todos</option>
@@ -537,6 +550,15 @@ export default function FeedingPage() {
       </div>
 
       {/* Historial + Panel de detalle */}
+      {error && records.length > 0 && (
+        <div
+          role="alert"
+          className="bg-status-error/10 border border-status-error/25 rounded-xl p-3.5 text-status-error text-[13px] flex items-center gap-2"
+        >
+          <AlertCircle size={16} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className={selectedRecord ? 'lg:col-span-8' : 'lg:col-span-12'}>
           {error && records.length === 0 ? (
@@ -560,7 +582,7 @@ export default function FeedingPage() {
                 message={
                   hasActiveFilters
                     ? 'Ningún registro coincide con tu búsqueda o filtros actuales.'
-                    : 'Registra el primer suministro de alimento por potrero/lote o por animal individual.'
+                    : 'Registra el primer suministro de alimento por lote o por animal individual.'
                 }
                 icon={Wheat}
                 actionLabel={hasActiveFilters ? 'Limpiar filtros' : 'Registrar Alimentación'}
@@ -591,6 +613,11 @@ export default function FeedingPage() {
                     >
                       {rec.alimento}
                     </button>
+                    {rec.deletedAt && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                        Desactivado
+                      </span>
+                    )}
                     {renderSyncBadge(rec.syncStatus)}
                   </div>
                   <p className="text-[12px] text-brand-slate/65">{rec.racion}</p>
@@ -669,7 +696,7 @@ export default function FeedingPage() {
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-primary/10 text-brand-primary">
-                  {selectedRecord.targetType === 'animal' ? 'Animal individual' : 'Potrero / Lote'}
+                  {selectedRecord.targetType === 'animal' ? 'Animal individual' : 'Lote'}
                 </span>
                 {renderSyncBadge(selectedRecord.syncStatus)}
               </div>
@@ -785,12 +812,9 @@ export default function FeedingPage() {
 
       {/* Modal Desactivar */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-feeding-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-feeding-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -848,7 +872,7 @@ export default function FeedingPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

@@ -35,7 +35,7 @@ public sealed class GenealogiaSyncPushPullTests
         ControllerContext = CreateUserContext(userId)
     };
 
-    private static SyncController PullController(FarmDbContext db, Guid userId) => new(db)
+    private static SincronizacionController PullController(FarmDbContext db, Guid userId) => new(db)
     {
         ControllerContext = CreateUserContext(userId)
     };
@@ -103,6 +103,50 @@ public sealed class GenealogiaSyncPushPullTests
         return new WorldSeed(userA, userADeviceB, userB, ranchA, ranchB, grandpaA, fatherA, motherA, calfA, animalB, fatherB);
     }
 
+    [MySqlIntegrationFact]
+    public async Task DocumentacionPorVinculo_SeConservaEnSqlYPullDesdeOtraCuenta()
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("genealogia_docs");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            var w = await SeedWorldAsync(db);
+            var id = Guid.NewGuid();
+            var push = PushController(db, w.UserA);
+            var created = await push.RecibirOperacion(new OperacionSyncRequest
+            {
+                IdOperacion = Guid.NewGuid(), IdRancho = w.RanchA, IdDispositivo = "gene-docs-a",
+                Entidad = "GenealogiaAnimal", IdRegistro = id, Operacion = "Crear",
+                Payload = JsonSerializer.SerializeToElement(new
+                {
+                    idAnimal = w.CalfA, idPadre = w.FatherA, idMadre = w.MotherA,
+                    observaciones = "Nota general histórica",
+                    fuentePadre = " Acta paterna 01 ", observacionesPadre = "Identificador paterno",
+                    fuenteMadre = "Acta materna 02", observacionesMadre = "Identificador materno"
+                })
+            }, CancellationToken.None);
+            Assert.IsType<CreatedAtActionResult>(created);
+
+            await using var separateSession = MySqlTestHelper.CreateContext(connection);
+            var item = Assert.Single(await separateSession.GenealogiasAnimales.AsNoTracking().ToListAsync());
+            var stored = JsonSerializer.SerializeToElement(item, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.True(stored.TryGetProperty("fuentePadre", out var fatherSource), "Falta la fuente individual en SQL.");
+            Assert.Equal("Acta paterna 01", fatherSource.GetString());
+            Assert.Equal("Acta materna 02", stored.GetProperty("fuenteMadre").GetString());
+            Assert.Equal("Nota general histórica", stored.GetProperty("observaciones").GetString());
+
+            var pull = PullController(separateSession, w.UserADeviceB);
+            var change = Assert.Single(OkPull(await pull.GetCambios("genealogy", w.RanchA, null, 10)).Cambios);
+            Assert.Equal("Identificador paterno", change.Datos!.Value.GetProperty("observacionesPadre").GetString());
+            Assert.Equal("Identificador materno", change.Datos.Value.GetProperty("observacionesMadre").GetString());
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+        }
+    }
+
     [Fact]
     public async Task PushIdempotenteYActualizacionYEliminacion_PullPaginadoEnOtroDispositivo()
     {
@@ -122,7 +166,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = genId,
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idGenealogia = genId,
                 idAnimal = w.CalfA,
@@ -158,7 +202,7 @@ public sealed class GenealogiaSyncPushPullTests
             IdRegistro = genId,
             Operacion = "Actualizar",
             VersionBase = 1,
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idPadre = w.FatherA,
                 idMadre = w.MotherA,
@@ -178,13 +222,13 @@ public sealed class GenealogiaSyncPushPullTests
             IdRegistro = genId,
             Operacion = "Eliminar",
             VersionBase = 2,
-            Datos = JsonSerializer.SerializeToElement(new { idGenealogia = genId })
+            Payload = JsonSerializer.SerializeToElement(new { idGenealogia = genId })
         }, CancellationToken.None);
         var delOk = Assert.IsType<OkObjectResult>(delRes);
         Assert.Equal(3L, Assert.IsType<OperacionSyncResponse>(delOk.Value).Version);
 
         // 5. Dispositivo B hace Pull paginado (limite=1) -> recibe v1, v2 y DELETE v3 en orden determinista
-        var p1 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, null, null, null, 1));
+        var p1 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, null, 1));
         Assert.Equal("genealogy", p1.Entidad);
         Assert.True(p1.HayMasPaginas);
         var c1 = Assert.Single(p1.Cambios);
@@ -196,7 +240,7 @@ public sealed class GenealogiaSyncPushPullTests
         Assert.Equal(w.FatherA, c1.Datos.Value.GetProperty("idPadre").GetGuid());
         Assert.Equal("Alta offline", c1.Datos.Value.GetProperty("observaciones").GetString());
 
-        var p2 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, null, null, p1.SiguienteCursorOpaco, 1));
+        var p2 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, p1.SiguienteCursorOpaco, 1));
         Assert.True(p2.HayMasPaginas);
         var c2 = Assert.Single(p2.Cambios);
         Assert.Equal("UPSERT", c2.Operacion);
@@ -204,7 +248,7 @@ public sealed class GenealogiaSyncPushPullTests
         Assert.Equal(w.MotherA, c2.Datos!.Value.GetProperty("idMadre").GetGuid());
         Assert.Equal(JsonValueKind.Null, c2.Datos.Value.GetProperty("observaciones").ValueKind);
 
-        var p3 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, null, null, p2.SiguienteCursorOpaco, 1));
+        var p3 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, p2.SiguienteCursorOpaco, 1));
         Assert.False(p3.HayMasPaginas);
         var c3 = Assert.Single(p3.Cambios);
         Assert.Equal("DELETE", c3.Operacion);
@@ -213,7 +257,7 @@ public sealed class GenealogiaSyncPushPullTests
         Assert.Null(c3.Datos);
 
         // Pull posterior sin cambios conserva el cursor
-        var p4 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, null, null, p3.SiguienteCursorOpaco, 1));
+        var p4 = OkPull(await pullB.GetCambios("genealogy", w.RanchA, p3.SiguienteCursorOpaco, 1));
         Assert.Empty(p4.Cambios);
         Assert.Equal(p3.SiguienteCursorOpaco, p4.SiguienteCursorOpaco);
     }
@@ -237,7 +281,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = genId,
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idGenealogia = genId,
                 idAnimal = w.CalfA,
@@ -256,7 +300,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idAnimal = w.CalfA,
                 idPadre = w.FatherA,
@@ -276,7 +320,7 @@ public sealed class GenealogiaSyncPushPullTests
             IdRegistro = genId,
             Operacion = "Actualizar",
             VersionBase = 1,
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idPadre = w.FatherA,
                 idMadre = w.MotherA,
@@ -295,7 +339,7 @@ public sealed class GenealogiaSyncPushPullTests
             IdRegistro = genId,
             Operacion = "Actualizar",
             VersionBase = 1,
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idPadre = w.FatherA,
                 observaciones = "Editado por A offline"
@@ -335,7 +379,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new { idAnimal = w.FatherA, idPadre = w.GrandpaA })
+            Payload = JsonSerializer.SerializeToElement(new { idAnimal = w.FatherA, idPadre = w.GrandpaA })
         }, CancellationToken.None));
 
         Assert.IsType<CreatedAtActionResult>(await pushA.RecibirOperacion(new OperacionSyncRequest
@@ -346,7 +390,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new { idAnimal = w.CalfA, idPadre = w.FatherA })
+            Payload = JsonSerializer.SerializeToElement(new { idAnimal = w.CalfA, idPadre = w.FatherA })
         }, CancellationToken.None));
 
         // Intentar asignar Calf como padre de Grandpa -> ciclo genealógico -> 400 BadRequest
@@ -358,7 +402,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.CalfA })
+            Payload = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.CalfA })
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(cycleRes);
 
@@ -371,7 +415,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.GrandpaA })
+            Payload = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.GrandpaA })
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(selfRes);
 
@@ -384,7 +428,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.MotherA })
+            Payload = JsonSerializer.SerializeToElement(new { idAnimal = w.GrandpaA, idPadre = w.MotherA })
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(badSexRes);
     }
@@ -404,7 +448,7 @@ public sealed class GenealogiaSyncPushPullTests
             Entidad = "GenealogiaAnimal",
             IdRegistro = Guid.NewGuid(),
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idAnimal = w.CalfA,
                 idPadre = w.FatherB
@@ -413,10 +457,11 @@ public sealed class GenealogiaSyncPushPullTests
         var forbidPush = Assert.IsType<ObjectResult>(crossParentPush);
         Assert.Equal(StatusCodes.Status403Forbidden, forbidPush.StatusCode);
 
-        // 2. Usuario B intenta Pull de Rancho A -> 403 Forbid
+        // 2. Usuario B intenta Pull de Rancho A -> 403 Forbidden ProblemDetails
         var forbidPull = await PullController(db, w.UserB)
-            .GetCambios("genealogy", w.RanchA, null, null, null, 10);
-        Assert.IsType<ForbidResult>(forbidPull.Result);
+            .GetCambios("genealogy", w.RanchA, null, 10);
+        var forbidPullObj = Assert.IsType<ObjectResult>(forbidPull.Result);
+        Assert.Equal(StatusCodes.Status403Forbidden, forbidPullObj.StatusCode);
 
         // 3. Cambio anómalo en log de Rancho A con padre de Rancho B -> 422 REFERENCIA_INEXISTENTE sin avanzar cursor
         var badId = Guid.NewGuid();
@@ -439,7 +484,7 @@ public sealed class GenealogiaSyncPushPullTests
         await db.SaveChangesAsync();
 
         var blocked = await PullController(db, w.UserA)
-            .GetCambios("genealogy", w.RanchA, null, null, null, 10);
+            .GetCambios("genealogy", w.RanchA, null, 10);
         var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(blocked.Result);
         var error = Assert.IsType<PullErrorResponse>(unprocessable.Value);
         Assert.Equal("REFERENCIA_INEXISTENTE", error.Codigo);

@@ -34,6 +34,10 @@
 }
 
 @layer base {
+  html {
+    overflow: hidden;
+  }
+
   body {
     @apply bg-surface-app font-sans text-brand-slate antialiased overflow-hidden;
   }
@@ -44,19 +48,115 @@
   }
 }
 
-/* Adaptaciones PWA multidispositivo y accesibilidad */
-.app-viewport-shell {
-  min-height: 100vh;
-  min-height: 100dvh;
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+/* La PWA dibuja debajo de la interfaz del sistema, pero sus controles deben
+   quedar dentro de las áreas seguras en ambas orientaciones. */
+:root {
+  --app-viewport-height: 100vh;
+  --safe-area-top: env(safe-area-inset-top, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
+  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+}
+
+@supports (height: 100dvh) {
+  :root {
+    --app-viewport-height: 100dvh;
+  }
+}
+
+.app-shell-viewport,
+.app-page-viewport {
+  height: var(--keyboard-viewport-height, var(--app-viewport-height));
+  position: relative;
+  top: var(--keyboard-viewport-top, 0px);
+}
+
+.app-shell-viewport {
+  background: var(--color-brand-forest);
+  padding: 0 var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+}
+
+/* Las cabeceras reservan el inset superior una vez, dentro de su fondo. */
+.app-safe-header {
+  padding-top: var(--safe-area-top);
+}
+
+.app-topbar {
+  min-height: calc(4rem + var(--safe-area-top));
+}
+
+.app-skip-link:focus {
+  top: var(--safe-area-top);
+}
+
+.app-navigation-drawer {
+  top: calc(var(--keyboard-viewport-top, 0px) + var(--safe-area-top));
+  left: var(--safe-area-left);
+  height: calc(var(--keyboard-viewport-height, var(--app-viewport-height)) - var(--safe-area-top) - var(--safe-area-bottom));
+  max-width: calc(100% - var(--safe-area-left) - var(--safe-area-right));
+}
+
+.app-navigation-drawer > aside {
+  max-width: 100%;
+}
+
+@media (min-width: 64rem) {
+  .app-navigation-drawer {
+    height: 100%;
+    padding-top: var(--safe-area-top);
+    background: var(--color-surface-white);
+  }
+}
+
+.app-page-viewport {
+  border: solid var(--color-brand-forest);
+  border-width: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left);
+}
+
+.app-public-viewport {
+  border-top-width: 0;
+}
+
+.app-modal-overlay {
+  inset: var(--keyboard-viewport-top, 0px) 0 auto;
+  height: var(--keyboard-viewport-height, var(--app-viewport-height));
+  padding:
+    max(1rem, var(--safe-area-top)) max(1rem, var(--safe-area-right))
+    max(1rem, var(--safe-area-bottom)) max(1rem, var(--safe-area-left));
+}
+
+.app-modal-overlay > :first-child {
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.app-pwa-notices {
+  margin-bottom: 0.75rem;
+}
+
+.app-pwa-notices:empty {
+  display: none;
+}
+
+/* Los avisos comparten el scroll con el contenido para dejar libres sus acciones. */
+@media (width < 64rem), (any-pointer: coarse) {
+  .app-pwa-notices {
+    max-width: none;
+    padding-inline: 0;
+  }
 }
 
 input:focus,
 select:focus,
 textarea:focus {
-  scroll-margin-bottom: 120px;
+  scroll-margin-block: 1rem;
+}
+
+@media (any-pointer: coarse) {
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+    font-size: max(1em, 16px);
+  }
 }
 
 :focus-visible {
@@ -168,4 +268,18 @@ textarea:focus {
 
 .fb-anim-pulse-ring {
   animation: fb-pulse-ring 2.4s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+/* Optimización de listas largas en móviles: omite layout/paint fuera del viewport */
+.perf-list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+/* Reducir gasto continuo de GPU y batería en teléfonos táctiles de pantalla pequeña */
+@media (max-width: 767px) and (pointer: coarse) {
+  .fb-anim-float,
+  .fb-anim-pulse-ring {
+    animation: none;
+  }
 }

@@ -587,7 +587,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         // 5. Aislamiento estricto por rancho: usuario de Rancho B no puede consultar, modificar, eliminar ni referenciar animales/IDs de Rancho A
         await AssertProblemAsync(
             await clientB.GetAsync($"/api/eventos-reproductivos/{eventIdA}"),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         await AssertProblemAsync(
             await clientB.GetAsync($"/api/eventos-reproductivos?idRancho={_ranchA}"),
@@ -624,7 +624,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                 tipo = "Detección de celo",
                 fecha = "2024-06-20T08:00:00Z"
             }),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.Conflict);
 
         await AssertProblemAsync(
             await clientB.PutAsJsonAsync($"/api/eventos-reproductivos/{eventIdA}", new
@@ -634,11 +634,11 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
                 fecha = "2024-06-15T09:30:00Z",
                 versionRegistro = 1L
             }),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         await AssertProblemAsync(
             await clientB.DeleteAsync($"/api/eventos-reproductivos/{eventIdA}"),
-            HttpStatusCode.Forbidden);
+            HttpStatusCode.NotFound);
 
         // Listado general de Rancho B no expone registros de Rancho A
         var listB = await clientB.GetFromJsonAsync<List<EventoReproductivoResponseDto>>("/api/eventos-reproductivos");
@@ -729,7 +729,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             entidad = "EventoReproductivo",
             idRegistro = recordId,
             operacion = "Crear",
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -750,7 +750,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             entidad = "EventoReproductivo",
             idRegistro = recordId,
             operacion = "Crear",
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -799,7 +799,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
             idRegistro = recordId,
             operacion = "Actualizar",
             versionBase = 1L,
-            datos = new
+            payload = new
             {
                 idAnimal = _vacaA,
                 idSemental = _toroA,
@@ -824,7 +824,7 @@ public sealed class EventosReproductivosHttpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, pushDelete.StatusCode);
 
         var pull2Res = await clientA.GetAsync(
-            $"/api/sync/cambios?idRancho={_ranchA}&entidad=reproductionRecords&cursor={Uri.EscapeDataString(cursor1)}&limite=10");
+            $"/api/sync/cambios?idRancho={_ranchA}&entidad=reproductionRecords&cursorOpaco={Uri.EscapeDataString(cursor1)}&limite=10");
         Assert.Equal(HttpStatusCode.OK, pull2Res.StatusCode);
         var pull2 = await pull2Res.Content.ReadFromJsonAsync<CambiosPullResponse>();
         Assert.NotNull(pull2);

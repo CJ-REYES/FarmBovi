@@ -93,11 +93,15 @@ npm run preview
 
 URL indicada: `http://localhost:4173`.
 
-## Estado y limitaciones declaradas
+## Uso conectado y sin conexión
 
-Esta rama incluye Login JWT, endpoints de sincronización Push/Pull y persistencia de cambios en el backend. En el frontend, la cola local y los motores de sincronización requieren completar y validar la integración con el contrato real. BoviScale conserva su proxy de IA como pendiente.
+Inicia sesión online y activa un PIN local en Perfil para volver a abrir la PWA sin conexión. Las cuentas con una Passkey compatible con PRF pueden usarla para desbloquear los datos. GanaBivi cifra IndexedDB por cuenta y conserva en Outbox los cambios pendientes de confirmación. La sincronización reanuda los envíos al volver a primer plano o recuperar conectividad con una sesión autorizada. [Autenticación offline y cifrado](docs/12-seguridad-autenticacion-offline.md) · [Sincronización](docs/08-sincronizacion.md)
 
-Para el contrato de sincronización y el reparto de trabajo, consulta [08-contrato-sincronizacion.md](docs/08-contrato-sincronizacion.md) y [09-entrega-roberto.md](docs/09-entrega-roberto.md).
+Usa HTTPS confiable en el teléfono. El navegador exige un contexto seguro para cifrar los datos, instalar la PWA y abrir la cámara en vivo. «Seleccionar Fotografía» abre el selector de archivos del sistema. [Instalación y despliegue HTTPS](docs/28-pwa-first-instalacion-y-despliegue-https.md)
+
+HTTP y HTTPS tienen almacenes de navegador separados, incluso si usan la misma dirección. Antes de cambiar una instalación antigua de HTTP a HTTPS, confirma en el servidor las operaciones pendientes del perfil antiguo y conserva ese perfil para la recuperación de cualquier dato local sin confirmar.
+
+Un lote agrupa animales y un potrero indica su ubicación física. Los pesos medidos en báscula se registran por separado de las estimaciones de BoviScale Vision. La estimación depende de la API Python externa configurada en el backend .NET. [Datos y migraciones](docs/04-api-y-datos.md) · [BoviScale Vision](docs/09-boviscale.md)
 
 ## Índice
 
@@ -128,13 +132,13 @@ Desde la raíz:
 
 ```bash
 dotnet restore FarmBovi.sln --locked-mode
-dotnet build FarmBovi.sln --configuration Release --no-restore
+dotnet build FarmBovi.sln --configuration Release --no-restore -warnaserror
 ```
 
-`package-lock.json`, `packages.lock.json` y el manifiesto de herramientas fijan las dependencias. GitHub Actions ejecuta la compilación y las comprobaciones del frontend en cada push o pull request.
+`package-lock.json`, `packages.lock.json` y el manifiesto de herramientas fijan las dependencias. El workflow local de GitHub Actions incluye xUnit en ambos motores, migraciones, Chromium con frontend y API reales, auditoría de dependencias y escaneo de secretos. [Controles de CI](docs/18-pipeline-ci-quality-gates.md)
 
 ## Alcance actual
 
-El backend incluye usuarios, login JWT, autorización global y por rancho en los controladores CRUD y endpoints de sincronización para varios ranchos. La interfaz incluye motores offline; revisa las guías de sincronización y validación para conocer los límites de la integración actual.
+La API aplica autorización JWT y membresías por rancho en REST, multimedia y sincronización. GanaBivi se distribuye como PWA.
 
 Repositorio público: [CJ-REYES/FarmBovi](https://github.com/CJ-REYES/FarmBovi).

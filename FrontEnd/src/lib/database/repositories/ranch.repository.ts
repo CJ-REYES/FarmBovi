@@ -1,10 +1,9 @@
-import { db } from '../db';
 import { BaseTransactionalRepository } from './base-transactional.repository';
 import type { LocalRanch } from '../schema';
 
 class RanchTransactionalRepository extends BaseTransactionalRepository<LocalRanch> {
   constructor() {
-    super('ranches', db.ranches);
+    super('ranches');
   }
 
   async getActive(): Promise<LocalRanch[]> {

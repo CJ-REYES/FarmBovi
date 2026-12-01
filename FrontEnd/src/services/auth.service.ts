@@ -4,6 +4,7 @@ import {
   authApi,
   notifyAuthenticatedSessionEstablished,
   ranchesApi,
+  registerTokenRefreshHandler,
   registerUnauthorizedHandler,
   usuariosApi
 } from '../lib/api';
@@ -11,7 +12,17 @@ import {
   AuthTokenStore,
   isTokenOrExpiryExpired
 } from '../lib/auth-storage';
-import { DatabaseManager, db } from '../lib/database/db';
+import { DatabaseManager, db, LocalDatabaseLockedError } from '../lib/database/db';
+import {
+  getOnlineDomainKey, linkOnlineDomainKey, LocalStorageKeyRecoveryError, requireSecureStorage
+} from '../lib/security/domain-data-key';
+import { setAuthSessionContext } from '../lib/auth-session-context';
+import { MigrationService } from '../lib/database/migration-service';
+import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
+import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
+import { RanchRepository } from '../lib/database/repositories/ranch.repository';
+import { SyncMetadataRepository } from '../lib/database/repositories/sync-metadata.repository';
+import { sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import type { LocalRanch } from '../lib/database/schema';
 import {
   OfflineUnlockService,
@@ -31,29 +42,29 @@ import {
   type UsuarioResponseDto
 } from '../types/auth';
 import { SyncCrossTabLock } from './sync/sync-lock';
+import { getOrCreateDeviceId } from './sync/sync-http.client';
 import { SyncScheduler } from './sync/sync-scheduler';
 
 const SESSION_STORAGE_KEY = 'farmbovi_session_user';
-const LAST_ACTIVE_USER_KEY = 'farmbovi_last_user_id';
+const SESSION_ACTIVITY_PREFIX = 'farmbovi_session_activity:';
 const ACTIVE_RANCH_PREFIX = 'farmbovi_active_ranch_';
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const DEFAULT_REFRESH_RETRY_MS = 60_000;
+const REVOKED_OFFLINE_SESSION_CODES = new Set(['AUTH_ACCOUNT_INACTIVE', 'AUTH_DEVICE_REVOKED', 'AUTH_SESSION_REVOKED']);
 
-interface PersistedSessionMeta {
-  expiraEn: string;
-  idUsuario: string;
-  nombre: string;
-  correo: string;
-  ranchos: LoginRanchoDto[];
-  fotoPerfilUrl: string | null;
-  configuracion: UserConfig;
-}
+type PersistedSessionMeta = Pick<AuthSession, 'expiraEn' | 'idUsuario'>;
 
 type AuthListener = () => void;
 const listeners = new Set<AuthListener>();
 let expirationTimerId: ReturnType<typeof setTimeout> | null = null;
-let bootstrapInFlight: Promise<AuthSession | null> | null = null;
+let bootstrapInFlight: { epoch: number; task: Promise<AuthSession | null> } | null = null;
+let accountEpoch = 0;
+let serverLogout: Promise<unknown> | null = null;
+let sessionRefreshInFlight: { token: string; task: Promise<boolean> } | null = null;
+let refreshThrottle: { token: string; retryAt: number; error: ApiError } | null = null;
 let downloadedLocalRanchIds = new Set<string>();
 let needsOnlineRevalidationFlag = false;
+let localStorageRecoveryMessage: string | null = null;
 
 function normalizeUserConfig(raw?: Partial<UserConfig> | null): UserConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_USER_CONFIG };
@@ -94,7 +105,6 @@ function readPersistedMeta(): PersistedSessionMeta | null {
     const parsed = JSON.parse(rawMeta) as Partial<PersistedSessionMeta>;
     if (
       typeof parsed.idUsuario !== 'string' ||
-      typeof parsed.nombre !== 'string' ||
       typeof parsed.expiraEn !== 'string'
     ) {
       return null;
@@ -104,15 +114,7 @@ function readPersistedMeta(): PersistedSessionMeta | null {
       clearPersistedMeta();
       return null;
     }
-    return {
-      expiraEn: parsed.expiraEn,
-      idUsuario: parsed.idUsuario,
-      nombre: parsed.nombre,
-      correo: typeof parsed.correo === 'string' ? parsed.correo : '',
-      ranchos: Array.isArray(parsed.ranchos) ? parsed.ranchos : [],
-      fotoPerfilUrl: typeof parsed.fotoPerfilUrl === 'string' ? parsed.fotoPerfilUrl : null,
-      configuracion: normalizeUserConfig(parsed.configuracion)
-    };
+    return { expiraEn: parsed.expiraEn, idUsuario: parsed.idUsuario };
   } catch {
     return null;
   }
@@ -209,6 +211,9 @@ function readStoredSession(): AuthSession | null {
     return {
       token: storedToken ?? '',
       authMode: storedToken ? 'bearer' : 'cookie',
+      nombre: '',
+      correo: '',
+      ranchos: [],
       ...meta
     };
   }
@@ -233,6 +238,30 @@ function clearExpirationTimer(): void {
   }
 }
 
+function refreshRetryDelay(error: ApiError): number {
+  return Math.min(MAX_TIMEOUT_MS, Math.max(1_000, error.retryAfterMs ?? DEFAULT_REFRESH_RETRY_MS));
+}
+
+async function refreshExpiredSession(): Promise<boolean | null> {
+  const sessionWhenRequested = currentSession;
+  const token = AuthTokenStore.getRefreshToken();
+  try {
+    return await AuthService.tryRefreshSession();
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 429) throw error;
+    if (token && AuthTokenStore.getRefreshToken() === token && currentSession === sessionWhenRequested) {
+      clearExpirationTimer();
+      expirationTimerId = setTimeout(() => {
+        expirationTimerId = null;
+        if (AuthTokenStore.getRefreshToken() === token) {
+          void AuthService.tryRefreshSession().catch(() => undefined);
+        }
+      }, refreshRetryDelay(error));
+    }
+    return null;
+  }
+}
+
 function scheduleExpirationTimer(next: AuthSession | null): void {
   clearExpirationTimer();
   if (!next || typeof window === 'undefined') return;
@@ -242,9 +271,9 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
   const remainingMs = expiresMs - Date.now();
   if (remainingMs <= 0) {
     if (next.authMode === 'offline-local') {
-      OfflineUnlockService.markRevalidationRequired(
+      void OfflineUnlockService.markRevalidationRequired(
         'Tu autorización de acceso offline ha caducado. Conéctate a Internet para revalidar.'
-      );
+      ).catch((error) => console.error('No fue posible conservar el bloqueo local.', sanitizeErrorForLog(error)));
       AuthService.logout({ skipServerCall: true });
       return;
     }
@@ -257,9 +286,23 @@ function scheduleExpirationTimer(next: AuthSession | null): void {
     expirationTimerId = null;
     if (currentSession && isSessionExpired(currentSession)) {
       if (currentSession.authMode === 'offline-local') {
-        OfflineUnlockService.markRevalidationRequired(
+        void OfflineUnlockService.markRevalidationRequired(
           'Tu autorización de acceso offline ha caducado. Conéctate a Internet para revalidar.'
-        );
+        ).catch((error) => console.error('No fue posible conservar el bloqueo local.', sanitizeErrorForLog(error)));
+        AuthService.logout({ skipServerCall: true });
+        return;
+      }
+      if (
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        AuthTokenStore.getRefreshToken()
+      ) {
+        const expiredSession = currentSession;
+        void refreshExpiredSession().then((renewed) => {
+          if (renewed === false && currentSession === expiredSession) {
+            AuthService.logout({ skipServerCall: true });
+          }
+        });
+        return;
       }
       AuthService.logout({ skipServerCall: true });
     } else if (currentSession) {
@@ -272,8 +315,8 @@ function persistSessionToStorage(next: AuthSession | null): void {
   if (typeof window === 'undefined') return;
 
   // INVARIANTE DE SEGURIDAD: el modo 'offline-local' NUNCA persiste en localStorage ni
-  // sessionStorage ni escribe un token falso en AuthTokenStore; al reabrir la app nativa
-  // siempre debe pasar nuevamente por desbloqueo local (PIN/biometría) en Rust.
+  // sessionStorage ni escribe un token falso en AuthTokenStore; al reabrir la PWA
+  // siempre debe pasar nuevamente por desbloqueo local (PIN/Passkey).
   if (next?.authMode === 'offline-local') {
     AuthTokenStore.clearAccessToken();
     return;
@@ -285,11 +328,13 @@ function persistSessionToStorage(next: AuthSession | null): void {
     AuthTokenStore.clearAccessToken();
   }
 
+  // El JWT crudo reside únicamente en AuthTokenStore; no duplicar el secreto en `farmbovi_session_user`.
   if (window.sessionStorage) {
     try {
       if (next && next.token) {
-        window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(next));
-      } else if (!next) {
+        const sanitizedSession: PersistedSessionMeta = { idUsuario: next.idUsuario, expiraEn: next.expiraEn };
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sanitizedSession));
+      } else {
         window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       }
     } catch {
@@ -303,12 +348,7 @@ function persistSessionToStorage(next: AuthSession | null): void {
       if (next) {
         const meta: PersistedSessionMeta = {
           expiraEn: next.expiraEn,
-          idUsuario: next.idUsuario,
-          nombre: next.nombre,
-          correo: next.correo,
-          ranchos: next.ranchos,
-          fotoPerfilUrl: next.fotoPerfilUrl ?? null,
-          configuracion: normalizeUserConfig(next.configuracion)
+          idUsuario: next.idUsuario
         };
         window.localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify(meta));
       } else {
@@ -320,26 +360,23 @@ function persistSessionToStorage(next: AuthSession | null): void {
   }
 }
 
-let currentSession: AuthSession | null = readStoredSession();
-let activeRanchId: string | null = resolveValidActiveRanchId(currentSession);
-if (currentSession) {
-  notifyAuthenticatedSessionEstablished();
-}
-scheduleExpirationTimer(currentSession);
+let currentSession: AuthSession | null = null;
+let activeRanchId: string | null = null;
 
 function notifyAuthListeners(): void {
   for (const listener of listeners) {
     try {
       listener();
     } catch (err) {
-      console.error('Error en suscriptor de autenticación:', err);
+      console.error('Error en suscriptor de autenticación:', sanitizeErrorForLog(err));
     }
   }
 }
 
-function emit(next: AuthSession | null): void {
+function emit(next: AuthSession | null, persist = true): void {
   const previousUserId = currentSession?.idUsuario ?? null;
   currentSession = next;
+  setAuthSessionContext(next);
   if (next && next.authMode !== 'offline-local') {
     needsOnlineRevalidationFlag = false;
   }
@@ -359,9 +396,61 @@ function emit(next: AuthSession | null): void {
       writePersistedActiveRanchId(next.idUsuario, activeRanchId);
     }
   }
-  persistSessionToStorage(next);
+  if (persist) persistSessionToStorage(next);
   scheduleExpirationTimer(next);
   notifyAuthListeners();
+}
+
+function closeAccountContext(persist = true): number {
+  const epoch = ++accountEpoch;
+  localStorageRecoveryMessage = null;
+  AuthTokenStore.clearAllTokens();
+  OfflineUnlockService.clearUnlockedAccountData();
+  if (typeof window !== 'undefined') {
+    try { window.sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* El contexto en memoria también se invalida. */ }
+  }
+  refreshThrottle = null;
+  DatabaseManager.lockActiveDatabase();
+  SyncScheduler.handleAuthSessionChanged({ userId: null, hasOnlineSession: false, authMode: null });
+  emit(null, persist);
+  return epoch;
+}
+
+function assertAccountEpoch(epoch: number): void {
+  if (epoch !== accountEpoch) throw new LocalDatabaseLockedError();
+}
+
+function endServerSession(refreshToken: string | null): Promise<unknown> {
+  const request = authApi.logout(refreshToken).catch(() => undefined).finally(() => {
+    if (serverLogout === request) serverLogout = null;
+  });
+  serverLogout = request;
+  return request;
+}
+
+async function prepareOnlineAccount(session: AuthSession, epoch: number, retainedKey?: CryptoKey | null): Promise<void> {
+  assertAccountEpoch(epoch);
+  const userId = session.idUsuario;
+  try {
+    const key = DatabaseManager.getDataKey(userId) ??
+      await getOnlineDomainKey(userId, session.token || undefined, retainedKey ?? undefined, () => accountEpoch === epoch);
+    assertAccountEpoch(epoch);
+    const target = DatabaseManager.activateForUser(userId, key);
+    await target.protectExistingRows();
+    await MigrationService.importOwnedHistory(target, userId);
+    await MigrationService.protectOwnedArchive(target, userId);
+  } catch (error) {
+    if (epoch === accountEpoch) {
+      DatabaseManager.lockActiveDatabase();
+      if (error instanceof LocalStorageKeyRecoveryError) {
+        localStorageRecoveryMessage = error.message;
+        notifyAuthListeners();
+      }
+    }
+    throw error;
+  }
+  assertAccountEpoch(epoch);
+  localStorageRecoveryMessage = null;
 }
 
 function buildSessionFromLoginResponse(
@@ -381,16 +470,11 @@ function buildSessionFromLoginResponse(
   };
 }
 
-function buildSessionFromServerInfo(
-  info: SessionInfoResponseDto,
-  existingToken: string
-): AuthSession {
-  const effectiveToken =
-    (typeof info.token === 'string' && info.token.trim().length > 0 ? info.token.trim() : '') ||
-    existingToken;
+function buildSessionFromServerInfo(info: SessionInfoResponseDto): AuthSession {
+  const token = AuthTokenStore.getAccessToken() ?? '';
   return {
-    token: effectiveToken,
-    authMode: effectiveToken ? 'bearer' : 'cookie',
+    token,
+    authMode: token ? 'bearer' : 'cookie',
     expiraEn: info.expiraEn,
     idUsuario: info.idUsuario,
     nombre: info.nombre,
@@ -422,29 +506,15 @@ function mergeProfileIntoSession(profile: UsuarioResponseDto): AuthSession | nul
  *   y purga registros `synced` en caché de esos ranchos ajenos (conservando datos locales pendientes).
  */
 async function reconcileLocalCacheForUser(
-  userId: string,
   authorizedRanches: readonly LoginRanchoDto[]
 ): Promise<void> {
   const authorizedIds = new Set(authorizedRanches.map((r) => r.idRancho));
-  let switchedAccount = false;
-
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      const previousUserId = window.localStorage.getItem(LAST_ACTIVE_USER_KEY);
-      if (previousUserId && previousUserId !== userId) {
-        switchedAccount = true;
-      }
-      window.localStorage.setItem(LAST_ACTIVE_USER_KEY, userId);
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
-  }
-
   await db.transaction(
     'rw',
     [
       db.ranches,
       db.lots,
+      db.pastures,
       db.cattle,
       db.weighings,
       db.healthRecords,
@@ -471,10 +541,10 @@ async function reconcileLocalCacheForUser(
         await db.ranches.bulkDelete(unauthorizedRanchIds);
       }
 
-      if (switchedAccount || unauthorizedRanchIds.length > 0) {
+      if (unauthorizedRanchIds.length > 0) {
         await db.syncCheckpoints.clear();
         await db.syncMetadata.clear();
-        SyncCrossTabLock.forceReleaseLocalLease();
+        SyncCrossTabLock.releaseOwnedLocalLease();
 
         const unauthorizedSet = new Set(unauthorizedRanchIds);
         const cattleRanchLookup = new Map<string, string | undefined>();
@@ -483,22 +553,34 @@ async function reconcileLocalCacheForUser(
           cattleRanchLookup.set(animal.id, animal.ranchId);
         }
 
-        const shouldPruneRow = (row: {
-          syncStatus: string;
-          ranchId?: string | null;
-          cattleId?: string | null;
-        }): boolean => {
-          // Nunca perder datos locales pendientes, en conflicto o con error sin confirmar
-          if (row.syncStatus !== 'synced') return false;
+        const unconfirmedOutboxOps = await db.outbox
+          .filter((op) => op.estado !== 'confirmed')
+          .toArray();
+        const protectedEntityKeys = new Set(
+          unconfirmedOutboxOps.map((op) => `${op.entidad}:${op.idEntidad}`)
+        );
+
+        const shouldPruneRow = (
+          entityName: string,
+          row: {
+            id: string;
+            syncStatus: string;
+            ranchId?: string | null;
+            cattleId?: string | null;
+          }
+        ): boolean => {
+          // Nunca perder datos locales pendientes, en conflicto, con error o con operaciones en Outbox
+          if (row.syncStatus !== 'synced' || protectedEntityKeys.has(`${entityName}:${row.id}`)) {
+            return false;
+          }
           const effectiveRanchId =
             row.ranchId || (row.cattleId ? cattleRanchLookup.get(row.cattleId) : undefined);
-          return switchedAccount
-            ? !effectiveRanchId || !authorizedIds.has(effectiveRanchId)
-            : Boolean(effectiveRanchId && unauthorizedSet.has(effectiveRanchId));
+          return Boolean(effectiveRanchId && unauthorizedSet.has(effectiveRanchId));
         };
 
         const [
           staleLots,
+          stalePastures,
           staleCattle,
           staleWeighings,
           staleHealth,
@@ -511,29 +593,29 @@ async function reconcileLocalCacheForUser(
           staleMedia,
           staleJobs
         ] = await Promise.all([
-          db.lots.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.cattle.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.weighings.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.healthRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.treatments.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.feedingRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.reproductionRecords.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.movements.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.genealogy.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.alerts.filter((x) => shouldPruneRow(x)).primaryKeys(),
-          db.media.filter((x) => shouldPruneRow(x)).primaryKeys(),
+          db.lots.filter((x) => shouldPruneRow('lots', x)).primaryKeys(),
+          db.pastures.filter((x) => shouldPruneRow('pastures', x)).primaryKeys(),
+          db.cattle.filter((x) => shouldPruneRow('cattle', x)).primaryKeys(),
+          db.weighings.filter((x) => shouldPruneRow('weighings', x)).primaryKeys(),
+          db.healthRecords.filter((x) => shouldPruneRow('healthRecords', x)).primaryKeys(),
+          db.treatments.filter((x) => shouldPruneRow('treatments', x)).primaryKeys(),
+          db.feedingRecords.filter((x) => shouldPruneRow('feedingRecords', x)).primaryKeys(),
+          db.reproductionRecords.filter((x) => shouldPruneRow('reproductionRecords', x)).primaryKeys(),
+          db.movements.filter((x) => shouldPruneRow('movements', x)).primaryKeys(),
+          db.genealogy.filter((x) => shouldPruneRow('genealogy', x)).primaryKeys(),
+          db.alerts.filter((x) => shouldPruneRow('alerts', x)).primaryKeys(),
+          db.media.filter((x) => shouldPruneRow('media', x)).primaryKeys(),
           db.weighingAnalysisJobs
             .filter(
               (j) =>
                 (j.estado === 'confirmado' || j.estado === 'cancelado') &&
-                (switchedAccount
-                  ? !j.ranchId || !authorizedIds.has(j.ranchId)
-                  : Boolean(j.ranchId && unauthorizedSet.has(j.ranchId)))
+                Boolean(j.ranchId && unauthorizedSet.has(j.ranchId))
             )
             .primaryKeys()
         ]);
 
         if (staleLots.length > 0) await db.lots.bulkDelete(staleLots);
+        if (stalePastures.length > 0) await db.pastures.bulkDelete(stalePastures);
         if (staleCattle.length > 0) await db.cattle.bulkDelete(staleCattle);
         if (staleWeighings.length > 0) await db.weighings.bulkDelete(staleWeighings);
         if (staleHealth.length > 0) await db.healthRecords.bulkDelete(staleHealth);
@@ -546,51 +628,107 @@ async function reconcileLocalCacheForUser(
         if (staleMedia.length > 0) await db.media.bulkDelete(staleMedia);
         if (staleJobs.length > 0) await db.weighingAnalysisJobs.bulkDelete(staleJobs);
 
-        // Al cambiar de cuenta, limpiar historial de operaciones ya confirmadas y conflictos
-        // de la cuenta anterior para jamás mezclar snapshots ni filtrar información ajena.
-        if (switchedAccount) {
-          await db.syncConflicts.clear();
-          const confirmedOps = await db.outbox
-            .where('estado')
-            .equals('confirmado')
-            .primaryKeys();
-          if (confirmedOps.length > 0) {
-            await db.outbox.bulkDelete(confirmedOps);
-          }
-        }
       }
     }
   );
 }
 
-async function hydrateRanchesToIndexedDb(
-  ranchos: LoginRanchoDto[],
-  userId?: string
-): Promise<void> {
-  if (userId) {
-    await reconcileLocalCacheForUser(userId, ranchos);
+/**
+ * Aplica la revocación de membresías sobre ranchos cuando el servidor confirma que el usuario
+ * ya no tiene permisos sobre ellos:
+ * - Limpia checkpoints de los ranchos revocados.
+ * - Marca operaciones Outbox no confirmadas del mismo usuario sobre esos ranchos como
+ *   `FORBIDDEN` (`requiereIntervencion: true`) SIN borrar datos locales.
+ * - Registra evento de auditoría local `RANCH_MEMBERSHIP_REVOKED`.
+ */
+async function applyRevokedRanchMemberships(
+  userId: string,
+  revokedRanchIds: readonly string[]
+): Promise<number> {
+  const isCurrent = DatabaseManager.captureContext();
+  const revokedSet = new Set(revokedRanchIds.filter((id) => id && id.trim().length > 0));
+  if (revokedSet.size === 0 || DatabaseManager.isLocked()) {
+    return 0;
+  }
+
+  for (const ranchId of revokedSet) {
+    if (!isCurrent()) return 0;
+    await CheckpointRepository.clearForRanch(ranchId).catch(() => undefined);
+  }
+
+  const unconfirmed = await OutboxRepository.getUnconfirmedOrdered().catch(() => []);
+  let flaggedCount = 0;
+  for (const op of unconfirmed) {
+    if (!isCurrent()) return flaggedCount;
+    if (op.idUsuario && op.idUsuario !== userId) {
+      continue;
+    }
+    const opRanchId = op.idRancho ?? (op.entidad === 'ranches' ? op.idEntidad : null);
+    if (!opRanchId || !revokedSet.has(opRanchId)) {
+      continue;
+    }
+    const message =
+      'Perdiste permisos o membresía sobre este rancho. Tus cambios locales siguen resguardados en este dispositivo hasta que recuperes acceso o decidas descartarlos.';
+    await OutboxRepository.markInterventionRequired({
+      idOperacion: op.idOperacion,
+      categoriaError: 'FORBIDDEN',
+      codigoHttp: 403,
+      mensaje: message
+    });
+    if (!isCurrent()) return flaggedCount;
+    await SyncMetadataRepository.recordError(op.entidad, {
+      phase: 'push',
+      message,
+      code: 403,
+      category: 'FORBIDDEN',
+      idOperacion: op.idOperacion,
+      ranchId: opRanchId
+    });
+    flaggedCount++;
+  }
+
+  await OfflineUnlockService.recordSecurityEvent(
+    'RANCH_MEMBERSHIP_REVOKED',
+    `Membresía revocada para ${revokedSet.size} rancho(s); ${flaggedCount} operación(es) local(es) marcadas como FORBIDDEN sin pérdida de datos.`,
+    userId
+  ).catch(() => undefined);
+
+  return flaggedCount;
+}
+
+async function hydrateRanchesToIndexedDb(ranchos: LoginRanchoDto[], userId: string): Promise<void> {
+  const isCurrent = DatabaseManager.captureContext();
+  const authorizedIds = new Set(ranchos.map((r) => r.idRancho));
+  const existingRanches = await db.ranches.toArray();
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  const revoked = existingRanches.filter((r) => r.syncStatus === 'synced' && !authorizedIds.has(r.id));
+  await reconcileLocalCacheForUser(ranchos);
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  if (revoked.length > 0) {
+    await applyRevokedRanchMemberships(userId, revoked.map((r) => r.id));
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
   }
   if (ranchos.length === 0) return;
   const now = new Date().toISOString();
-  await db.transaction('rw', [db.ranches], async () => {
-    for (const r of ranchos) {
-      const existing = await db.ranches.get(r.idRancho);
-      const local: LocalRanch = {
-        id: r.idRancho,
-        remoteId: r.idRancho,
-        ranchId: r.idRancho,
-        nombre: r.nombre,
-        ubicacionGeneral: existing?.ubicacionGeneral || 'Registrado en servidor',
-        estado: existing?.estado || 'Activo',
-        createdAt: existing?.createdAt || now,
-        updatedAt: now,
-        syncStatus: 'synced',
-        serverVersion: existing?.serverVersion ?? 1,
-        deletedAt: null
-      };
-      await db.ranches.put(local);
-    }
+  const existingMap = new Map((await db.ranches.toArray()).map((r) => [r.id, r]));
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  const itemsToHydrate: LocalRanch[] = ranchos.map((r) => {
+    const existing = existingMap.get(r.idRancho);
+    return {
+      id: r.idRancho,
+      remoteId: r.idRancho,
+      ranchId: r.idRancho,
+      nombre: r.nombre,
+      ubicacionGeneral: existing?.ubicacionGeneral || 'Registrado en servidor',
+      estado: existing?.estado || 'Activo',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      syncStatus: 'synced',
+      serverVersion: existing?.serverVersion ?? 1,
+      deletedAt: null
+    };
   });
+  await RanchRepository.upsertFromServer(itemsToHydrate);
 }
 
 export function getUserInitials(nombre?: string | null): string {
@@ -624,6 +762,27 @@ export const AuthService = {
 
   getSnapshot(): AuthSession | null {
     return currentSession;
+  },
+
+  getLocalStorageRecoveryMessage(): string | null {
+    return localStorageRecoveryMessage;
+  },
+
+  getLastActivityAt(userId: string): number | null {
+    try {
+      const value = Number(window.sessionStorage.getItem(`${SESSION_ACTIVITY_PREFIX}${userId}`));
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  },
+
+  rememberLastActivityAt(userId: string, timestamp: number): void {
+    try {
+      window.sessionStorage.setItem(`${SESSION_ACTIVITY_PREFIX}${userId}`, String(timestamp));
+    } catch {
+      // El temporizador permanece activo en memoria si el navegador bloquea sessionStorage.
+    }
   },
 
   getActiveRanchId(): string | null {
@@ -662,13 +821,15 @@ export const AuthService = {
   },
 
   async refreshDownloadedRanchIds(): Promise<Set<string>> {
+    const isCurrent = DatabaseManager.captureContext();
     try {
       const rows = await db.ranches.toArray();
+      if (!isCurrent()) return new Set();
       downloadedLocalRanchIds = new Set(
         rows.filter((r) => !r.deletedAt).map((r) => r.id)
       );
     } catch {
-      downloadedLocalRanchIds = new Set<string>();
+      if (isCurrent()) downloadedLocalRanchIds = new Set<string>();
     }
     return new Set(downloadedLocalRanchIds);
   },
@@ -739,8 +900,9 @@ export const AuthService = {
    * ranchos autorizados descargados localmente.
    */
   async unlockOfflineWithPin(pin: string, userId?: string): Promise<OfflineUnlockOutcome> {
-    const outcome = await OfflineUnlockService.unlockWithPin(pin, userId);
-    if (outcome.unlocked && outcome.account) {
+    const epoch = closeAccountContext(false);
+    const outcome = await OfflineUnlockService.unlockWithPin(pin, userId, () => accountEpoch === epoch);
+    if (accountEpoch === epoch && outcome.unlocked && outcome.account) {
       await this.activateOfflineUnlockedAccount(outcome.account);
     }
     return outcome;
@@ -751,8 +913,9 @@ export const AuthService = {
    * criptográficamente con Web Crypto API (nunca genera un JWT).
    */
   async unlockOfflineWithPasskey(userId?: string): Promise<OfflineUnlockOutcome> {
-    const outcome = await OfflineUnlockService.unlockWithPasskey(userId);
-    if (outcome.unlocked && outcome.account) {
+    const epoch = closeAccountContext(false);
+    const outcome = await OfflineUnlockService.unlockWithPasskey(userId, () => accountEpoch === epoch);
+    if (accountEpoch === epoch && outcome.unlocked && outcome.account) {
       await this.activateOfflineUnlockedAccount(outcome.account);
     }
     return outcome;
@@ -767,10 +930,12 @@ export const AuthService = {
     account: NonNullable<OfflineUnlockOutcome['account']>
   ): Promise<AuthSession> {
     AuthTokenStore.clearAccessToken();
-    DatabaseManager.activateForUser(account.userId);
+    if (!DatabaseManager.getDataKey(account.userId)) throw new LocalDatabaseLockedError();
+    const epoch = accountEpoch;
     const localSession = buildOfflineLocalSession(account);
     const downloaded = await this.refreshDownloadedRanchIds();
 
+    assertAccountEpoch(epoch);
     // Elegir únicamente un rancho autorizado QUE además esté descargado localmente
     const downloadedAuthorized = localSession.ranchos.filter((r) => downloaded.has(r.idRancho));
     const persisted = readPersistedActiveRanchId(localSession.idUsuario);
@@ -786,7 +951,9 @@ export const AuthService = {
       null;
 
     currentSession = localSession;
+    setAuthSessionContext(localSession);
     activeRanchId = preferred;
+    this.rememberLastActivityAt(localSession.idUsuario, Date.now());
     needsOnlineRevalidationFlag =
       typeof navigator !== 'undefined' && navigator.onLine;
     if (activeRanchId) {
@@ -794,7 +961,12 @@ export const AuthService = {
     }
     scheduleExpirationTimer(localSession);
     notifyAuthListeners();
-    void SyncScheduler.refreshState();
+    SyncScheduler.handleAuthSessionChanged({
+      userId: localSession.idUsuario,
+      hasOnlineSession: false,
+      authMode: 'offline-local',
+      triggerSyncIfOnline: false
+    });
 
     // Si ya hay conectividad real al desbloquear, intentar revalidación silenciosa con el backend
     if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -806,11 +978,10 @@ export const AuthService = {
 
   /**
    * Al recuperar conectividad desde una sesión PWA desbloqueada offline:
-   * - Verifica `GET /api/auth/session` contra el backend (usando cookie HttpOnly o Bearer vigente).
-   * - Si la sesión del servidor sigue vigente para la misma cuenta, renueva la autorización
-   *   offline y dispara Sync.
-   * - Si el servidor responde 401/403 o no hay sesión online vigente, marca `needsOnlineRevalidation`
-   *   exigiendo inicio de sesión online (conservando intacto el Outbox).
+   * - Consulta autorización real en backend (`POST /api/auth/revalidate` con respaldo `GET /api/auth/session`).
+   * - Verifica que el usuario, dispositivo, sesión y membresías sobre ranchos sigan vigentes.
+   * - Si algún rancho fue revocado, marca las operaciones pendientes de ese rancho como `FORBIDDEN` sin borrarlas.
+   * - Si el servidor rechaza (401/403 o `autorizado: false`), exige login online conservando intacto el Outbox.
    */
   async revalidateOfflineSessionOnline(): Promise<boolean> {
     if (!currentSession || currentSession.authMode !== 'offline-local') {
@@ -820,34 +991,113 @@ export const AuthService = {
       return false;
     }
 
+    const offlineSession = currentSession;
+    const epoch = accountEpoch;
+    const knownRanchIds = offlineSession.ranchos.map((r) => r.idRancho);
+
     try {
-      const activeToken = AuthTokenStore.getAccessToken() ?? '';
-      const info = await authApi.getSession();
-      if (info.idUsuario !== currentSession.idUsuario) {
+      let info: SessionInfoResponseDto | null = null;
+      let revokedRanches: string[] = [];
+
+      // Intentar primero el endpoint oficial de revalidación de permisos y ranchos
+      try {
+        const reval = await authApi.revalidate({
+          ranchosConocidosCliente: knownRanchIds
+        });
+        if (currentSession !== offlineSession) return false;
+
+        if (reval && typeof reval.autorizado === 'boolean') {
+          if (!reval.autorizado || !reval.permitirSincronizacion) {
+            AuthTokenStore.clearAccessToken();
+            needsOnlineRevalidationFlag = true;
+            await OfflineUnlockService.recordSecurityEvent(
+              'ONLINE_REVALIDATION_DENIED',
+              `El servidor denegó la revalidación de la sesión (${reval.estadoSesion}/${reval.estadoDispositivo}). El Outbox local permanece intacto.`,
+              offlineSession.idUsuario
+            );
+            if (epoch === accountEpoch) notifyAuthListeners();
+            return false;
+          }
+          if (reval.idUsuario !== offlineSession.idUsuario) {
+            AuthTokenStore.clearAccessToken();
+            needsOnlineRevalidationFlag = true;
+            await OfflineUnlockService.recordSecurityEvent(
+              'ONLINE_REVALIDATION_USER_MISMATCH',
+              'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
+              offlineSession.idUsuario
+            );
+            if (epoch === accountEpoch) notifyAuthListeners();
+            return false;
+          }
+          revokedRanches = Array.isArray(reval.ranchosRevocados) ? reval.ranchosRevocados : [];
+          info = {
+            expiraEn: reval.expiraEn ?? offlineSession.expiraEn,
+            idUsuario: reval.idUsuario,
+            nombre: reval.nombre,
+            correo: reval.correo,
+            ranchos: Array.isArray(reval.ranchos) ? reval.ranchos : [],
+            fotoPerfilUrl: offlineSession.fotoPerfilUrl ?? null,
+            configuracion: offlineSession.configuracion
+          };
+        }
+      } catch (revalErr) {
+        if (currentSession !== offlineSession) return false;
+        if (revalErr instanceof ApiError && (revalErr.status === 401 || revalErr.status === 403)) {
+          throw revalErr;
+        }
+        // Fallback compatible hacia GET /api/auth/session si el entorno/test solo expone /session
+      }
+
+      if (!info) {
+        info = await authApi.getSession();
+      }
+      if (currentSession !== offlineSession) return false;
+
+      if (info.idUsuario !== offlineSession.idUsuario) {
         AuthTokenStore.clearAccessToken();
         needsOnlineRevalidationFlag = true;
         await OfflineUnlockService.recordSecurityEvent(
           'ONLINE_REVALIDATION_USER_MISMATCH',
           'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
-          currentSession.idUsuario
+          offlineSession.idUsuario
         );
-        notifyAuthListeners();
+        if (epoch === accountEpoch) notifyAuthListeners();
         return false;
       }
 
-      const refreshed = buildSessionFromServerInfo(info, activeToken);
-      needsOnlineRevalidationFlag = false;
-      emit(refreshed);
+      const refreshed = buildSessionFromServerInfo(info);
+      const key = DatabaseManager.getDataKey(refreshed.idUsuario);
+      if (!key) return false;
+      await linkOnlineDomainKey(refreshed.idUsuario, key, () => currentSession === offlineSession);
+      if (currentSession !== offlineSession) return false;
       await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
-      await this.refreshDownloadedRanchIds();
-      await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
-      void SyncScheduler.refreshState(true);
-      if (SyncScheduler.isStarted()) {
-        void SyncScheduler.triggerSync('online_recovered');
+      if (currentSession !== offlineSession) return false;
+      emit(refreshed);
+      if (revokedRanches.length > 0) {
+        await applyRevokedRanchMemberships(refreshed.idUsuario, revokedRanches);
       }
+      if (epoch !== accountEpoch) return false;
+      await this.refreshDownloadedRanchIds();
+      if (epoch !== accountEpoch) return false;
+      await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
+      if (epoch !== accountEpoch) return false;
+      SyncScheduler.handleAuthSessionChanged({
+        userId: refreshed.idUsuario,
+        hasOnlineSession: true,
+        authMode: refreshed.authMode,
+        triggerSyncIfOnline: true
+      });
       return true;
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (currentSession === offlineSession && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (err.errorCode && REVOKED_OFFLINE_SESSION_CODES.has(err.errorCode)) {
+          const revoked = OfflineUnlockService.markRevalidationRequired(
+            'El servidor revocó la autorización de acceso de este dispositivo.', offlineSession.idUsuario
+          );
+          closeAccountContext();
+          await revoked;
+          return false;
+        }
         AuthTokenStore.clearAccessToken();
         needsOnlineRevalidationFlag = true;
         await OfflineUnlockService.recordSecurityEvent(
@@ -855,7 +1105,7 @@ export const AuthService = {
           `Se requiere inicio de sesión online para sincronizar (HTTP ${err.status}). El Outbox local permanece intacto.`,
           currentSession?.idUsuario
         );
-        notifyAuthListeners();
+        if (epoch === accountEpoch) notifyAuthListeners();
       }
       return false;
     }
@@ -866,35 +1116,19 @@ export const AuthService = {
    */
   async lockNativeSession(): Promise<void> {
     const prevUserId = currentSession?.idUsuario;
-    SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
-    currentSession = null;
-    activeRanchId = null;
-    downloadedLocalRanchIds = new Set<string>();
-    needsOnlineRevalidationFlag = false;
-    clearExpirationTimer();
-    await OfflineUnlockService.lockSession(prevUserId);
-    notifyAuthListeners();
+    const locking = OfflineUnlockService.lockSession(prevUserId);
+    closeAccountContext();
+    await locking;
   },
 
-  /**
-   * Cambia la cuenta local activa en la PWA: bloquea inmediatamente la base de datos
-   * de la cuenta previa (conservando su Outbox pendiente intacto) y exige desbloqueo de la nueva.
-   */
   async switchNativeAccount(targetUserId: string): Promise<void> {
-    SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
-    currentSession = null;
-    activeRanchId = null;
-    downloadedLocalRanchIds = new Set<string>();
-    needsOnlineRevalidationFlag = false;
-    clearExpirationTimer();
+    closeAccountContext();
     await OfflineUnlockService.switchActiveAccount(targetUserId);
-    notifyAuthListeners();
   },
 
   reloadFromSessionStorage(): AuthSession | null {
     const next = readStoredSession();
+    if (next) DatabaseManager.activateForUser(next.idUsuario);
     emit(next);
     return next;
   },
@@ -906,13 +1140,34 @@ export const AuthService = {
    *   para refrescar ranchos, foto y expiración real, cerrando sesión si el backend devuelve 401.
    */
   async bootstrapSession(): Promise<AuthSession | null> {
-    if (bootstrapInFlight) {
-      return await bootstrapInFlight;
-    }
+    const epoch = accountEpoch;
+    if (bootstrapInFlight?.epoch === epoch) return await bootstrapInFlight.task;
 
-    bootstrapInFlight = (async () => {
-      const local = readStoredSession();
+    const task = (async () => {
+      let local = readStoredSession();
+      if (local && await OfflineUnlockService.isLocalSessionLocked(local.idUsuario)) {
+        if (epoch === accountEpoch) closeAccountContext(false);
+        await OfflineUnlockService.initialize(false);
+        return null;
+      }
+      if (epoch !== accountEpoch) return null;
 
+      // Si el JWT expiró localmente pero hay red y refresh token, intentar renovación segura antes de cerrar sesión
+      if (
+        (!local || isSessionExpired(local)) &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        AuthTokenStore.getRefreshToken()
+      ) {
+        const renewed = await refreshExpiredSession();
+        if (renewed === null) {
+          return null;
+        }
+        if (renewed && currentSession) {
+          local = currentSession;
+        }
+      }
+
+      if (epoch !== accountEpoch) return null;
       if (!local) {
         if (currentSession !== null) emit(null);
         await OfflineUnlockService.initialize(false);
@@ -925,52 +1180,58 @@ export const AuthService = {
         return null;
       }
 
-      if (currentSession === null || currentSession.authMode !== local.authMode || currentSession.token !== local.token) {
-        emit(local);
-      } else {
-        scheduleExpirationTimer(currentSession);
-      }
-
+      if (epoch !== accountEpoch) return null;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        const offlineSnap = await OfflineUnlockService.initialize(false);
-        // Si el usuario configuró acceso local offline (PIN/Passkey) y reabre sin conexión,
-        // exigir desbloqueo explícito para proteger los datos privados locales.
-        if (
-          offlineSnap.hasEnrolledAccount &&
-          offlineSnap.enrolledAccounts.some((acc) => acc.userId === local.idUsuario) &&
-          !AuthTokenStore.hasValidAccessToken()
-        ) {
-          emit(null);
-          return null;
-        }
-        return currentSession;
+        await OfflineUnlockService.initialize(false);
+        return null;
       }
 
       try {
         const info = await authApi.getSession();
-        const refreshed = buildSessionFromServerInfo(info, local.token);
-        emit(refreshed);
+        assertAccountEpoch(epoch);
+        if (info.idUsuario !== local.idUsuario && local.authMode === 'bearer') {
+          this.logout({ skipServerCall: true });
+          return null;
+        }
+        const refreshed = buildSessionFromServerInfo(info);
+        if (await OfflineUnlockService.isLocalSessionLocked(refreshed.idUsuario)) {
+          if (epoch === accountEpoch) closeAccountContext(false);
+          await OfflineUnlockService.initialize(false);
+          return null;
+        }
+        await prepareOnlineAccount(refreshed, epoch);
         await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
+        assertAccountEpoch(epoch);
         await this.refreshDownloadedRanchIds();
         await OfflineUnlockService.initialize(true);
+        assertAccountEpoch(epoch);
         await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
-        void SyncScheduler.refreshState(true);
+        assertAccountEpoch(epoch);
+        emit(refreshed);
+        SyncScheduler.handleAuthSessionChanged({
+          userId: refreshed.idUsuario,
+          hasOnlineSession: true,
+          authMode: refreshed.authMode,
+          triggerSyncIfOnline: false
+        });
         return refreshed;
       } catch (err) {
+        if (epoch !== accountEpoch) return null;
         if (err instanceof ApiError && err.status === 401) {
           this.logout({ skipServerCall: true });
           await OfflineUnlockService.initialize(false);
           return null;
         }
-        await OfflineUnlockService.initialize(true);
-        // Error de red/servidor temporal: mantener sesión offline-first hasta expiración
+        await OfflineUnlockService.initialize(Boolean(currentSession));
         return currentSession;
       }
-    })().finally(() => {
-      bootstrapInFlight = null;
-    });
-
-    return await bootstrapInFlight;
+    })();
+    bootstrapInFlight = { epoch, task };
+    try {
+      return await task;
+    } finally {
+      if (bootstrapInFlight?.task === task) bootstrapInFlight = null;
+    }
   },
 
   /**
@@ -983,32 +1244,31 @@ export const AuthService = {
 
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== PERSISTED_SESSION_META_KEY) return;
-      if (event.newValue === null) {
-        // Otra pestaña cerró sesión
-        if (currentSession !== null) {
-          emit(null);
-          void SyncScheduler.refreshState();
-        }
-      } else {
-        const refreshed = readStoredSession();
-        emit(refreshed);
+      const shared = event.newValue ? readPersistedMeta() : null;
+      if (currentSession?.idUsuario && shared?.idUsuario === currentSession.idUsuario) return;
+      closeAccountContext(false);
+      if (shared && navigator.onLine) {
+        void this.bootstrapSession().catch(() => null);
       }
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && currentSession) {
-        if (currentSession.authMode === 'offline-local') {
-          void OfflineUnlockService.refreshStatus(false).then((status) => {
-            if (status.gateState === 'revalidation_required' || isSessionExpired(currentSession)) {
-              AuthService.logout({ skipServerCall: true });
-            }
-          });
-          return;
-        }
-        if (isSessionExpired(currentSession)) {
+      const session = currentSession;
+      if (document.visibilityState !== 'visible' || !session) return;
+      void (async () => {
+        const locked = await OfflineUnlockService.isLocalSessionLocked(session.idUsuario);
+        if (currentSession !== session) return;
+        if (locked || isSessionExpired(session)) {
           this.logout({ skipServerCall: true });
+        } else if (session.authMode === 'offline-local') {
+          const status = await OfflineUnlockService.refreshStatus(false);
+          if (currentSession === session && status.gateState === 'revalidation_required') {
+            this.logout({ skipServerCall: true });
+          }
         }
-      }
+      })().catch(() => {
+        if (currentSession === session) this.logout({ skipServerCall: true });
+      });
     };
 
     const handleOnline = () => {
@@ -1045,45 +1305,45 @@ export const AuthService = {
       this.logout({ skipServerCall: true });
       return false;
     }
+    const isCurrent = DatabaseManager.captureContext();
     try {
       const fullRanches = await ranchesApi.list(false);
+      if (!isCurrent()) return false;
       const now = new Date().toISOString();
       if (fullRanches.length > 0) {
-        await db.transaction('rw', [db.ranches], async () => {
-          for (const r of fullRanches) {
-            await db.ranches.put({
-              id: r.idRancho,
-              remoteId: r.idRancho,
-              ranchId: r.idRancho,
-              nombre: r.nombre,
-              ubicacionGeneral: r.ubicacionGeneral,
-              estado: r.estado,
-              createdAt: r.creadoEn || now,
-              updatedAt: now,
-              syncStatus: 'synced',
-              serverVersion: r.versionRegistro ?? 1,
-              deletedAt: r.eliminadoEn ?? null
-            });
-          }
-        });
+        await RanchRepository.upsertFromServer(
+          fullRanches.map((r) => ({
+            id: r.idRancho,
+            remoteId: r.idRancho,
+            ranchId: r.idRancho,
+            nombre: r.nombre,
+            ubicacionGeneral: r.ubicacionGeneral,
+            estado: r.estado,
+            createdAt: r.creadoEn || now,
+            updatedAt: now,
+            syncStatus: 'synced',
+            serverVersion: r.versionRegistro ?? 1,
+            deletedAt: r.eliminadoEn ?? null
+          }))
+        );
       }
 
-      if (!currentSession) return false;
+      if (!currentSession || !isCurrent()) return false;
 
       const roleByRanch = new Map(currentSession.ranchos.map((r) => [r.idRancho, r.rol]));
-      const syncedList: LoginRanchoDto[] = fullRanches.map((r) => ({
-        idRancho: r.idRancho,
-        nombre: r.nombre,
-        rol: roleByRanch.get(r.idRancho) || 'Admin'
-      }));
-      await reconcileLocalCacheForUser(currentSession.idUsuario, syncedList);
+      const syncedList: LoginRanchoDto[] = fullRanches.flatMap((r) => {
+        const rol = roleByRanch.get(r.idRancho);
+        return rol ? [{ idRancho: r.idRancho, nombre: r.nombre, rol }] : [];
+      });
+      await reconcileLocalCacheForUser(syncedList);
+      if (!currentSession || !isCurrent()) return false;
       emit({ ...currentSession, ranchos: syncedList });
-      return fullRanches.length > 0;
+      return syncedList.length > 0;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         return false;
       }
-      if (!currentSession) return false;
+      if (!currentSession || !isCurrent()) return false;
       emit(currentSession);
       return currentSession.ranchos.length > 0;
     }
@@ -1093,41 +1353,46 @@ export const AuthService = {
    * Inicia sesión contra `POST /api/auth/login` delegando todas las validaciones al Backend.
    */
   async login(correo: string, contrasena: string): Promise<LoginFlowResult> {
+    requireSecureStorage();
     const cleanEmail = correo.trim().toLowerCase();
+    const idDispositivo = getOrCreateDeviceId();
+    const priorUserId = currentSession?.idUsuario;
+    const priorKey = priorUserId ? DatabaseManager.getDataKey(priorUserId) : null;
 
-    const res = await authApi.login({
-      correo: cleanEmail,
-      contrasena
-    });
+    const epoch = closeAccountContext();
+    if (serverLogout) await serverLogout;
+    assertAccountEpoch(epoch);
+    const res = await authApi.login({ correo: cleanEmail, contrasena, idDispositivo });
     const session = buildSessionFromLoginResponse(res, cleanEmail);
-
-    currentSession = session;
-    needsOnlineRevalidationFlag = false;
-    activeRanchId = resolveValidActiveRanchId(session);
-    notifyAuthenticatedSessionEstablished();
-    if (activeRanchId) {
-      writePersistedActiveRanchId(session.idUsuario, activeRanchId);
-    }
-    persistSessionToStorage(session);
+    await prepareOnlineAccount(session, epoch, session.idUsuario === priorUserId ? priorKey : null);
     await hydrateRanchesToIndexedDb(session.ranchos, session.idUsuario);
+    assertAccountEpoch(epoch);
+    await OfflineUnlockService.clearLocalSessionLock(session.idUsuario);
+    assertAccountEpoch(epoch);
+    this.rememberLastActivityAt(session.idUsuario, Date.now());
+    AuthTokenStore.setRefreshToken(res.refreshToken ?? null);
+    emit(session);
 
     const hasRanch = await this.verifyHasRanchFromBackend();
+    assertAccountEpoch(epoch);
     await this.refreshDownloadedRanchIds();
+    assertAccountEpoch(epoch);
 
     await OfflineUnlockService.refreshOnlineAuthorization(currentSession ?? session).catch(
       () => null
     );
 
-    void SyncScheduler.refreshState(true);
-    if (
-      SyncScheduler.isStarted() &&
-      (typeof navigator === 'undefined' || navigator.onLine)
-    ) {
-      void SyncScheduler.triggerSync('startup');
-    }
+    assertAccountEpoch(epoch);
+    const effectiveSession = currentSession ?? session;
+    SyncScheduler.handleAuthSessionChanged({
+      userId: effectiveSession.idUsuario,
+      hasOnlineSession: true,
+      authMode: effectiveSession.authMode,
+      triggerSyncIfOnline: true
+    });
 
     return {
-      session: currentSession ?? session,
+      session: effectiveSession,
       hasRanch
     };
   },
@@ -1137,6 +1402,7 @@ export const AuthService = {
    * Crea el usuario sin iniciar sesión automáticamente para que el usuario ingrese desde Iniciar Sesión.
    */
   async registerUser(input: RegisterUserInput): Promise<RegisterUserResult> {
+    requireSecureStorage();
     const cleanEmail = input.correo.trim().toLowerCase();
     const res = await authApi.register({
       nombre: input.nombre.trim(),
@@ -1202,23 +1468,130 @@ export const AuthService = {
     return profile;
   },
 
+  /**
+   * Intenta renovar el JWT expirado usando `POST /api/auth/refresh` (rotación segura de refresh token).
+   * Conserva intacto el Outbox local si la renovación falla.
+   */
+  async tryRefreshSession(): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return false;
+    }
+    const refreshToken = AuthTokenStore.getRefreshToken();
+    if (!refreshToken) {
+      return false;
+    }
+    if (sessionRefreshInFlight?.token === refreshToken) {
+      return await sessionRefreshInFlight.task;
+    }
+    if (refreshThrottle?.token === refreshToken && Date.now() < refreshThrottle.retryAt) {
+      const { error, retryAt } = refreshThrottle;
+      throw new ApiError(error.message, error.status, error.data, retryAt - Date.now(), error, error.errorCode);
+    }
+    refreshThrottle = null;
+
+    const epoch = accountEpoch;
+    const attempt = {
+      token: refreshToken,
+      task: (async () => {
+        try {
+          const res = await authApi.refresh(refreshToken, getOrCreateDeviceId());
+          if (AuthTokenStore.getRefreshToken() !== refreshToken) return false;
+          if (!res?.token) {
+            AuthTokenStore.clearRefreshToken();
+            return false;
+          }
+          const fallbackEmail = currentSession?.correo ?? res.correo ?? '';
+          const refreshedSession = buildSessionFromLoginResponse(res, fallbackEmail);
+          if (currentSession && currentSession.idUsuario !== refreshedSession.idUsuario) return false;
+          if (await OfflineUnlockService.isLocalSessionLocked(refreshedSession.idUsuario)) return false;
+          await prepareOnlineAccount(refreshedSession, epoch);
+          if (AuthTokenStore.getRefreshToken() !== refreshToken) return false;
+          if (res.refreshToken) AuthTokenStore.setRefreshToken(res.refreshToken);
+          emit(refreshedSession);
+          SyncScheduler.handleAuthSessionChanged({
+            userId: refreshedSession.idUsuario,
+            hasOnlineSession: true,
+            authMode: refreshedSession.authMode,
+            triggerSyncIfOnline: false
+          });
+          return true;
+        } catch (err) {
+          if (AuthTokenStore.getRefreshToken() !== refreshToken || !(err instanceof ApiError)) {
+            return false;
+          }
+          if (err.status === 429) {
+            refreshThrottle = { token: refreshToken, retryAt: Date.now() + refreshRetryDelay(err), error: err };
+            throw err;
+          }
+          if (err.status === 401 || err.status === 403) {
+            AuthTokenStore.clearRefreshToken();
+          }
+          return false;
+        }
+      })()
+    };
+    sessionRefreshInFlight = attempt;
+    try {
+      return await attempt.task;
+    } finally {
+      if (sessionRefreshInFlight === attempt) sessionRefreshInFlight = null;
+    }
+  },
+
+  /**
+   * Consulta el resumen de operaciones locales sin confirmar antes de cerrar sesión,
+   * para informar al usuario que sus cambios permanecerán guardados en el dispositivo.
+   */
+  async getPendingOutboxSummary(): Promise<{
+    pendingCount: number;
+    failedCount: number;
+    conflictCount: number;
+    totalUnconfirmed: number;
+  }> {
+    if (DatabaseManager.isLocked()) {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0, totalUnconfirmed: 0 };
+    }
+    try {
+      const unconfirmed = await OutboxRepository.getUnconfirmedOrdered();
+      let pendingCount = 0;
+      let failedCount = 0;
+      let conflictCount = 0;
+      for (const op of unconfirmed) {
+        if (op.estado === 'failed') failedCount++;
+        else if (op.estado === 'conflict') conflictCount++;
+        else pendingCount++;
+      }
+      return {
+        pendingCount,
+        failedCount,
+        conflictCount,
+        totalUnconfirmed: unconfirmed.length
+      };
+    } catch {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0, totalUnconfirmed: 0 };
+    }
+  },
+
   logout(options?: { skipServerCall?: boolean }): void {
     const prevUserId = currentSession?.idUsuario;
-    const wasOnlineSession = currentSession?.authMode !== 'offline-local';
+    const wasOnlineSession = currentSession !== null && currentSession.authMode !== 'offline-local';
+    const refreshToken = AuthTokenStore.getRefreshToken();
     const shouldNotifyServer =
       !options?.skipServerCall &&
       wasOnlineSession &&
       typeof navigator !== 'undefined' &&
       navigator.onLine;
-    SyncCrossTabLock.forceReleaseLocalLease();
-    emit(null);
-    if (prevUserId && OfflineUnlockService.getSnapshot().enrolledAccounts.some((a) => a.userId === prevUserId)) {
+    closeAccountContext();
+    // Proteger datos locales aislados de la cuenta al cerrar sesión (conservando intacto el Outbox)
+    if (
+      prevUserId &&
+      OfflineUnlockService.getSnapshot().enrolledAccounts.some((a) => a.userId === prevUserId)
+    ) {
       void OfflineUnlockService.lockSession(prevUserId);
+    } else if (DatabaseManager.getActiveUserId() !== null) {
+      DatabaseManager.lockActiveDatabase();
     }
-    if (shouldNotifyServer) {
-      void authApi.logout().catch(() => undefined);
-    }
-    void SyncScheduler.refreshState();
+    if (shouldNotifyServer) void endServerSession(refreshToken);
   },
 
   /**
@@ -1230,16 +1603,16 @@ export const AuthService = {
   async logoutAndRemoveLocalAccess(options?: { skipServerCall?: boolean }): Promise<void> {
     const prevUserId =
       currentSession?.idUsuario ?? OfflineUnlockService.getSnapshot().activeAccount?.userId;
-    const wasOnlineSession = currentSession?.authMode !== 'offline-local';
+    const wasOnlineSession = currentSession !== null && currentSession.authMode !== 'offline-local';
+    const refreshToken = AuthTokenStore.getRefreshToken();
     const shouldNotifyServer =
       !options?.skipServerCall &&
       wasOnlineSession &&
       typeof navigator !== 'undefined' &&
       navigator.onLine;
 
-    SyncCrossTabLock.forceReleaseLocalLease();
-    AuthTokenStore.clearAccessToken();
-    emit(null);
+    closeAccountContext();
+    const remoteLogout = shouldNotifyServer ? endServerSession(refreshToken) : null;
 
     if (prevUserId) {
       await OfflineUnlockService.logoutAndRemoveLocalAccess(prevUserId);
@@ -1247,12 +1620,11 @@ export const AuthService = {
       DatabaseManager.lockActiveDatabase();
     }
 
-    if (shouldNotifyServer) {
-      await authApi.logout().catch(() => undefined);
-    }
-    void SyncScheduler.refreshState();
+    await remoteLogout;
   }
 };
+
+registerTokenRefreshHandler(() => AuthService.tryRefreshSession());
 
 registerUnauthorizedHandler(() => {
   if (currentSession && currentSession.authMode !== 'offline-local') {

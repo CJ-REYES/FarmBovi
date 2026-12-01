@@ -40,6 +40,15 @@ function validInput(overrides: Partial<CattleInput> = {}): CattleInput {
 }
 
 describe('cattle.validation', () => {
+  it('normaliza solo espacios SQL, conserva ceros y cuenta caracteres Unicode', () => {
+    const tag = '000-\t' + '🐄'.repeat(45);
+    const padded = validInput({ arete: ` ${tag} ` });
+    expect(normalizeCattleInput(padded).arete).toBe(tag);
+    expect(validateCattleInput(padded).arete).toBeUndefined();
+    expect(validateCattleInput(validInput({ arete: tag + 'A' })).arete).toMatch(/50/);
+    expect(validateCattleInput(validInput({ arete: '\t\u00a0' })).arete).toBeDefined();
+  });
+
   it('valida correctamente un animal completo conforme al contrato Backend', () => {
     const errors = validateCattleInput(validInput(), {
       ranches,
@@ -101,16 +110,6 @@ describe('cattle.validation', () => {
     expect(errors.fechaNacimiento).toMatch(/futura/i);
     expect(errors.fechaIngreso).toMatch(/anterior a la fecha de nacimiento/i);
     expect(errors.fechaSalida).toMatch(/fecha de salida/i);
-  });
-
-  it('bloquea arete duplicado en el mismo rancho (Regla 03)', () => {
-    const errors = validateCattleInput(validInput(), {
-      ranches,
-      lots,
-      duplicateAreteExists: true,
-      today: '2026-11-19'
-    });
-    expect(errors.arete).toMatch(/ya existe/i);
   });
 
   it('normaliza espacios y limpia fechaSalida cuando el animal está Activo', () => {

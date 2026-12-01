@@ -16,10 +16,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { checkWebAuthnSupport, type WebAuthnSupportStatus } from '../../lib/security/webauthn-local';
-import {
-  OfflineUnlockService,
-  type SecurityAuditEventDto
-} from '../../services/offline-unlock.service';
+import { OfflineUnlockService } from '../../services/offline-unlock.service';
+import { isRunningAsInstalledPwa } from '../../platform/runtime';
 
 const TTL_OPTIONS = [
   { hours: 24, label: '24 horas' },
@@ -38,6 +36,7 @@ const INACTIVITY_OPTIONS = [
 
 export default function OfflineUnlockSetupCard() {
   const navigate = useNavigate();
+  const installed = isRunningAsInstalledPwa();
   const {
     session,
     isOnlineAuthenticated,
@@ -56,7 +55,6 @@ export default function OfflineUnlockSetupCard() {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [recentEvents, setRecentEvents] = useState<SecurityAuditEventDto[]>([]);
 
   const enrolledForCurrent = session
     ? offlineSnapshot.enrolledAccounts.find((a) => a.userId === session.idUsuario) ?? null
@@ -67,9 +65,6 @@ export default function OfflineUnlockSetupCard() {
     void OfflineUnlockService.initialize(isOnlineAuthenticated);
     void checkWebAuthnSupport().then((status) => {
       if (active) setWebAuthnStatus(status);
-    });
-    void OfflineUnlockService.listSecurityEvents(8).then((events) => {
-      if (active) setRecentEvents([...events].reverse());
     });
     return () => {
       active = false;
@@ -83,11 +78,6 @@ export default function OfflineUnlockSetupCard() {
   if (!session) {
     return null;
   }
-
-  const refreshEvents = async () => {
-    const events = await OfflineUnlockService.listSecurityEvents(8);
-    setRecentEvents([...events].reverse());
-  };
 
   const handleEnrollPin = async (e: FormEvent) => {
     e.preventDefault();
@@ -107,14 +97,11 @@ export default function OfflineUnlockSetupCard() {
     try {
       await OfflineUnlockService.enrollPinForOnlineSession(session, pin, {
         offlineTtlHours: ttlHours,
-        inactivityTimeoutMinutes: inactivityMinutes
+        inactivityTimeoutMinutes: installed ? undefined : inactivityMinutes
       });
       setPin('');
       setConfirmPin('');
-      setFeedback(
-        'Acceso offline configurado: clave AES-256-GCM envuelta con PBKDF2-HMAC-SHA256 (310,000 iteraciones) y guardada en IndexedDB.'
-      );
-      await refreshEvents();
+      setFeedback('Acceso sin conexión activado.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo configurar el PIN local.');
     } finally {
@@ -153,11 +140,10 @@ export default function OfflineUnlockSetupCard() {
         const updated = await OfflineUnlockService.enablePasskey(session.idUsuario, session);
         setFeedback(
           updated.passkeyPrfBacked
-            ? 'Passkey WebAuthn registrada con respaldo criptográfico PRF para descifrar la bóveda offline.'
-            : 'Passkey WebAuthn registrada con verificación de firma pública (ECDSA/RSA). Conserva tu PIN como respaldo.'
+            ? 'Llave de acceso lista para desbloquear la aplicación sin conexión.'
+            : 'Para desbloquear sin conexión en este dispositivo, usa tu PIN local.'
         );
       }
-      await refreshEvents();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo actualizar la Passkey.');
     } finally {
@@ -167,19 +153,18 @@ export default function OfflineUnlockSetupCard() {
 
   const handleRotateKey = async () => {
     if (!enrolledForCurrent || rotatePin.length < 6) {
-      setErrorMsg('Introduce tu PIN actual para rotar la clave local AES-256-GCM.');
+      setErrorMsg('Introduce tu PIN actual para actualizar la protección.');
       return;
     }
     setErrorMsg(null);
     setFeedback(null);
     setSaving(true);
     try {
-      const rotated = await OfflineUnlockService.rotateDataKey(session.idUsuario, rotatePin);
+      await OfflineUnlockService.rotateDataKey(session.idUsuario, rotatePin);
       setRotatePin('');
       setFeedback(
-        `Clave de cifrado local rotada correctamente a versión v${rotated.keyVersion} con nuevo salt y nonce.`
+        'Se actualizó la protección del acceso sin conexión.'
       );
-      await refreshEvents();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo rotar la clave local.');
     } finally {
@@ -194,9 +179,8 @@ export default function OfflineUnlockSetupCard() {
     try {
       await OfflineUnlockService.revokeAccount(session.idUsuario);
       setFeedback(
-        'Acceso offline local revocado para esta cuenta. Tus operaciones pendientes en Outbox se conservan seguras.'
+        'Acceso sin conexión desactivado. Tus cambios pendientes se conservan.'
       );
-      await refreshEvents();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudo revocar el acceso offline.');
     } finally {
@@ -228,12 +212,8 @@ export default function OfflineUnlockSetupCard() {
           </div>
           <div className="min-w-0">
             <h2 className="text-base font-bold text-brand-forest">
-              Acceso Local Offline (Passkey WebAuthn + PIN cifrado)
+              Acceso sin conexión
             </h2>
-            <p className="text-xs text-brand-slate/70 break-words">
-              Motor: {offlineSnapshot.storageBackend} · Dispositivo:{' '}
-              <code className="text-[11px]">{offlineSnapshot.deviceId ?? 'pendiente'}</code>
-            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -264,9 +244,7 @@ export default function OfflineUnlockSetupCard() {
         <div className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
           <ShieldAlert size={16} className="shrink-0 mt-0.5" />
           <span>
-            Estás trabajando con <strong>desbloqueo local offline</strong> (sin JWT activo). Para
-            modificar tu PIN, registrar una Passkey o sincronizar cambios en Outbox, conéctate a
-            Internet e inicia sesión.
+            Inicia sesión con Internet para cambiar tu PIN o sincronizar tus cambios.
           </span>
         </div>
       )}
@@ -306,42 +284,36 @@ export default function OfflineUnlockSetupCard() {
             </p>
           </div>
           <div>
-            <p className="text-brand-slate/60 font-medium">Método activo / Versión de clave</p>
+            <p className="text-brand-slate/60 font-medium">Método de desbloqueo</p>
             <p className="font-semibold text-brand-slate">
-              {enrolledForCurrent.passkeyEnabled ? 'Passkey WebAuthn + PIN local' : 'PIN local'} ·
-              AES-256-GCM v{enrolledForCurrent.keyVersion}
+              {enrolledForCurrent.passkeyPrfBacked ? 'Llave de acceso o PIN' : 'PIN local'}
             </p>
           </div>
-          <div>
-            <p className="text-brand-slate/60 font-medium flex items-center gap-1">
-              <Clock size={12} /> Bloqueo por inactividad
-            </p>
-            <select
-              aria-label="Tiempo de bloqueo por inactividad"
-              value={enrolledForCurrent.inactivityTimeoutMinutes ?? inactivityMinutes}
-              disabled={saving}
-              onChange={(e) => void handleInactivityUpdate(Number(e.target.value))}
-              className="mt-1 h-8 px-2 rounded-md border border-border-light bg-surface-white text-xs font-semibold text-brand-slate"
-            >
-              {INACTIVITY_OPTIONS.map((opt) => (
-                <option key={opt.minutes} value={opt.minutes}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!installed && (
+            <div>
+              <p className="text-brand-slate/60 font-medium flex items-center gap-1">
+                <Clock size={12} /> Bloqueo por inactividad
+              </p>
+              <select
+                aria-label="Tiempo de bloqueo por inactividad"
+                value={enrolledForCurrent.inactivityTimeoutMinutes ?? inactivityMinutes}
+                disabled={saving}
+                onChange={(e) => void handleInactivityUpdate(Number(e.target.value))}
+                className="mt-1 h-8 px-2 rounded-md border border-border-light bg-surface-white text-xs font-semibold text-brand-slate"
+              >
+                {INACTIVITY_OPTIONS.map((opt) => (
+                  <option key={opt.minutes} value={opt.minutes}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       )}
 
       {isOnlineAuthenticated && (
         <form onSubmit={(e) => void handleEnrollPin(e)} className="space-y-3 pt-1">
-          <p className="text-xs text-brand-slate/75 leading-relaxed">
-            El PIN local nunca se guarda en texto plano ni en <code>localStorage</code>: deriva una
-            llave mediante <strong>PBKDF2-HMAC-SHA256 (310,000 iteraciones + salt único)</strong>{' '}
-            para proteger una clave <strong>AES-256-GCM</strong> exclusiva de tu cuenta. Si olvidas
-            tu PIN o pierdes tu Passkey, inicia sesión online con tu correo y contraseña para
-            restablecer el acceso local y recuperar tus datos del servidor.
-          </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
@@ -402,26 +374,28 @@ export default function OfflineUnlockSetupCard() {
                 ))}
               </select>
             </div>
-            <div>
-              <label
-                htmlFor="setup-inactivity-timeout"
-                className="block text-xs font-semibold text-brand-slate mb-1"
-              >
-                Bloqueo por inactividad
-              </label>
-              <select
-                id="setup-inactivity-timeout"
-                value={inactivityMinutes}
-                onChange={(e) => setInactivityMinutes(Number(e.target.value))}
-                className="w-full h-10 px-3 rounded-lg border border-border-light bg-surface-app text-sm"
-              >
-                {INACTIVITY_OPTIONS.map((opt) => (
-                  <option key={opt.minutes} value={opt.minutes}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!installed && (
+              <div>
+                <label
+                  htmlFor="setup-inactivity-timeout"
+                  className="block text-xs font-semibold text-brand-slate mb-1"
+                >
+                  Bloqueo por inactividad
+                </label>
+                <select
+                  id="setup-inactivity-timeout"
+                  value={inactivityMinutes}
+                  onChange={(e) => setInactivityMinutes(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-lg border border-border-light bg-surface-app text-sm"
+                >
+                  {INACTIVITY_OPTIONS.map((opt) => (
+                    <option key={opt.minutes} value={opt.minutes}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -468,7 +442,7 @@ export default function OfflineUnlockSetupCard() {
                   htmlFor="rotate-key-pin"
                   className="block text-[11px] font-semibold text-brand-slate/75 mb-1"
                 >
-                  Rotar clave AES-256-GCM (PIN actual)
+                  Actualizar protección (PIN actual)
                 </label>
                 <input
                   id="rotate-key-pin"
@@ -488,38 +462,19 @@ export default function OfflineUnlockSetupCard() {
                 className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-border-light text-xs font-semibold text-brand-slate hover:bg-surface-secondary disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw size={13} />
-                Rotar clave local
+                Actualizar protección
               </button>
             </div>
           )}
 
           {webAuthnStatus && !webAuthnStatus.supported && webAuthnStatus.reason && (
             <p className="text-[11px] text-brand-slate/65">
-              Passkeys / WebAuthn: {webAuthnStatus.reason}
+              En este dispositivo puedes desbloquear con tu PIN.
             </p>
           )}
         </form>
       )}
 
-      {recentEvents.length > 0 && (
-        <div className="pt-2 border-t border-border-light space-y-1.5">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-brand-slate/50">
-            Eventos recientes de seguridad local
-          </p>
-          <ul className="space-y-1 max-h-36 overflow-y-auto text-[11px] text-brand-slate/80">
-            {recentEvents.map((ev, idx) => (
-              <li key={`${ev.timestampUtcMs}-${idx}`} className="flex justify-between gap-2">
-                <span className="truncate">
-                  <strong className="text-brand-slate">{ev.eventType}</strong>: {ev.detail}
-                </span>
-                <span className="text-brand-slate/50 shrink-0">
-                  {new Date(ev.timestampUtcMs).toLocaleTimeString()}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </section>
   );
 }

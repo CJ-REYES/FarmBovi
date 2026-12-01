@@ -4,7 +4,7 @@ import type { LocalLot } from '../schema';
 
 class LotTransactionalRepository extends BaseTransactionalRepository<LocalLot> {
   constructor() {
-    super('lots', db.lots);
+    super('lots');
   }
 
   async getByNameInRanch(
@@ -19,6 +19,7 @@ class LotTransactionalRepository extends BaseTransactionalRepository<LocalLot> {
       .filter(
         (l) =>
           !l.deletedAt &&
+          !l.scopeRemoved &&
           l.id !== excludeId &&
           l.nombre.trim().toLowerCase() === normalized
       )
@@ -33,9 +34,9 @@ class LotTransactionalRepository extends BaseTransactionalRepository<LocalLot> {
       ? db.lots.where('ranchId').equals(options.ranchId)
       : db.lots.toCollection();
 
-    const items = options?.includeDeleted
-      ? await collection.toArray()
-      : await collection.filter((l) => !l.deletedAt).toArray();
+    const items = await collection.filter((l) =>
+      !l.scopeRemoved && (options?.includeDeleted || !l.deletedAt)
+    ).toArray();
 
     return items.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }
@@ -48,7 +49,7 @@ class LotTransactionalRepository extends BaseTransactionalRepository<LocalLot> {
     return await db.cattle
       .where('loteId')
       .equals(lotId)
-      .filter((c) => !c.deletedAt)
+      .filter((c) => !c.deletedAt && !c.scopeRemoved)
       .count();
   }
 }

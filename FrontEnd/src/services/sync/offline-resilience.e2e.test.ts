@@ -1,6 +1,7 @@
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, PERSISTED_SESSION_META_KEY, authApi, ranchesApi } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, FarmBoviLocalDB, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
@@ -81,7 +82,9 @@ async function seedRanch(id: string, nombre: string): Promise<void> {
 
 describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JWT y multi-rancho', () => {
   beforeEach(async () => {
+    DatabaseManager.resetToDefaultDatabase();
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     window.sessionStorage.clear();
@@ -109,8 +112,8 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     ]);
 
     SyncHttpClient.configureEndpoints({
-      pushEndpoint: 'http://localhost:5000/api/sync/operaciones',
-      pullEndpoint: 'http://localhost:5000/api/sync/cambios'
+      pushEndpoint: '/api/sync/operaciones',
+      pullEndpoint: '/api/sync/cambios'
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
@@ -202,27 +205,33 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(snapOffline.isOnline).toBe(false);
     expect(snapOffline.state).toBe('offline');
 
-    // La operación sigue pendiente con el mismo idOperacion y 0 intentos quemados
+    // La operación queda en unknown_result con el mismo idOperacion y 0 intentos quemados
     const opAfterDrop = await db.outbox.get(originalOpId);
-    expect(opAfterDrop?.estado).toBe('pendiente');
+    expect(opAfterDrop?.estado).toBe('unknown_result');
     expect(opAfterDrop?.intentos).toBe(0);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('pending');
 
-    // Intento 2: regresa el internet -> envía el mismo idOperacion y confirma
+    // Intento 2: regresa el internet -> reconcilia via GET (NOT_FOUND -> retryable), reenvía el mismo idOperacion y confirma
+    const statusSpy = vi.spyOn(SyncHttpClient, 'getOperationStatus').mockResolvedValueOnce({
+      idOperacion: originalOpId,
+      status: 'NOT_FOUND',
+      codigoHttp: 404
+    });
     setNavigatorOnline(true);
     const recoveredCycle = await SyncScheduler.triggerSync('online_recovered');
     expect(recoveredCycle?.allTasksCompleted).toBe(true);
+    expect(statusSpy).toHaveBeenCalledWith(originalOpId, created.lot.id);
     expect(sendSpy).toHaveBeenCalledTimes(2);
     expect(sentOpIds[0]).toBe(originalOpId);
     expect(sentOpIds[1]).toBe(originalOpId);
 
     const opAfterRecovery = await db.outbox.get(originalOpId);
-    expect(opAfterRecovery?.estado).toBe('confirmado');
+    expect(opAfterRecovery?.estado).toBe('confirmed');
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('synced');
     expect(SyncScheduler.getSnapshot().state).toBe('synced');
   });
 
-  it('2. Reinicio del navegador tras operación/media interrumpida: recupera en_proceso y subiendo, mantiene idOperacion + idDispositivo e idempotencia ALREADY_PROCESSED', async () => {
+  it('2. Reinicio del navegador tras operación/media interrumpida: recupera processing y subiendo, mantiene idOperacion + idDispositivo e idempotencia ALREADY_PROCESSED', async () => {
     await seedRanch(RANCH_A, 'Rancho Reinicio');
     const created = await LotService.create({
       idRancho: RANCH_A,
@@ -232,9 +241,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     });
     const op = (await db.outbox.where('idEntidad').equals(created.lot.id).first())!;
 
-    // Simular cierre abrupto del navegador dejando Outbox en 'en_proceso' y Media en 'subiendo'
+    // Simular cierre abrupto del navegador dejando Outbox en 'processing' (sin envío previo) y Media en 'subiendo'
     await db.outbox.update(op.idOperacion, {
-      estado: 'en_proceso',
+      estado: 'processing',
       idDispositivo: null
     });
 
@@ -262,7 +271,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     setNavigatorOnline(false);
     await SyncScheduler.handleAppStartup();
 
-    expect((await db.outbox.get(op.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op.idOperacion))?.estado).toBe('pending');
     expect((await db.media.get(mediaId))?.estadoArchivo).toBe('pendiente_subida');
 
     // Al volver a estar en línea, reenvía con idDispositivo persistido y recibe ALREADY_PROCESSED
@@ -291,7 +300,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
 
     // Verificar que idDispositivo quedó persistido en IndexedDB y no hubo duplicados
     const persistedOp = await db.outbox.get(op.idOperacion);
-    expect(persistedOp?.estado).toBe('confirmado');
+    expect(persistedOp?.estado).toBe('confirmed');
     expect(persistedOp?.idDispositivo).toBe(capturedDeviceId);
     expect(await db.lots.count()).toBe(1);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('synced');
@@ -432,7 +441,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(firstPush.confirmedCount).toBe(0);
 
     const opAfter503 = await db.outbox.get(op.idOperacion);
-    expect(opAfter503?.estado).toBe('fallido');
+    expect(opAfter503?.estado).toBe('retryable');
     expect(opAfter503?.intentos).toBe(1);
     expect(opAfter503?.proximoIntento).toBeTruthy();
 
@@ -500,9 +509,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(pullSpy).not.toHaveBeenCalled();
 
     // Ninguna de las 2 operaciones quemó intentos ni se borró
-    expect((await db.outbox.get(op1.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op1.idOperacion))?.estado).toBe('pending');
     expect((await db.outbox.get(op1.idOperacion))?.intentos).toBe(0);
-    expect((await db.outbox.get(op2.idOperacion))?.estado).toBe('pendiente');
+    expect((await db.outbox.get(op2.idOperacion))?.estado).toBe('pending');
     expect((await db.outbox.get(op2.idOperacion))?.intentos).toBe(0);
 
     expect(SyncScheduler.getSnapshot().authRequired).toBe(true);
@@ -603,8 +612,8 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(await CheckpointRepository.getCursor('lots', RANCH_B)).toBe('cursor_rancho_B_v1');
   });
 
-  it('7. Cambio de usuario: purga filas synced de TODAS las tablas de la cuenta anterior, conserva cambios pendientes sin enviarlos con 403', async () => {
-    window.localStorage.setItem('farmbovi_last_user_id', USER_A);
+  it('7. Cambio de usuario: aísla filas de la cuenta anterior y conserva sus cambios pendientes', async () => {
+    DatabaseManager.activateForUser(USER_A);
     await seedRanch(RANCH_A, 'Rancho Usuario A');
 
     const now = new Date().toISOString();
@@ -714,7 +723,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
 
     await AuthService.login('b@farmbovi.test', 'Secret123!');
 
-    // Todas las filas synced del Usuario A se purgaron (cattle, weighings, reproduction, syncMetadata)
+    // La base B comienza sin datos de A.
     expect(await db.cattle.count()).toBe(0);
     expect(await db.weighings.count()).toBe(0);
     expect(await db.reproductionRecords.count()).toBe(0);
@@ -722,8 +731,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     expect(await db.ranches.get(RANCH_A)).toBeUndefined();
     expect(await db.ranches.get(RANCH_B)).toBeDefined();
 
-    // El lote pendiente del Usuario A NO se perdió
-    const preservedLot = await db.lots.get(pendingLotA.lot.id);
+    expect(await db.lots.get(pendingLotA.lot.id)).toBeUndefined();
+    const sourceA = new FarmBoviLocalDB(DatabaseManager.getDatabaseNameForUser(USER_A));
+    const preservedLot = await sourceA.lots.get(pendingLotA.lot.id);
     expect(preservedLot).toBeDefined();
     expect(preservedLot?.syncStatus).toBe('pending');
 
@@ -731,10 +741,12 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     const sendSpy = vi.spyOn(SyncHttpClient, 'sendOperation');
     const pushSummary = await PushSyncEngine.pushPendingOperations();
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(pushSummary.skippedForeignRanchCount).toBe(1);
+    expect(pushSummary.skippedForeignRanchCount).toBe(0);
 
-    const opA = await db.outbox.where('idEntidad').equals(pendingLotA.lot.id).first();
-    expect(opA?.estado).toBe('pendiente');
+    const opA = await sourceA.outbox.where('idEntidad').equals(pendingLotA.lot.id).first();
+    expect(await sourceA.cattle.get(syncedCattleId)).toBeDefined();
+    sourceA.close();
+    expect(opA?.estado).toBe('pending');
     expect(opA?.intentos).toBe(0);
   });
 
@@ -893,12 +905,12 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     const summary = await PushSyncEngine.pushPendingOperations();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(summary.confirmedCount).toBe(0);
-    expect(summary.transientErrorCount).toBe(1);
+    expect(summary.unknownResultCount).toBe(1);
 
-    // La operación sigue en Outbox (NO confirmada, NO eliminada) y el lote sigue pending
+    // La operación sigue en Outbox en unknown_result (NO confirmada, NO eliminada) y el lote sigue pending
     const persistedOp = await db.outbox.get(op.idOperacion);
     expect(persistedOp).toBeDefined();
-    expect(persistedOp?.estado).toBe('fallido');
+    expect(persistedOp?.estado).toBe('unknown_result');
     expect(persistedOp?.ultimoError).toMatch(/Respuesta del servidor no válida/i);
     expect((await db.lots.get(created.lot.id))?.syncStatus).toBe('pending');
   });

@@ -6,6 +6,8 @@ import {
   buildApiUrl
 } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
+import { normalizeEarTag } from '../../lib/ear-tag';
+import { GENEALOGY_DOCUMENT_FIELDS } from '../../types/genealogy';
 import { OfflineUnlockService } from '../offline-unlock.service';
 import type { LocalOutboxQueue, OutboxOperationType, SyncEntityName } from '../../lib/database/schema';
 import type {
@@ -14,16 +16,19 @@ import type {
   SyncBatchPushResponseDto,
   SyncConflictFieldDiffDto,
   SyncEndpointsConfig,
+  SyncOperationReconciliationResultDto,
   SyncOperationRequestDto,
   SyncOperationResultDto,
   SyncPullRequestDto,
   SyncPullResponseDto
 } from '../../types/sync-contracts';
 import {
+  validateOperationStatusResponse,
   validateSyncBatchPushResponse,
   validateSyncOperationResult,
   validateSyncPullResponse
 } from './sync-response.validator';
+import { classifySyncError } from './sync-error-classifier';
 import { isValidGuid } from '../cattle.validation';
 
 export class SyncEndpointNotConfiguredError extends Error {
@@ -42,22 +47,26 @@ const DEVICE_ID_STORAGE_KEY = 'farmbovi_device_id';
 let fallbackDeviceId: string | null = null;
 
 export function getOrCreateDeviceId(): string {
-  const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
-  if (nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)) {
-    return nativeDeviceId;
-  }
   if (typeof window !== 'undefined') {
     try {
       const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
       if (existing && /^[A-Za-z0-9._:@-]{3,120}$/.test(existing)) {
         return existing;
       }
-      const generated = `pwa-web-${generateUuid()}`;
+      const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
+      const generated =
+        nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)
+          ? nativeDeviceId
+          : `pwa-web-${generateUuid()}`;
       window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
       return generated;
     } catch {
       // Continuar con identificador de memoria si localStorage no está disponible
     }
+  }
+  const nativeDeviceId = OfflineUnlockService.getNativeDeviceId();
+  if (nativeDeviceId && /^[A-Za-z0-9._:@-]{3,120}$/.test(nativeDeviceId)) {
+    return nativeDeviceId;
   }
   if (!fallbackDeviceId) {
     fallbackDeviceId = `pwa-web-${generateUuid()}`;
@@ -68,6 +77,7 @@ export function getOrCreateDeviceId(): string {
 const CLIENT_ENTITY_TO_BACKEND: Partial<Record<SyncEntityName, string>> = {
   ranches: 'Rancho',
   lots: 'Lote',
+  pastures: 'Potrero',
   cattle: 'Animal',
   genealogy: 'GenealogiaAnimal',
   weighings: 'Pesaje',
@@ -118,6 +128,25 @@ function resolveBackendRecordId(dto: SyncOperationRequestDto): string {
   return dto.idEntidad;
 }
 
+function normalizeTimestampForBackend(rawFecha: string): string {
+  const trimmed = rawFecha.trim();
+  if (!trimmed) return trimmed;
+  // Fecha calendario pura ("yyyy-MM-dd") se conserva intacta
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  // Si ya incluye zona horaria explícita ("Z" o "±HH:MM"), conservarla
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) {
+    return trimmed;
+  }
+  // Cadena local proveniente de datetime-local o registros previos en cola (ej. "2026-11-05T08:12:00")
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return trimmed;
+}
+
 function normalizeCattlePayloadForBackend(
   rawPayload: unknown,
   idRegistro: string,
@@ -133,9 +162,9 @@ function normalizeCattlePayloadForBackend(
 
   const arete =
     typeof rawPayload.arete === 'string'
-      ? rawPayload.arete.trim()
+      ? normalizeEarTag(rawPayload.arete)
       : typeof rawPayload.areteSiniiga === 'string'
-        ? rawPayload.areteSiniiga.trim()
+        ? normalizeEarTag(rawPayload.areteSiniiga)
         : undefined;
   const sexo =
     typeof rawPayload.sexo === 'string'
@@ -160,6 +189,9 @@ function normalizeCattlePayloadForBackend(
   }
 
   if (idLote !== undefined) backendPayload.idLote = idLote;
+  const rawPotrero = rawPayload.idPotrero !== undefined ? rawPayload.idPotrero : rawPayload.potreroId;
+  if (rawPotrero === null || typeof rawPotrero === 'string')
+    backendPayload.idPotrero = typeof rawPotrero === 'string' ? rawPotrero.trim() || null : null;
   if (arete !== undefined) backendPayload.arete = arete;
   if (typeof rawPayload.raza === 'string') backendPayload.raza = rawPayload.raza.trim();
   if (sexo !== undefined) backendPayload.sexo = sexo;
@@ -174,6 +206,12 @@ function normalizeCattlePayloadForBackend(
   }
   if (typeof rawPayload.procedencia === 'string') {
     backendPayload.procedencia = rawPayload.procedencia.trim();
+  }
+  if ('procedenciaDetalle' in rawPayload && rawPayload.procedenciaDetalle !== undefined) {
+    backendPayload.procedenciaDetalle =
+      rawPayload.procedenciaDetalle && typeof rawPayload.procedenciaDetalle === 'object'
+        ? rawPayload.procedenciaDetalle
+        : null;
   }
   if (typeof rawPayload.estado === 'string') {
     backendPayload.estado = rawPayload.estado.trim();
@@ -194,14 +232,15 @@ function normalizeCattlePayloadForBackend(
   return backendPayload;
 }
 
-function normalizeLotPayloadForBackend(
+function normalizeRanchCatalogPayloadForBackend(
   rawPayload: unknown,
   idRegistro: string,
   idRancho: string,
-  tipoOperacion: OutboxOperationType
+  tipoOperacion: OutboxOperationType,
+  idField: 'idLote' | 'idPotrero'
 ): Record<string, unknown> {
   if (tipoOperacion === 'DELETE') {
-    return { idLote: idRegistro };
+    return { [idField]: idRegistro };
   }
   if (!isPlainRecord(rawPayload)) {
     return {};
@@ -209,7 +248,7 @@ function normalizeLotPayloadForBackend(
 
   const backendPayload: Record<string, unknown> = {};
   if (tipoOperacion === 'CREATE') {
-    backendPayload.idLote = idRegistro;
+    backendPayload[idField] = idRegistro;
     backendPayload.idRancho = idRancho;
   }
 
@@ -295,7 +334,7 @@ function normalizeMovementPayloadForBackend(
 
   const fecha = readTextOrNull(['fecha']);
   if (typeof fecha === 'string') {
-    backendPayload.fecha = fecha;
+    backendPayload.fecha = normalizeTimestampForBackend(fecha);
   }
 
   const origenExterno = readTextOrNull(['origenExterno']);
@@ -394,10 +433,12 @@ function normalizeFeedingPayloadForBackend(
   }
 
   const inicio = readTextOrNull(['inicio', 'fecha']);
-  if (typeof inicio === 'string') backendPayload.inicio = inicio;
+  if (typeof inicio === 'string') backendPayload.inicio = normalizeTimestampForBackend(inicio);
 
   const fin = readTextOrNull(['fin']);
-  if (fin !== undefined) backendPayload.fin = fin;
+  if (fin !== undefined) {
+    backendPayload.fin = typeof fin === 'string' ? normalizeTimestampForBackend(fin) : fin;
+  }
 
   const cambioDieta = readTextOrNull(['cambioDieta']);
   if (cambioDieta !== undefined) backendPayload.cambioDieta = cambioDieta;
@@ -440,21 +481,30 @@ function normalizeWeighingPayloadForBackend(
     }
   }
 
-  const rawPeso = rawPayload.pesoRealKg ?? rawPayload.peso;
+  const origenPesaje = rawPayload.origenPesaje;
+  const manualLegacy = typeof origenPesaje === 'string' && origenPesaje.trim().toLowerCase() === 'manual';
+  const alias = rawPayload.peso;
+  const canonical = rawPayload.pesoRealKg;
+  const ambiguousAlias = alias != null && (!manualLegacy || (canonical != null && Number(alias) !== Number(canonical)));
+  const rawPeso = canonical ?? (manualLegacy && !ambiguousAlias ? alias : undefined);
   if (typeof rawPeso === 'number' && Number.isFinite(rawPeso)) {
     backendPayload.pesoRealKg = rawPeso;
   } else if (typeof rawPeso === 'string' && rawPeso.trim().length > 0) {
     const parsed = Number(rawPeso);
     if (Number.isFinite(parsed)) backendPayload.pesoRealKg = parsed;
   }
+  if (ambiguousAlias) backendPayload.peso = alias;
+  for (const key of ['pesoEstimadoKg', 'pesoOrigenNoConfirmadoKg'] as const) {
+    if (rawPayload[key] != null) backendPayload[key] = rawPayload[key];
+  }
 
   const fecha = readTextOrNull(['fecha']);
-  if (typeof fecha === 'string') backendPayload.fecha = fecha;
+  if (typeof fecha === 'string') backendPayload.fecha = normalizeTimestampForBackend(fecha);
 
   const fuenteBascula = readTextOrNull(['fuenteBascula']);
   if (typeof fuenteBascula === 'string') {
     backendPayload.fuenteBascula = fuenteBascula;
-  } else if (tipoOperacion === 'CREATE') {
+  } else if (tipoOperacion === 'CREATE' && !ambiguousAlias) {
     backendPayload.fuenteBascula = 'Báscula registrada en campo';
   }
 
@@ -468,10 +518,7 @@ function normalizeWeighingPayloadForBackend(
   const observaciones = readTextOrNull(['observaciones']);
   if (observaciones !== undefined) backendPayload.observaciones = observaciones;
 
-  const origenPesaje = readTextOrNull(['origenPesaje']);
-  if (typeof origenPesaje === 'string') {
-    backendPayload.origenPesaje = origenPesaje;
-  }
+  if (origenPesaje !== undefined) backendPayload.origenPesaje = origenPesaje;
 
   return backendPayload;
 }
@@ -515,7 +562,7 @@ function normalizeHealthEventPayloadForBackend(
   if (typeof tipo === 'string') backendPayload.tipo = tipo;
 
   const fecha = readTextOrNull(['fecha']);
-  if (typeof fecha === 'string') backendPayload.fecha = fecha;
+  if (typeof fecha === 'string') backendPayload.fecha = normalizeTimestampForBackend(fecha);
 
   const sintomas = readTextOrNull(['sintomas']);
   if (sintomas !== undefined) backendPayload.sintomas = sintomas;
@@ -598,10 +645,15 @@ function normalizeTreatmentPayloadForBackend(
   if (typeof frecuencia === 'string') backendPayload.frecuencia = frecuencia;
 
   const fechaInicio = readTextOrNull(['fechaInicio']);
-  if (typeof fechaInicio === 'string') backendPayload.fechaInicio = fechaInicio;
+  if (typeof fechaInicio === 'string') {
+    backendPayload.fechaInicio = normalizeTimestampForBackend(fechaInicio);
+  }
 
   const fechaFin = readTextOrNull(['fechaFin']);
-  if (fechaFin !== undefined) backendPayload.fechaFin = fechaFin;
+  if (fechaFin !== undefined) {
+    backendPayload.fechaFin =
+      typeof fechaFin === 'string' ? normalizeTimestampForBackend(fechaFin) : fechaFin;
+  }
 
   const responsable = readTextOrNull(['responsable']);
   if (typeof responsable === 'string') backendPayload.responsable = responsable;
@@ -750,6 +802,11 @@ function normalizeGenealogyPayloadForBackend(
   const observaciones = readTextOrNull(['observaciones']);
   if (observaciones !== undefined) backendPayload.observaciones = observaciones;
 
+  for (const key of GENEALOGY_DOCUMENT_FIELDS) {
+    const value = readTextOrNull([key]);
+    if (value !== undefined) backendPayload[key] = value;
+  }
+
   return backendPayload;
 }
 
@@ -822,7 +879,9 @@ function normalizeAlertPayloadForBackend(
   if (typeof descripcion === 'string') backendPayload.descripcion = descripcion;
 
   const fechaProgramada = readTextOrNull(['fechaProgramada', 'fecha']);
-  if (typeof fechaProgramada === 'string') backendPayload.fechaProgramada = fechaProgramada;
+  if (typeof fechaProgramada === 'string') {
+    backendPayload.fechaProgramada = normalizeTimestampForBackend(fechaProgramada);
+  }
 
   const estado = readTextOrNull(['estado']);
   if (typeof estado === 'string') {
@@ -832,7 +891,12 @@ function normalizeAlertPayloadForBackend(
   }
 
   const fechaCompletado = readTextOrNull(['fechaCompletado']);
-  if (fechaCompletado !== undefined) backendPayload.fechaCompletado = fechaCompletado;
+  if (fechaCompletado !== undefined) {
+    backendPayload.fechaCompletado =
+      typeof fechaCompletado === 'string'
+        ? normalizeTimestampForBackend(fechaCompletado)
+        : fechaCompletado;
+  }
 
   return backendPayload;
 }
@@ -872,30 +936,19 @@ function normalizeRanchPayloadForBackend(
   return backendPayload;
 }
 
-function buildBackendPushBody(dto: SyncOperationRequestDto): {
-  body: Record<string, unknown>;
-  deviceId: string;
-} {
-  const candidateDevice = typeof dto.idDispositivo === 'string' ? dto.idDispositivo.trim() : '';
-  const deviceId =
-    candidateDevice && /^[A-Za-z0-9._:@-]{3,120}$/.test(candidateDevice)
-      ? candidateDevice
-      : getOrCreateDeviceId();
-  const idRancho = resolvePayloadRanchId(dto);
+export function normalizeBackendPushPayload(dto: SyncOperationRequestDto): Record<string, unknown> {
   const idRegistro = resolveBackendRecordId(dto);
-  const entidadBackend = CLIENT_ENTITY_TO_BACKEND[dto.entidad] ?? dto.entidad;
-  const parsedVersionBase =
-    dto.tipoOperacion === 'CREATE' || dto.versionBase === null || dto.versionBase === undefined
-      ? null
-      : Number(dto.versionBase);
-
-  const normalizedPayload =
+  const idRancho = resolvePayloadRanchId(dto);
+  return (
     dto.entidad === 'ranches'
       ? normalizeRanchPayloadForBackend(dto.payload, idRegistro, dto.tipoOperacion)
       : dto.entidad === 'cattle'
         ? normalizeCattlePayloadForBackend(dto.payload, idRegistro, idRancho, dto.tipoOperacion)
-        : dto.entidad === 'lots'
-        ? normalizeLotPayloadForBackend(dto.payload, idRegistro, idRancho, dto.tipoOperacion)
+        : dto.entidad === 'lots' || dto.entidad === 'pastures'
+        ? normalizeRanchCatalogPayloadForBackend(
+            dto.payload, idRegistro, idRancho, dto.tipoOperacion,
+            dto.entidad === 'pastures' ? 'idPotrero' : 'idLote'
+          )
         : dto.entidad === 'movements'
           ? normalizeMovementPayloadForBackend(dto.payload, idRegistro, dto.tipoOperacion)
           : dto.entidad === 'feedingRecords'
@@ -927,7 +980,26 @@ function buildBackendPushBody(dto: SyncOperationRequestDto): {
                           )
                         : isPlainRecord(dto.payload)
                           ? dto.payload
-                          : {};
+                          : {}
+  );
+}
+
+function buildBackendPushBody(dto: SyncOperationRequestDto): {
+  body: Record<string, unknown>;
+  deviceId: string;
+} {
+  const candidateDevice = typeof dto.idDispositivo === 'string' ? dto.idDispositivo.trim() : '';
+  const deviceId =
+    candidateDevice && /^[A-Za-z0-9._:@-]{3,120}$/.test(candidateDevice)
+      ? candidateDevice
+      : getOrCreateDeviceId();
+  const idRancho = resolvePayloadRanchId(dto);
+  const idRegistro = resolveBackendRecordId(dto);
+  const entidadBackend = CLIENT_ENTITY_TO_BACKEND[dto.entidad] ?? dto.entidad;
+  const parsedVersionBase =
+    dto.tipoOperacion === 'CREATE' || dto.versionBase === null || dto.versionBase === undefined
+      ? null
+      : Number(dto.versionBase);
 
   return {
     deviceId,
@@ -941,7 +1013,7 @@ function buildBackendPushBody(dto: SyncOperationRequestDto): {
       versionBase:
         parsedVersionBase !== null && Number.isFinite(parsedVersionBase) ? parsedVersionBase : null,
       fechaLocal: dto.fechaCreacionCliente,
-      payload: normalizedPayload
+      payload: normalizeBackendPushPayload(dto)
     }
   };
 }
@@ -955,129 +1027,160 @@ let configuredEndpoints: SyncEndpointsConfig = {
     BACKEND_ROUTES.SYNC_PULL
 };
 
+function operationLocalTimestamp(op: LocalOutboxQueue): string {
+  const offset = op.desfaseFechaCreacionMinutos;
+  const timestamp = Date.parse(op.fechaCreacion);
+  if (offset === undefined || !Number.isInteger(offset) || Math.abs(offset) > 840 || !Number.isFinite(timestamp)) {
+    return op.fechaCreacion;
+  }
+  const localTime = new Date(timestamp + offset * 60_000).toISOString().slice(0, -1);
+  const absoluteOffset = Math.abs(offset);
+  const hours = String(Math.floor(absoluteOffset / 60)).padStart(2, '0');
+  const minutes = String(absoluteOffset % 60).padStart(2, '0');
+  return `${localTime}${offset < 0 ? '-' : '+'}${hours}:${minutes}`;
+}
+
 function mapHttpErrorToOperationResult(
   dto: SyncOperationRequestDto,
   err: unknown
 ): SyncOperationResultDto {
-  if (err instanceof ApiError) {
-    const body =
-      err.data && typeof err.data === 'object'
-        ? (err.data as Record<string, unknown>)
+  const policy = classifySyncError(err, { phase: 'push' });
+  const body =
+    err instanceof ApiError && err.data && typeof err.data === 'object'
+      ? (err.data as Record<string, unknown>)
+      : null;
+
+  if (policy.category === 'CONFLICT') {
+    const rawServerState = body?.estadoServidor ?? body?.datosServidor;
+    const serverState =
+      rawServerState && typeof rawServerState === 'object' && !Array.isArray(rawServerState)
+        ? (rawServerState as Record<string, unknown>)
         : null;
+    const serverVersion =
+      typeof body?.versionServidor === 'number' || typeof body?.versionServidor === 'string'
+        ? body.versionServidor
+        : null;
+    const remoteRecordId =
+      typeof body?.idRegistro === 'string' && body.idRegistro.trim().length > 0
+        ? body.idRegistro
+        : null;
+    const camposModificados = Array.isArray(body?.camposModificados)
+      ? (body.camposModificados as SyncConflictFieldDiffDto[])
+      : undefined;
 
-    // 409 Conflict: versión base desactualizada, eliminación concurrente o restricción de integridad
-    if (err.status === 409) {
-      const conflictType = typeof body?.tipoConflicto === 'string' ? body.tipoConflicto : '';
-      const rawServerState = body?.estadoServidor ?? body?.datosServidor;
-      const serverState =
-        rawServerState && typeof rawServerState === 'object' && !Array.isArray(rawServerState)
-          ? (rawServerState as Record<string, unknown>)
-          : null;
-      const serverVersion =
-        typeof body?.versionServidor === 'number' || typeof body?.versionServidor === 'string'
-          ? body.versionServidor
-          : null;
-      const remoteRecordId =
-        typeof body?.idRegistro === 'string' && body.idRegistro.trim().length > 0
-          ? body.idRegistro
-          : null;
-      const camposModificados = Array.isArray(body?.camposModificados)
-        ? (body.camposModificados as SyncConflictFieldDiffDto[])
-        : undefined;
-
-      if (
-        conflictType === 'DUPLICATE_OR_INVALID_REFERENCE' ||
-        conflictType === 'CONSTRAINT_VIOLATION' ||
-        conflictType === 'IDEMPOTENCY_HASH_MISMATCH'
-      ) {
-        return {
-          idOperacion: dto.idOperacion,
-          entidad: dto.entidad,
-          idEntidad: dto.idEntidad,
-          resultado: 'VALIDATION_ERROR',
-          mensaje: err.message,
-          codigoHttp: 409
-        };
-      }
-
-      const normalizedConflictType: 'VERSION_MISMATCH' | 'DELETED_ON_SERVER' =
-        conflictType === 'DELETED_ON_SERVER' ? 'DELETED_ON_SERVER' : 'VERSION_MISMATCH';
-
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        remoteId: remoteRecordId,
-        resultado: 'CONFLICT',
-        tipoConflicto: normalizedConflictType,
-        camposModificados,
-        versionServidor: serverVersion,
-        estadoServidor: serverState,
-        mensaje: err.message,
-        codigoHttp: 409
-      };
-    }
-
-    // 400 / 422: error de validación de dominio o esquema
-    if (err.status === 400 || err.status === 422) {
-      // Si el Backend aún no implementa esta entidad en Sync (p. ej. Pesaje), mantenerla
-      // pendiente en la cola en lugar de descartarla permanentemente.
-      if (err.status === 400 && /no está soportada para sincronización/i.test(err.message)) {
-        return {
-          idOperacion: dto.idOperacion,
-          entidad: dto.entidad,
-          idEntidad: dto.idEntidad,
-          resultado: 'TRANSIENT_ERROR',
-          mensaje:
-            'El servidor aún no habilita la sincronización para esta entidad. El registro permanece seguro en IndexedDB y en la cola pendiente.',
-          codigoHttp: err.status
-        };
-      }
-
-      const fieldErrors =
-        body?.errors && typeof body.errors === 'object' && !Array.isArray(body.errors)
-          ? (body.errors as Record<string, string[]>)
-          : body?.erroresCampos &&
-              typeof body.erroresCampos === 'object' &&
-              !Array.isArray(body.erroresCampos)
-            ? (body.erroresCampos as Record<string, string[]>)
-            : undefined;
-
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        resultado: 'VALIDATION_ERROR',
-        mensaje: err.message,
-        erroresCampos: fieldErrors,
-        codigoHttp: err.status
-      };
-    }
-
-    // 401 / 403: sesión expirada o permisos insuficientes (sin exponer tokens)
-    if (err.status === 401 || err.status === 403) {
-      return {
-        idOperacion: dto.idOperacion,
-        entidad: dto.entidad,
-        idEntidad: dto.idEntidad,
-        resultado: 'TRANSIENT_ERROR',
-        mensaje:
-          err.status === 401
-            ? 'Sesión no autenticada o expirada. Inicia sesión nuevamente para sincronizar.'
-            : 'Permisos insuficientes para sincronizar en este rancho.',
-        codigoHttp: err.status
-      };
-    }
-
-    // 408, 429, 500, 502, 503, 504, status 0 (red/timeout) o respuestas malformadas
     return {
       idOperacion: dto.idOperacion,
       entidad: dto.entidad,
       idEntidad: dto.idEntidad,
-      resultado: 'TRANSIENT_ERROR',
-      mensaje: err.message,
-      codigoHttp: err.status,
-      retryAfterMs: err.retryAfterMs
+      remoteId: remoteRecordId,
+      resultado: 'CONFLICT',
+      categoriaError: 'CONFLICT',
+      tipoConflicto: policy.conflictType ?? 'VERSION_MISMATCH',
+      camposModificados,
+      versionServidor: serverVersion,
+      estadoServidor: serverState,
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 409
+    };
+  }
+
+  if (policy.category === 'VALIDATION_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'VALIDATION_ERROR',
+      categoriaError: 'VALIDATION_ERROR',
+      mensaje: policy.message,
+      erroresCampos: policy.erroresCampos,
+      codigoHttp: policy.httpStatus ?? 422
+    };
+  }
+
+  if (policy.category === 'AUTH_EXPIRED') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'AUTH_EXPIRED',
+      categoriaError: 'AUTH_EXPIRED',
+      mensaje: policy.message,
+      codigoHttp: 401
+    };
+  }
+
+  if (policy.category === 'FORBIDDEN') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'FORBIDDEN',
+      categoriaError: 'FORBIDDEN',
+      mensaje: policy.message,
+      codigoHttp: 403
+    };
+  }
+
+  if (policy.category === 'NOT_FOUND') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'NOT_FOUND',
+      categoriaError: 'NOT_FOUND',
+      mensaje: policy.message,
+      codigoHttp: 404
+    };
+  }
+
+  if (policy.category === 'RATE_LIMITED') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'RATE_LIMITED',
+      categoriaError: 'RATE_LIMITED',
+      mensaje: policy.message,
+      codigoHttp: 429,
+      retryAfterMs: policy.retryAfterMs
+    };
+  }
+
+  if (policy.category === 'TIMEOUT') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'TIMEOUT',
+      categoriaError: 'TIMEOUT',
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 0,
+      retryAfterMs: policy.retryAfterMs
+    };
+  }
+
+  if (policy.category === 'NETWORK_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'NETWORK_ERROR',
+      categoriaError: 'NETWORK_ERROR',
+      mensaje: policy.message,
+      codigoHttp: 0
+    };
+  }
+
+  if (policy.category === 'SERVER_ERROR') {
+    return {
+      idOperacion: dto.idOperacion,
+      entidad: dto.entidad,
+      idEntidad: dto.idEntidad,
+      resultado: 'SERVER_ERROR',
+      categoriaError: 'SERVER_ERROR',
+      mensaje: policy.message,
+      codigoHttp: policy.httpStatus ?? 500,
+      retryAfterMs: policy.retryAfterMs
     };
   }
 
@@ -1085,11 +1188,11 @@ function mapHttpErrorToOperationResult(
     idOperacion: dto.idOperacion,
     entidad: dto.entidad,
     idEntidad: dto.idEntidad,
-    resultado: 'TRANSIENT_ERROR',
-    mensaje:
-      err instanceof Error
-        ? err.message
-        : 'Error de infraestructura durante la comunicación de sincronización.'
+    resultado: 'UNKNOWN_RESULT',
+    categoriaError: 'UNKNOWN',
+    mensaje: policy.message,
+    codigoHttp: policy.httpStatus ?? undefined,
+    retryAfterMs: policy.retryAfterMs
   };
 }
 
@@ -1135,7 +1238,7 @@ export const SyncHttpClient = {
       tipoOperacion: op.tipoOperacion,
       versionBase: op.versionBase,
       payload: op.payload,
-      fechaCreacionCliente: op.fechaCreacion
+      fechaCreacionCliente: operationLocalTimestamp(op)
     };
   },
 
@@ -1175,8 +1278,8 @@ export const SyncHttpClient = {
           idOperacion: dto.idOperacion,
           entidad: dto.entidad,
           idEntidad: dto.idEntidad,
-          resultado: 'TRANSIENT_ERROR',
-          mensaje: `Respuesta del servidor no válida: ${validation.reason}`,
+          resultado: 'UNKNOWN_RESULT',
+          mensaje: `Respuesta del servidor no válida tras el envío (requiere reconciliación): ${validation.reason}`,
           codigoHttp: response.status
         };
       }
@@ -1187,6 +1290,117 @@ export const SyncHttpClient = {
       };
     } catch (err) {
       return mapHttpErrorToOperationResult(dto, err);
+    }
+  },
+
+  /**
+   * Consulta el resultado idempotente definitivo de una operación individual en el servidor
+   * (`GET /api/sync/operaciones/{idOperacion}`) para reconciliar operaciones en `unknown_result`.
+   */
+  async getOperationStatus(
+    idOperacion: string,
+    fallbackEntityId?: string
+  ): Promise<SyncOperationReconciliationResultDto> {
+    if (!configuredEndpoints.pushEndpoint) {
+      throw new SyncEndpointNotConfiguredError('push');
+    }
+
+    const basePushPath = configuredEndpoints.pushEndpoint.replace(/\/+$/, '');
+    const statusUrl = `${basePushPath}/${encodeURIComponent(idOperacion)}`;
+
+    try {
+      const response = await apiRequest<unknown>(statusUrl, {
+        method: 'GET',
+        headers: {
+          'X-Idempotency-Key': idOperacion
+        }
+      });
+
+      const validation = validateOperationStatusResponse(
+        response.data,
+        idOperacion,
+        fallbackEntityId
+      );
+      if (!validation.valid) {
+        return {
+          idOperacion,
+          status: 'UNKNOWN',
+          codigoHttp: response.status,
+          mensaje: `Respuesta de reconciliación no concluyente: ${validation.reason}`
+        };
+      }
+
+      return {
+        ...validation.value,
+        codigoHttp: response.status
+      };
+    } catch (err) {
+      const policy = classifySyncError(err, { phase: 'reconcile' });
+
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          return {
+            idOperacion,
+            status: 'AUTH_REQUIRED',
+            codigoHttp: 401,
+            categoriaError: 'AUTH_EXPIRED',
+            mensaje: policy.message
+          };
+        }
+
+        if (err.status === 403) {
+          return {
+            idOperacion,
+            status: 'FORBIDDEN',
+            codigoHttp: 403,
+            categoriaError: 'FORBIDDEN',
+            mensaje: policy.message
+          };
+        }
+
+        if (err.status === 404) {
+          // Solo confiar en 404 si el cuerpo cumple estrictamente el contrato `EstadoOperacionSyncResponse`
+          // (`estado: "not_found"`, `aplicada: false`, `idOperacion` coincidente). Un 404 genérico de
+          // proxy/CDN/gateway NO confirma que la operación no se haya aplicado y se mantiene en UNKNOWN.
+          const validation = validateOperationStatusResponse(
+            err.data,
+            idOperacion,
+            fallbackEntityId
+          );
+          if (validation.valid && validation.value.status === 'NOT_FOUND') {
+            return {
+              ...validation.value,
+              codigoHttp: 404
+            };
+          }
+          return {
+            idOperacion,
+            status: 'UNKNOWN',
+            codigoHttp: 404,
+            categoriaError: 'UNKNOWN',
+            mensaje:
+              'HTTP 404 sin contrato estructurado de reconciliación; se conserva resultado desconocido para reintentar consulta.'
+          };
+        }
+
+        return {
+          idOperacion,
+          status: 'UNKNOWN',
+          codigoHttp: err.status,
+          categoriaError: policy.category,
+          retryAfterMs: err.retryAfterMs,
+          mensaje: policy.message
+        };
+      }
+
+      return {
+        idOperacion,
+        status: 'UNKNOWN',
+        codigoHttp: policy.httpStatus ?? undefined,
+        categoriaError: policy.category,
+        retryAfterMs: policy.retryAfterMs,
+        mensaje: policy.message
+      };
     }
   },
 
@@ -1243,7 +1457,7 @@ export const SyncHttpClient = {
       queryParams.set('cursorOpaco', requestDto.cursorOpaco);
     }
     if (requestDto.ranchId) {
-      queryParams.set('ranchId', requestDto.ranchId);
+      queryParams.set('idRancho', requestDto.ranchId);
     }
 
     const separator = configuredEndpoints.pullEndpoint.includes('?') ? '&' : '?';

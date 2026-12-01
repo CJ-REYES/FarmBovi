@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -11,12 +11,12 @@ import {
   Loader2,
   Lock,
   Mail,
-  ShieldCheck,
   User,
   UserPlus,
   WifiOff
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
+import { isRunningAsInstalledPwa } from '../../platform/runtime';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { AuthService } from '../../services/auth.service';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
@@ -29,12 +29,14 @@ interface AuthPageProps {
 }
 
 export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
+  const installed = isRunningAsInstalledPwa();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectState = (location.state as RedirectLocationState | null) ?? null;
   const postAuthTarget = resolveSafeRedirectPath(redirectState, '/dashboard');
   const { isAuthenticated, session, offlineGateState, offlineSnapshot } = useAuth();
   const { isOnline } = useConnectivity();
+  const recoveryMessage = useSyncExternalStore(AuthService.subscribe, AuthService.getLocalStorageRecoveryMessage);
 
   const [authTab, setAuthTab] = useState<'login' | 'register'>(() =>
     initialMode === 'register' ? 'register' : 'login'
@@ -151,9 +153,9 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const frameAnimClass = animDir === 'right' ? 'fb-anim-frame-right' : 'fb-anim-frame-left';
 
   return (
-    <div className="h-screen overflow-y-auto bg-surface-app flex flex-col lg:flex-row">
+    <div className="app-page-viewport overflow-y-auto bg-surface-app flex flex-col lg:flex-row">
       {/* Panel Izquierdo Institucional con Frame Animations */}
-      <aside className="relative lg:w-[44%] bg-gradient-to-br from-brand-forest via-brand-primary to-brand-dark text-white p-8 lg:p-12 flex flex-col justify-between overflow-hidden shrink-0">
+      <aside className="relative lg:w-[44%] bg-gradient-to-br from-brand-forest via-brand-primary to-brand-dark text-white p-5 sm:p-8 lg:p-12 flex flex-col justify-between overflow-hidden shrink-0">
         <div
           aria-hidden="true"
           className="absolute -top-20 -right-20 w-72 h-72 rounded-full bg-brand-yellow/15 blur-3xl pointer-events-none"
@@ -165,56 +167,32 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
 
         <div className="relative space-y-8">
           <div className="flex items-center justify-between gap-2">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-2 text-white/85 hover:text-white text-[13px] font-semibold"
-            >
-              <ArrowLeft size={16} />
-              <span>Volver al inicio</span>
-            </Link>
+            {!installed && (
+              <Link to="/" className="inline-flex items-center gap-2 text-white/85 hover:text-white text-[13px] font-semibold">
+                <ArrowLeft size={16} />
+                <span>Volver al inicio</span>
+              </Link>
+            )}
             <GanaBiviLogo variant="horizontal" tone="white" size={36} />
           </div>
 
           <div className="space-y-4 pt-2 fb-anim-fade-up">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/20 text-[11px] font-bold uppercase tracking-wider text-brand-yellow">
-              <ShieldCheck size={13} /> Autenticación centralizada en Backend
-            </span>
             <h1 className="text-3xl sm:text-4xl lg:text-5xl font-condensed font-bold leading-tight">
-              Tu hato organizado en campo y sincronizado en el servidor.
+              Administra tu rancho con GanaBivi.
             </h1>
             <p className="text-[14px] text-white/80 leading-relaxed max-w-md">
               Inicia sesión o crea tu cuenta para administrar tus ranchos, potreros, expedientes
-              individuales, pesajes, sanidad y reportes con soporte offline-first.
+              individuales, pesajes, sanidad y reportes.
             </p>
           </div>
 
-          <div className="hidden lg:grid grid-cols-1 gap-3 pt-2 fb-anim-fade-up fb-anim-delay-2">
-            <div className="p-3.5 rounded-xl bg-white/10 border border-white/15 backdrop-blur-xs">
-              <p className="text-[12px] font-bold text-brand-yellow">Acceso rápido y seguro</p>
-              <p className="text-[12px] text-white/80 mt-0.5">
-                Validación directa con el Backend (`POST /api/auth/login`) y sesión protegida con
-                JWT.
-              </p>
-            </div>
-            <div className="p-3.5 rounded-xl bg-white/10 border border-white/15 backdrop-blur-xs">
-              <p className="text-[12px] font-bold text-brand-yellow">Gestión multi-rancho</p>
-              <p className="text-[12px] text-white/80 mt-0.5">
-                Al entrar podrás registrar y administrar todos los ranchos que necesites desde la
-                sección Ranchos.
-              </p>
-            </div>
-          </div>
         </div>
 
-        <div className="relative pt-8 mt-8 border-t border-white/15 flex items-center justify-between text-[12px] text-white/75">
-          <span>PWA Offline-First · v0.1.0</span>
-          <span className="font-semibold text-brand-yellow">Acceso protegido · Sesión JWT</span>
-        </div>
       </aside>
 
       {/* Panel Derecho: Login y Crear Cuenta */}
-      <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
-        <div className="w-full max-w-md bg-surface-white border border-border-light rounded-2xl shadow-xl p-6 sm:p-8 space-y-6 fb-anim-fade-up">
+      <main className="flex flex-1 items-center justify-center p-4 sm:p-10">
+        <div className="w-full max-w-md bg-surface-white border border-border-light rounded-2xl shadow-xl p-5 sm:p-8 space-y-6 fb-anim-fade-up">
           {!isOnline && (
             <div
               role="status"
@@ -302,13 +280,13 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
             </div>
           )}
 
-          {errorMsg && (
+          {(errorMsg || recoveryMessage) && (
             <div
               role="alert"
               className="p-3.5 rounded-xl bg-status-danger/10 border border-status-danger/30 text-status-danger text-[13px] flex items-start gap-2"
             >
               <AlertCircle size={16} className="shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <span>{errorMsg || recoveryMessage}</span>
             </div>
           )}
 
@@ -546,6 +524,11 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
               Instalar App
             </Link>
           </div>
+          {import.meta.env.VITE_HISTORICAL_CUSTODY_PUBLIC_KEY && (
+            <Link to="/custodia-historica" className="text-[12px] font-semibold text-brand-primary underline">
+              Custodia del historial local
+            </Link>
+          )}
         </div>
       </main>
     </div>

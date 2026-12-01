@@ -24,7 +24,7 @@ namespace FarmBovi.Tests;
 
 /// <summary>
 /// Levanta la API real (pipeline completo: autenticación JWT, política global, filtros por rancho)
-/// sobre una base en memoria para comprobar respuestas HTTP reales.
+/// sobre una base en memoria o una base relacional aislada para comprobar respuestas HTTP reales.
 /// </summary>
 public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
 {
@@ -32,14 +32,19 @@ public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
     public const string Issuer = "FarmBovi.Api";
     public const string Audience = "FarmBovi.Clients";
     private readonly string _databaseName = "api-" + Guid.NewGuid().ToString("N");
+    private readonly string? _connectionString;
     private readonly string _tempStorageRoot = Path.Combine(
         Path.GetTempPath(),
         "farmbovi-test-media-" + Guid.NewGuid().ToString("N"));
 
+    public FarmBoviApiFactory() { }
+
+    internal FarmBoviApiFactory(string connectionString) => _connectionString = connectionString;
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:FarmBovi", "Server=localhost;Database=no_usada;User ID=x;Password=x;");
+        builder.UseSetting("ConnectionStrings:GanaBivi", _connectionString ?? "Server=localhost;Database=no_usada;User ID=x;Password=x;");
         builder.UseSetting("Jwt:SigningKey", SigningKey);
         builder.UseSetting("Jwt:Issuer", Issuer);
         builder.UseSetting("Jwt:Audience", Audience);
@@ -48,21 +53,25 @@ public sealed class FarmBoviApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("MediaStorage:PrivateRootPath", Path.Combine(_tempStorageRoot, "private-media"));
         builder.ConfigureTestServices(services =>
         {
-            var toRemove = services.Where(d =>
-                d.ServiceType == typeof(DbContextOptions<FarmDbContext>) ||
-                d.ServiceType == typeof(DbContextOptions) ||
-                d.ServiceType == typeof(FarmDbContext) ||
-                d.ServiceType == typeof(ProfilePhotoStorageService) ||
-                (d.ServiceType.IsGenericType &&
-                 d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration"))).ToList();
-            foreach (var descriptor in toRemove)
-                services.Remove(descriptor);
+            if (_connectionString is null)
+            {
+                var dbServices = services.Where(d =>
+                    d.ServiceType == typeof(DbContextOptions<FarmDbContext>) ||
+                    d.ServiceType == typeof(DbContextOptions) ||
+                    d.ServiceType == typeof(FarmDbContext) ||
+                    (d.ServiceType.IsGenericType &&
+                     d.ServiceType.GetGenericTypeDefinition().Name.StartsWith("IDbContextOptionsConfiguration"))).ToList();
+                foreach (var descriptor in dbServices)
+                    services.Remove(descriptor);
 
-            services.AddDbContext<FarmDbContext>(options => options
-                .UseInMemoryDatabase(_databaseName)
-                .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+                services.AddDbContext<FarmDbContext>(options => options
+                    .UseInMemoryDatabase(_databaseName)
+                    .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+            }
 
             // Aisla los archivos de prueba en un directorio temporal para no ensuciar BackEnd/public/imagenes
+            var photoService = services.Single(d => d.ServiceType == typeof(ProfilePhotoStorageService));
+            services.Remove(photoService);
             services.AddSingleton(new ProfilePhotoStorageService(_tempStorageRoot));
         });
     }
@@ -121,6 +130,54 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     private readonly Guid _loteA = Guid.NewGuid();
     private readonly Guid _animalA = Guid.NewGuid();
     private readonly Guid _eventA = Guid.NewGuid();
+
+    [Fact]
+    public async Task LocalStorageEnvelope_RequiresActiveSessionOnTheSameAccountAndDevice()
+    {
+        async Task<string> Login(string account, string device)
+        {
+            using var login = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+            using var response = await login.PostAsJsonAsync("/api/auth/login", new
+            {
+                correo = $"{account}@farmbovi.test", contrasena = Password, idDispositivo = device
+            });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+        }
+
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        const string endpoint = "/api/auth/local-storage-key";
+        using var anonymous = await client.PostAsJsonAsync(endpoint, new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-a"));
+        using var issued = await client.PostAsJsonAsync(endpoint, new { });
+        issued.EnsureSuccessStatusCode();
+        Assert.True(issued.Headers.CacheControl?.NoStore);
+        var original = await issued.Content.ReadFromJsonAsync<JsonElement>();
+        var envelope = original.GetProperty("envelope").GetString();
+        var key = original.GetProperty("dataKey").GetString();
+        Assert.Equal(32, Convert.FromBase64String(key!).Length);
+        Assert.DoesNotContain(key!, envelope!);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-a"));
+        using var reopened = await client.PostAsJsonAsync(endpoint, new { envelope });
+        reopened.EnsureSuccessStatusCode();
+        Assert.Equal(key, (await reopened.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dataKey").GetString());
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("admina", "storage-device-b"));
+        using var otherDevice = await client.PostAsJsonAsync(endpoint, new { envelope });
+        Assert.Equal(HttpStatusCode.BadRequest, otherDevice.StatusCode);
+        Assert.True(otherDevice.Headers.CacheControl?.NoStore);
+        Assert.Equal("LOCAL_STORAGE_ENVELOPE_UNAVAILABLE",
+            (await otherDevice.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errorCode").GetString());
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", await Login("adminb", "storage-device-a"));
+        using var otherAccount = await client.PostAsJsonAsync(endpoint, new { envelope });
+        Assert.Equal(HttpStatusCode.BadRequest, otherAccount.StatusCode);
+        Assert.Equal("LOCAL_STORAGE_ENVELOPE_UNAVAILABLE",
+            (await otherAccount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("errorCode").GetString());
+    }
 
     public async Task InitializeAsync()
     {
@@ -183,6 +240,8 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var token = body.RootElement.GetProperty("token").GetString();
         Assert.False(string.IsNullOrWhiteSpace(token));
+        var issued = new JwtSecurityTokenHandler().ReadJwtToken(token);
+        Assert.Equal(TimeSpan.FromHours(4), issued.ValidTo - issued.IssuedAt);
         Assert.Equal(_ranchA, body.RootElement.GetProperty("ranchos")[0].GetProperty("idRancho").GetGuid());
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -256,12 +315,12 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     {
         var other = Client(_adminB);
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/animales/{_animalA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/lotes/{_loteA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/ranchos/{_ranchA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync($"/api/eventos-sanitarios/{_eventA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.DeleteAsync($"/api/animales/{_animalA}")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.PutAsJsonAsync($"/api/lotes/{_loteA}",
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/animales/{_animalA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/lotes/{_loteA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/ranchos/{_ranchA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/eventos-sanitarios/{_eventA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.DeleteAsync($"/api/animales/{_animalA}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PutAsJsonAsync($"/api/lotes/{_loteA}",
             new { idLote = _loteA, idRancho = _ranchB, nombre = "Robado", estado = "Activo" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.PostAsJsonAsync("/api/animales", new
         {
@@ -272,7 +331,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             idAnimal = _animalA, tipo = "Vacuna", fecha = DateTime.UtcNow, responsable = "X"
         })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,
-            (await other.GetAsync($"/api/sync/cambios?entidad=cattle&ranchId={_ranchA}")).StatusCode);
+            (await other.GetAsync($"/api/sync/cambios?entidad=cattle&idRancho={_ranchA}")).StatusCode);
 
         var animals = await other.GetFromJsonAsync<JsonElement>("/api/animales");
         Assert.Equal(0, animals.GetArrayLength());
@@ -318,18 +377,21 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
             .EnumerateArray().Select(u => u.GetProperty("idUsuario").GetGuid()).ToList();
         Assert.Contains(_workerA, visibleToAdmin);
         Assert.DoesNotContain(_adminB, visibleToAdmin);
-        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/usuarios/{_adminB}")).StatusCode);
 
         // Un administrador de otro rancho no puede modificar ni eliminar usuarios de A.
         Assert.Equal(HttpStatusCode.Forbidden, (await otherAdmin.DeleteAsync($"/api/usuarios/{_workerA}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await otherAdmin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
             new { nombre = "X", correo = "workera@farmbovi.test", estado = "Inactivo" })).StatusCode);
 
-        // El administrador de A puede restablecer la contraseña de su trabajador.
-        Assert.Equal(HttpStatusCode.NoContent, (await admin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
+        // Administrar un rancho conserva la lectura de miembros y no concede mutaciones de cuentas.
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync("/api/usuarios",
+            new { nombre = "Nuevo", correo = "nuevo@farmbovi.test", contrasena = Password, estado = "Activo" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PutAsJsonAsync($"/api/usuarios/{_workerA}",
             new { nombre = "WorkerA", correo = "workera@farmbovi.test", contrasena = "NuevaClave123", estado = "Activo" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Client().PostAsJsonAsync("/api/auth/login",
-            new { correo = "workera@farmbovi.test", contrasena = "NuevaClave123" })).StatusCode);
+            new { correo = "workera@farmbovi.test", contrasena = Password })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.DeleteAsync($"/api/usuarios/{_workerA}")).StatusCode);
 
         // Nadie puede eliminarse a sí mismo.
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.DeleteAsync($"/api/usuarios/{_adminA}")).StatusCode);
@@ -384,7 +446,7 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         }
 
         // Sin permisos de rancho -> 403 AUTH_FORBIDDEN
-        var forbiddenRes = await Client(_adminB).GetAsync($"/api/animales/{_animalA}");
+        var forbiddenRes = await Client(_adminB).GetAsync($"/api/animales?idRancho={_ranchA}");
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenRes.StatusCode);
         Assert.Equal("application/problem+json", forbiddenRes.Content.Headers.ContentType?.MediaType);
         using (var doc = JsonDocument.Parse(await forbiddenRes.Content.ReadAsStringAsync()))
@@ -396,9 +458,9 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     [Fact]
     public async Task UsuarioInactivo_NoPuedeConsultarNiEditarSuPerfilEnUsuariosMe()
     {
-        var inactiveClient = Client(_inactive);
-        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.GetAsync("/api/usuarios/me")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await inactiveClient.PutAsJsonAsync("/api/usuarios/me", new
+        using var inactiveClient = Client(_inactive);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await inactiveClient.GetAsync("/api/usuarios/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await inactiveClient.PutAsJsonAsync("/api/usuarios/me", new
         {
             nombre = "Intento",
             correo = "inactivo@farmbovi.test"
@@ -407,44 +469,16 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SesionCookieHttpOnly_RecuperaTokenEnGetSessionYBloqueaCsrfDeOrigenNoAutorizado()
+    public async Task CookieExpirada_ConservaElDesafioDeAutenticacionEnUnaEscritura()
     {
-        var anon = Client();
-        var loginRes = await anon.PostAsJsonAsync("/api/auth/login", new
-        {
-            correo = "admina@farmbovi.test",
-            contrasena = Password
-        });
-        Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
-        Assert.True(loginRes.Headers.TryGetValues("Set-Cookie", out var setCookies));
-        var cookiePair = setCookies.First(c => c.StartsWith("farmbovi_auth=", StringComparison.OrdinalIgnoreCase)).Split(';', 2)[0];
-
-        // 1. Restaurar sesión solo con cookie devuelve token vigente para recuperar Authorization: Bearer
-        var cookieClient = _factory.CreateClient();
-        var sessionReq = new HttpRequestMessage(HttpMethod.Get, "/api/auth/session");
-        sessionReq.Headers.Add("Cookie", cookiePair);
-        var sessionRes = await cookieClient.SendAsync(sessionReq);
-        Assert.Equal(HttpStatusCode.OK, sessionRes.StatusCode);
-        using var sessionDoc = JsonDocument.Parse(await sessionRes.Content.ReadAsStringAsync());
-        var recoveredToken = sessionDoc.RootElement.GetProperty("token").GetString();
-        Assert.False(string.IsNullOrWhiteSpace(recoveredToken));
-
-        // 2. El token recuperado autentica correctamente peticiones Bearer posteriores
-        var bearerClient = _factory.CreateClient();
-        bearerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", recoveredToken);
-        Assert.Equal(HttpStatusCode.OK, (await bearerClient.GetAsync("/api/ranchos")).StatusCode);
-
-        // 3. Mutación usando SOLO cookie desde un Origin malicioso -> 403 AUTH_CSRF_ORIGIN_MISMATCH
-        var csrfReq = new HttpRequestMessage(HttpMethod.Post, "/api/lotes")
-        {
-            Content = JsonContent.Create(new { idRancho = _ranchA, nombre = "Lote CSRF", estado = "Activo" })
-        };
-        csrfReq.Headers.Add("Cookie", cookiePair);
-        csrfReq.Headers.Add("Origin", "https://evil.example");
-        var csrfRes = await cookieClient.SendAsync(csrfReq);
-        Assert.Equal(HttpStatusCode.Forbidden, csrfRes.StatusCode);
-        using var csrfDoc = JsonDocument.Parse(await csrfRes.Content.ReadAsStringAsync());
-        Assert.Equal("AUTH_CSRF_ORIGIN_MISMATCH", csrfDoc.RootElement.GetProperty("errorCode").GetString());
+        using var client = Client();
+        var token = FarmBoviApiFactory.CreateToken(_adminA, expires: DateTime.UtcNow.AddMinutes(-5));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/lotes");
+        request.Headers.Add("Cookie", $"farmbovi_auth={token}");
+        using var response = await client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("AUTH_TOKEN_EXPIRED", problem.RootElement.GetProperty("errorCode").GetString());
     }
 
     [Theory]
@@ -458,12 +492,36 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/login");
         preflight.Headers.Add("Origin", origin);
         preflight.Headers.Add("Access-Control-Request-Method", "POST");
-        preflight.Headers.Add("Access-Control-Request-Headers", "authorization,content-type");
+        preflight.Headers.Add("Access-Control-Request-Headers",
+            "authorization,content-type,if-match,x-device-id,x-idempotency-key,x-batch-idempotency-keys,x-expected-user-id");
 
         var response = await client.SendAsync(preflight);
         var hasAllowOrigin = response.Headers.TryGetValues("Access-Control-Allow-Origin", out var values) &&
                              values.Contains(origin);
         Assert.Equal(shouldAllow, hasAllowOrigin);
+        if (shouldAllow)
+        {
+            var allowedHeaders = string.Join(",", response.Headers.GetValues("Access-Control-Allow-Headers"));
+            Assert.Contains("If-Match", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Device-Id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Idempotency-Key", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Batch-Idempotency-Keys", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("X-Expected-User-Id", allowedHeaders, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task Cors_LaPermisividadLanDeDesarrolloNoSeActivaEnOtrosEntornos()
+    {
+        using var api = _factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("Cors:AllowLocalNetworkOrigins", "true"));
+        using var client = api.CreateClient();
+        using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/auth/login");
+        preflight.Headers.Add("Origin", "http://192.168.1.25:5173");
+        preflight.Headers.Add("Access-Control-Request-Method", "POST");
+        preflight.Headers.Add("Access-Control-Request-Headers", "content-type");
+        using var response = await client.SendAsync(preflight);
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
     }
 
     [Fact]
@@ -495,6 +553,6 @@ public sealed class AuthAndAuthorizationApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
 
         // Otro usuario NO tiene acceso al rancho recién sincronizado
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_adminB).GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client(_adminB).GetAsync($"/api/ranchos/{newRanchId}")).StatusCode);
     }
 }

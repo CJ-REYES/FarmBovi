@@ -1,91 +1,76 @@
 using System.Globalization;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
-using FarmBovi.Api.Data;
+using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
-using Microsoft.AspNetCore.Authorization;
+using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace FarmBovi.Api.Controllers;
 
-public sealed record CambioPullResponse(
-    Guid RemoteId,
-    Guid? ClientUuid,
-    string Operacion,
-    long VersionServidor,
-    JsonElement? Datos,
-    bool Eliminado,
-    DateTime ActualizadoEnServidor);
-
-public sealed record CambiosPullResponse(
-    string Entidad,
-    IReadOnlyList<CambioPullResponse> Cambios,
-    string? SiguienteCursorOpaco,
-    bool HayMasPaginas,
-    DateTime FechaServidor);
-
-/// <summary>
-/// Error de procesamiento Pull (HTTP 422). <c>CursorVigente</c> es el mismo cursor recibido:
-/// el cliente no debe avanzar su cursor local.
-/// </summary>
-public sealed record PullErrorResponse(
-    string Codigo,
-    string Mensaje,
-    string Entidad,
-    Guid IdCambio,
-    string EntidadServidor,
-    Guid RemoteId,
-    string? CursorVigente);
-
-[ApiController]
-[Route("api/sync/cambios")]
-[Authorize]
-public sealed class SyncController(FarmDbContext db) : ControllerBase
+public sealed partial class SincronizacionController
 {
-    private static readonly IReadOnlyDictionary<string, string[]> ServerEntitiesByClientEntity =
+    private static readonly IReadOnlyDictionary<string, string[]> PullServerEntitiesByClientEntity =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
+            ["ranches"] = [nameof(Rancho)],
             ["cattle"] = [nameof(Animal)],
             ["lots"] = [nameof(Lote)],
+            ["pastures"] = [nameof(Potrero)],
             ["genealogy"] = [nameof(GenealogiaAnimal)],
             ["weighings"] = [nameof(Pesaje)],
-            ["healthRecords"] = [nameof(EventoSanitario), nameof(Tratamiento)],
+            ["healthRecords"] = [nameof(EventoSanitario)],
+            ["treatments"] = [nameof(Tratamiento)],
             ["feedingRecords"] = [nameof(Alimentacion)],
             ["reproductionRecords"] = [nameof(EventoReproductivo)],
             ["movements"] = [nameof(MovimientoAnimal)],
             ["alerts"] = [nameof(Recordatorio)]
         };
 
-    [HttpGet]
+    private static readonly string[] PullUpsertOperations = ["Crear", "Actualizar", "CREATE", "UPDATE", "UPSERT"];
+    private static readonly string[] PullDeleteOperations = ["Eliminar", "DELETE"];
+
+    /// <summary>
+    /// Descarga incremental Pull paginada mediante cursor opaco (<c>cursorOpaco</c>)
+    /// y aislada estrictamente por rancho autorizado (<c>idRancho</c>).
+    /// </summary>
+    [HttpGet("cambios")]
+    [ProducesResponseType(typeof(CambiosPullResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(PullErrorResponse), StatusCodes.Status422UnprocessableEntity)]
     public async Task<ActionResult<CambiosPullResponse>> GetCambios(
         [FromQuery] string? entidad,
-        [FromQuery(Name = "idRancho")] Guid? idRancho,
-        [FromQuery(Name = "ranchId")] Guid? ranchId,
-        [FromQuery(Name = "cursor")] string? cursor,
-        [FromQuery(Name = "cursorOpaco")] string? cursorOpaco,
+        [FromQuery] Guid? idRancho = null,
+        [FromQuery] string? cursorOpaco = null,
         [FromQuery] int limite = 100,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(entidad) ||
-            !ServerEntitiesByClientEntity.TryGetValue(entidad, out var serverEntities))
-            return BadRequest(new { mensaje = "La entidad no tiene sincronización Pull configurada." });
+            !PullServerEntitiesByClientEntity.TryGetValue(entidad, out var serverEntities))
+        {
+            return this.ValidationError(
+                "La entidad no tiene sincronización Pull configurada.",
+                nameof(entidad));
+        }
 
-        var userText = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-        if (!Guid.TryParse(userText, out var idUsuario) || idUsuario == Guid.Empty)
-            return Unauthorized();
+        var (idUsuario, authError) = await ValidateAuthenticatedUserAsync(ct);
+        if (authError is not null)
+            return new ActionResult<CambiosPullResponse>(authError);
 
-        var requestedRanchId = idRancho.GetValueOrDefault() != Guid.Empty
-            ? idRancho.GetValueOrDefault()
-            : ranchId.GetValueOrDefault();
+        var requestedRanchId = idRancho.GetValueOrDefault();
+        if (idRancho.HasValue && requestedRanchId == Guid.Empty)
+        {
+            return this.ValidationError(
+                "El identificador del rancho (idRancho) no puede ser un UUID vacío.",
+                nameof(idRancho));
+        }
+
         if (requestedRanchId == Guid.Empty)
         {
-            var activeRanchIds = await db.UsuarioRanchos.AsNoTracking()
-                .Where(ur => ur.IdUsuario == idUsuario && ur.FechaBaja == null &&
-                             ur.Estado.ToLower() == "activo")
-                .Join(db.Ranchos.AsNoTracking().Where(r => r.EliminadoEn == null),
-                    ur => ur.IdRancho, r => r.IdRancho, (ur, r) => ur.IdRancho)
+            var access = new RanchAccessService(db);
+            var activeRanchIds = await access.ActiveRanchIds(idUsuario)
                 .Distinct()
                 .OrderBy(id => id)
                 .Take(2)
@@ -102,27 +87,30 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             }
 
             if (activeRanchIds.Count > 1)
-                return BadRequest(new { mensaje = "Indica ranchId cuando el usuario tenga varios ranchos activos." });
+            {
+                return this.ValidationError(
+                    "Indica idRancho cuando el usuario tenga varios ranchos activos.",
+                    nameof(idRancho));
+            }
+
             requestedRanchId = activeRanchIds[0];
         }
 
-        var tieneAcceso = await (from ur in db.UsuarioRanchos.AsNoTracking()
-                                 join usuario in db.Usuarios.AsNoTracking() on ur.IdUsuario equals usuario.IdUsuario
-                                 join rancho in db.Ranchos.AsNoTracking() on ur.IdRancho equals rancho.IdRancho
-                                 where ur.IdUsuario == idUsuario && ur.IdRancho == requestedRanchId &&
-                                       ur.FechaBaja == null && ur.Estado.ToLower() == "activo" &&
-                                       usuario.Estado.ToLower() == "activo" && rancho.EliminadoEn == null
-                                 select ur.IdUsuarioRancho).AnyAsync(ct);
-        if (!tieneAcceso)
-            return Forbid();
+        var ranchError = await ValidateRanchMembershipAsync(idUsuario, requestedRanchId, ct);
+        if (ranchError is not null)
+            return new ActionResult<CambiosPullResponse>(ranchError);
 
-        limite = Math.Clamp(limite, 1, 500);
-        var effectiveCursor = !string.IsNullOrWhiteSpace(cursorOpaco) ? cursorOpaco : cursor;
+        if (limite is < 1 or > 500)
+            limite = Math.Clamp(limite, 1, 500);
+
         DateTime? fechaCursor = null;
         Guid idCursor = Guid.Empty;
-        if (!string.IsNullOrWhiteSpace(effectiveCursor) &&
-            !TryDecodeCursor(effectiveCursor, out fechaCursor, out idCursor))
-            return BadRequest(new { mensaje = "El cursor no es válido." });
+        if (!string.IsNullOrWhiteSpace(cursorOpaco))
+        {
+            if (!SyncCursorCodec.TryDecode(cursorOpaco, out var decodedFecha, out idCursor))
+                return this.ValidationError("El cursor opaco (cursorOpaco) no es válido.", nameof(cursorOpaco));
+            fechaCursor = decodedFecha;
+        }
 
         var query = db.CambiosServidor.AsNoTracking()
             .Where(c => c.IdRancho == requestedRanchId && serverEntities.Contains(c.Entidad));
@@ -142,7 +130,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         // Se procesa en orden; ante el primer cambio que no puede construirse se corta la página
         // para que el cursor nunca avance más allá de un registro no entregado.
         var cambios = new List<CambioPullResponse>(page.Count);
-        CambioServidor? lastDelivered = null;
+        CambioServidor? lastProcessed = null;
         foreach (var change in page)
         {
             var (pullChange, error) = await ToPullChangeAsync(entidad, requestedRanchId, change, ct);
@@ -157,20 +145,21 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                         change.IdCambio,
                         change.Entidad,
                         change.IdRegistro,
-                        effectiveCursor));
+                        cursorOpaco));
                 }
 
                 hasMore = true;
                 break;
             }
 
-            cambios.Add(pullChange!);
-            lastDelivered = change;
+            if (pullChange is not null)
+                cambios.Add(pullChange);
+            lastProcessed = change;
         }
 
-        var nextCursor = lastDelivered is not null
-            ? EncodeCursor(lastDelivered.OcurrioEn, lastDelivered.IdCambio)
-            : effectiveCursor;
+        var nextCursor = lastProcessed is not null
+            ? SyncCursorCodec.Encode(lastProcessed.OcurrioEn, lastProcessed.IdCambio)
+            : cursorOpaco;
 
         return Ok(new CambiosPullResponse(
             entidad,
@@ -180,23 +169,61 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             DateTime.UtcNow));
     }
 
-    private static readonly string[] UpsertOperations = ["Crear", "Actualizar", "CREATE", "UPDATE", "UPSERT"];
-    private static readonly string[] DeleteOperations = ["Eliminar", "DELETE"];
-
     private async Task<(CambioPullResponse? Change, (string Codigo, string Mensaje)? Error)> ToPullChangeAsync(
         string clientEntity,
         Guid ranchId,
         CambioServidor change,
         CancellationToken ct)
     {
-        var deleted = DeleteOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase);
-        if (!deleted && !UpsertOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase))
+        if (change.Operacion == "RetirarAmbito")
+        {
+            return (new CambioPullResponse(
+                change.IdRegistro, null, "DELETE", change.Version, null, false,
+                DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc), RetiradoDelRancho: true), null);
+        }
+
+        var deleted = PullDeleteOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase);
+        if (!deleted && !PullUpsertOperations.Contains(change.Operacion, StringComparer.OrdinalIgnoreCase))
             return (null, ("OPERACION_DESCONOCIDA", $"La operación '{change.Operacion}' no se puede sincronizar."));
+
+        if (await ResolveSyncRecordRanchAsync(change.Entidad, change.IdRegistro, ct) is { } currentRanch &&
+            currentRanch != ranchId)
+        {
+            // Consumir la entrada sin emitir datos ni versiones de un registro de otro ámbito.
+            return (null, null);
+        }
 
         JsonElement? data = null;
         if (deleted)
         {
-            if (string.Equals(change.Entidad, nameof(Pesaje), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(change.Entidad, nameof(MovimientoAnimal), StringComparison.OrdinalIgnoreCase))
+            {
+                var movement = await (from m in db.MovimientosAnimales.AsNoTracking()
+                                      join a in db.Animales.AsNoTracking() on m.IdAnimal equals a.IdAnimal
+                                      where m.IdMovimiento == change.IdRegistro && a.IdRancho == ranchId &&
+                                            m.VersionRegistro == change.Version && m.EliminadoEn != null
+                                      select new
+                                      {
+                                          m.IdAnimal, m.IdLoteOrigen, m.IdLoteDestino, m.Tipo, m.Fecha,
+                                          m.CreadoEn, m.EsTransicionAplicada
+                                      }).FirstOrDefaultAsync(ct);
+                if (movement is not null)
+                {
+                    // El historial offline necesita el límite efectivo, incluso si nunca descargó el alta de la fila.
+                    data = JsonSerializer.SerializeToElement(new
+                    {
+                        ranchId,
+                        cattleId = movement.IdAnimal,
+                        origenLotId = movement.IdLoteOrigen,
+                        destinoLotId = movement.IdLoteDestino,
+                        tipo = movement.Tipo,
+                        fecha = ApiProblemResults.EnsureUtc(movement.Fecha),
+                        createdAt = ApiProblemResults.EnsureUtc(movement.CreadoEn),
+                        esTransicionAplicada = movement.EsTransicionAplicada
+                    });
+                }
+            }
+            else if (string.Equals(change.Entidad, nameof(Pesaje), StringComparison.OrdinalIgnoreCase))
             {
                 var weighingAnimal = await (from pesaje in db.Pesajes.AsNoTracking()
                                             join animal in db.Animales.AsNoTracking()
@@ -259,7 +286,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             try
             {
                 (JsonElement? mapped, (string Codigo, string Mensaje)? error) =
-                    string.Equals(clientEntity, "healthRecords", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(clientEntity, "treatments", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(change.Entidad, nameof(Tratamiento), StringComparison.OrdinalIgnoreCase)
                         ? await MapTreatmentDataAsync(change.Datos, ranchId, ct)
                         : string.Equals(clientEntity, "weighings", StringComparison.OrdinalIgnoreCase) ||
@@ -271,7 +298,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                                 : string.Equals(clientEntity, "reproductionRecords", StringComparison.OrdinalIgnoreCase) ||
                                   string.Equals(change.Entidad, nameof(EventoReproductivo), StringComparison.OrdinalIgnoreCase)
                                     ? await MapReproductionDataAsync(change.Datos, ranchId, ct)
-                                    : MapData(clientEntity, change.Datos);
+                                    : MapPullData(clientEntity, change.Datos, ranchId);
                 if (error is not null)
                     return (null, error);
                 data = mapped;
@@ -289,14 +316,10 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             change.Version,
             data,
             deleted,
-            DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc)), null);
+            DateTime.SpecifyKind(change.OcurrioEn, DateTimeKind.Utc),
+            change.IdOperacion), null);
     }
 
-    /// <summary>
-    /// Un tratamiento remoto se entrega como registro sanitario local. Requiere que su evento sanitario
-    /// exista y pertenezca a un animal del mismo rancho; de lo contrario no se construye un UPSERT
-    /// incompleto sino un error REFERENCIA_INEXISTENTE / DATOS_INCOMPLETOS.
-    /// </summary>
     private async Task<(JsonElement? Data, (string Codigo, string Mensaje)? Error)> MapTreatmentDataAsync(
         string? rawJson, Guid ranchId, CancellationToken ct)
     {
@@ -306,12 +329,11 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         using var document = JsonDocument.Parse(rawJson);
         var source = document.RootElement;
         if (source.ValueKind != JsonValueKind.Object ||
-            !TryGetProperty(source, "IdEventoSanitario", out var eventIdValue) ||
+            !PullTryGetProperty(source, "IdEventoSanitario", out var eventIdValue) ||
             eventIdValue.ValueKind != JsonValueKind.String ||
             !Guid.TryParse(eventIdValue.GetString(), out var eventId) || eventId == Guid.Empty)
             return (null, ("DATOS_INCOMPLETOS", "El tratamiento no indica un idEventoSanitario válido."));
 
-        // Se acepta el evento aunque esté eliminado lógicamente: el historial se conserva.
         var animalId = await (from healthEvent in db.EventosSanitarios.AsNoTracking()
                               join animal in db.Animales.AsNoTracking()
                                   on healthEvent.IdAnimal equals animal.IdAnimal
@@ -322,30 +344,45 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             return (null, ("REFERENCIA_INEXISTENTE",
                 $"El evento sanitario {eventId} del tratamiento no existe en el rancho solicitado."));
 
-        var producto = TryGetString(source, "Producto") ?? "Tratamiento";
-        var dosis = TryGetProperty(source, "Dosis", out var dosisValue)
-            ? dosisValue.ToString()
-            : string.Empty;
-        var unidad = TryGetString(source, "UnidadDosis") ?? string.Empty;
-        var fecha = TryGetString(source, "FechaInicio");
-        if (string.IsNullOrWhiteSpace(fecha))
+        var producto = PullTryGetStringAny(source, "Producto", "producto") ?? "Tratamiento";
+        var dosis = PullTryGetDecimalAny(source, out var dosisDecimal, "Dosis", "dosis") ? dosisDecimal : 0m;
+        var unidad = PullTryGetStringAny(source, "UnidadDosis", "unidadDosis") ?? string.Empty;
+        var fechaInicio = PullTryGetStringAny(source, "FechaInicio", "fechaInicio");
+        if (string.IsNullOrWhiteSpace(fechaInicio))
             return (null, ("DATOS_INCOMPLETOS", "El tratamiento no tiene fechaInicio."));
 
-        return (JsonSerializer.SerializeToElement(new
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            cattleId = animalId.Value,
-            ranchId,
-            tipo = "Tratamiento",
-            descripcion = string.Join(" ", new[] { producto, dosis, unidad }.Where(part => !string.IsNullOrWhiteSpace(part))),
-            fecha
-        }), null);
+            ["idEventoSanitario"] = eventId,
+            ["eventoSanitarioId"] = eventId,
+            ["idAnimal"] = animalId.Value,
+            ["cattleId"] = animalId.Value,
+            ["ranchId"] = ranchId,
+            ["producto"] = producto,
+            ["dosis"] = dosis,
+            ["unidadDosis"] = unidad,
+            ["frecuencia"] = PullTryGetStringAny(source, "Frecuencia", "frecuencia") ?? "Según indicación",
+            ["fechaInicio"] = fechaInicio,
+            ["responsable"] = PullTryGetStringAny(source, "Responsable", "responsable") ?? "No especificado",
+            ["estado"] = PullTryGetStringAny(source, "Estado", "estado") ?? "Pendiente"
+        };
+
+        if (PullTryGetPropertyAny(source, out var viaProp, "ViaAdministracion", "viaAdministracion"))
+            payload["viaAdministracion"] = viaProp.ValueKind == JsonValueKind.Null ? null : viaProp.GetString();
+
+        if (PullTryGetPropertyAny(source, out var finProp, "FechaFin", "fechaFin"))
+            payload["fechaFin"] = finProp.ValueKind == JsonValueKind.Null ? null : finProp.GetString();
+
+        if (PullTryGetPropertyAny(source, out var prescProp, "PrescripcionUri", "prescripcionUri"))
+            payload["prescripcionUri"] = prescProp.ValueKind == JsonValueKind.Null ? null : prescProp.GetString();
+
+        var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
+        if (!string.IsNullOrWhiteSpace(createdAt))
+            payload["createdAt"] = createdAt;
+
+        return (JsonSerializer.SerializeToElement(payload), null);
     }
 
-    /// <summary>
-    /// Valida y proyecta un pesaje remoto para Pull. Verifica que el animal asociado exista y
-    /// pertenezca al rancho autorizado, valida peso positivo y fecha, e incluye <c>ranchId</c>
-    /// explícitamente para mantener aislamiento por rancho en el cliente offline.
-    /// </summary>
     private async Task<(JsonElement? Data, (string Codigo, string Mensaje)? Error)> MapWeighingDataAsync(
         string? rawJson, Guid ranchId, CancellationToken ct)
     {
@@ -357,24 +394,53 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         if (source.ValueKind != JsonValueKind.Object)
             return (null, ("DATOS_INVALIDOS", "La instantánea del pesaje debe ser un objeto JSON."));
 
-        var rawAnimalId = TryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
+        var rawAnimalId = PullTryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
         if (!Guid.TryParse(rawAnimalId, out var animalId) || animalId == Guid.Empty)
             return (null, ("DATOS_INCOMPLETOS", "El pesaje no indica un idAnimal válido."));
 
-        // Se acepta el animal aunque esté eliminado lógicamente dentro del mismo rancho para preservar historial.
         var animalBelongsToRanch = await db.Animales.AsNoTracking()
             .AnyAsync(a => a.IdAnimal == animalId && a.IdRancho == ranchId, ct);
         if (!animalBelongsToRanch)
             return (null, ("REFERENCIA_INEXISTENTE",
                 $"El animal {animalId} del pesaje no existe en el rancho solicitado."));
 
-        if (!TryGetDecimalAny(source, out var pesoRealKg, "PesoRealKg", "pesoRealKg", "peso"))
-            return (null, ("DATOS_INCOMPLETOS", "El pesaje no indica un pesoRealKg válido."));
+        var origenPesaje = PullTryGetStringAny(source, "OrigenPesaje", "origenPesaje") ?? Pesaje.OrigenManual;
+        var hasReal = PullTryGetDecimalAny(source, out var pesoRealKg, "PesoRealKg", "pesoRealKg", "peso");
+        var hasEstimate = PullTryGetDecimalAny(source, out var pesoEstimadoKg, "PesoEstimadoKg", "pesoEstimadoKg");
+        var hasUnverified = PullTryGetDecimalAny(source, out var pesoNoConfirmadoKg, "PesoOrigenNoConfirmadoKg", "pesoOrigenNoConfirmadoKg");
+        var fuenteBascula = PullTryGetStringAny(source, "FuenteBascula", "fuenteBascula");
+        var observaciones = PullTryGetStringAny(source, "Observaciones", "observaciones");
 
-        if (pesoRealKg <= 0m)
-            return (null, ("DATOS_INVALIDOS", "El peso real de báscula (pesoRealKg) debe ser mayor que cero."));
+        // Las instantáneas publicadas antes de la migración tenían un solo campo para los tres orígenes.
+        if (hasReal && !hasEstimate && !hasUnverified)
+        {
+            if (origenPesaje == Pesaje.OrigenBoviScale)
+            {
+                pesoEstimadoKg = pesoRealKg;
+                hasEstimate = true;
+                hasReal = false;
+            }
+            else if (origenPesaje != Pesaje.OrigenManual ||
+                Pesaje.TieneIndiciosHistoricosBoviScale(fuenteBascula, observaciones))
+            {
+                origenPesaje = Pesaje.OrigenHistorico;
+                pesoNoConfirmadoKg = pesoRealKg;
+                hasUnverified = true;
+                hasReal = false;
+            }
+        }
 
-        var fecha = TryGetStringAny(source, "Fecha", "fecha", "date");
+        var validWeight = origenPesaje switch
+        {
+            Pesaje.OrigenManual => hasReal && pesoRealKg > 0 && !hasEstimate && !hasUnverified,
+            Pesaje.OrigenBoviScale => hasEstimate && pesoEstimadoKg > 0 && !hasReal && !hasUnverified,
+            Pesaje.OrigenHistorico => hasUnverified && pesoNoConfirmadoKg > 0 && !hasReal && !hasEstimate,
+            _ => false
+        };
+        if (!validWeight)
+            return (null, ("DATOS_INVALIDOS", "El peso debe ser positivo y corresponder a su origen."));
+
+        var fecha = PullTryGetStringAny(source, "Fecha", "fecha", "date");
         if (string.IsNullOrWhiteSpace(fecha))
             return (null, ("DATOS_INCOMPLETOS", "El pesaje no tiene fecha."));
 
@@ -383,21 +449,22 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             ["ranchId"] = ranchId,
             ["idAnimal"] = animalId,
             ["cattleId"] = animalId,
-            ["pesoRealKg"] = pesoRealKg,
-            ["peso"] = pesoRealKg,
+            ["pesoRealKg"] = hasReal ? pesoRealKg : null,
+            ["pesoEstimadoKg"] = hasEstimate ? pesoEstimadoKg : null,
+            ["pesoOrigenNoConfirmadoKg"] = hasUnverified ? pesoNoConfirmadoKg : null,
             ["fecha"] = fecha,
-            ["origenPesaje"] = TryGetStringAny(source, "OrigenPesaje", "origenPesaje") ?? "manual"
+            ["origenPesaje"] = origenPesaje
         };
+        if (hasReal) payload["peso"] = pesoRealKg;
 
-        var fuenteBascula = TryGetStringAny(source, "FuenteBascula", "fuenteBascula");
         if (!string.IsNullOrWhiteSpace(fuenteBascula))
             payload["fuenteBascula"] = fuenteBascula;
 
-        var responsable = TryGetStringAny(source, "Responsable", "responsable");
+        var responsable = PullTryGetStringAny(source, "Responsable", "responsable");
         if (!string.IsNullOrWhiteSpace(responsable))
             payload["responsable"] = responsable;
 
-        if (TryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones"))
+        if (PullTryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones"))
         {
             payload["observaciones"] = obsProp.ValueKind == JsonValueKind.Null
                 ? null
@@ -406,18 +473,34 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                     : obsProp.ToString();
         }
 
-        var createdAt = TryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
+        var idSolicitud = PullTryGetStringAny(source, "IdSolicitud", "idSolicitud", "sourceAnalysisJobId");
+        if (!string.IsNullOrWhiteSpace(idSolicitud))
+        {
+            payload["idSolicitud"] = idSolicitud;
+            payload["sourceAnalysisJobId"] = idSolicitud;
+        }
+
+        var idArchivo = PullTryGetStringAny(source, "IdArchivoMultimedia", "idArchivoMultimedia", "sourceMediaId");
+        if (!string.IsNullOrWhiteSpace(idArchivo))
+        {
+            payload["idArchivoMultimedia"] = idArchivo;
+            payload["sourceMediaId"] = idArchivo;
+        }
+
+        if (PullTryGetDecimalAny(source, out var confianzaModelo, "ConfianzaModelo", "confianzaModelo"))
+            payload["confianzaModelo"] = confianzaModelo;
+
+        var versionModelo = PullTryGetStringAny(source, "VersionModelo", "versionModelo");
+        if (!string.IsNullOrWhiteSpace(versionModelo))
+            payload["versionModelo"] = versionModelo;
+
+        var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
         if (!string.IsNullOrWhiteSpace(createdAt))
             payload["createdAt"] = createdAt;
 
         return (JsonSerializer.SerializeToElement(payload), null);
     }
 
-    /// <summary>
-    /// Valida y proyecta una relación genealógica remota para Pull. Comprueba que el animal y
-    /// los progenitores informados pertenezcan al rancho autorizado, rechaza auto-parentesco o
-    /// duplicidad padre=madre y conserva valores nulos explícitos al limpiar progenitores u observaciones.
-    /// </summary>
     private async Task<(JsonElement? Data, (string Codigo, string Mensaje)? Error)> MapGenealogyDataAsync(
         string? rawJson, Guid ranchId, CancellationToken ct)
     {
@@ -429,7 +512,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         if (source.ValueKind != JsonValueKind.Object)
             return (null, ("DATOS_INVALIDOS", "La instantánea de genealogía debe ser un objeto JSON."));
 
-        var rawAnimalId = TryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
+        var rawAnimalId = PullTryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
         if (!Guid.TryParse(rawAnimalId, out var animalId) || animalId == Guid.Empty)
             return (null, ("DATOS_INCOMPLETOS", "La genealogía no indica un idAnimal válido."));
 
@@ -440,7 +523,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 $"El animal {animalId} de la genealogía no existe en el rancho solicitado."));
 
         Guid? padreId = null;
-        var rawPadreId = TryGetStringAny(source, "IdPadre", "idPadre", "padreId", "fatherId");
+        var rawPadreId = PullTryGetStringAny(source, "IdPadre", "idPadre", "padreId", "fatherId");
         if (!string.IsNullOrWhiteSpace(rawPadreId))
         {
             if (!Guid.TryParse(rawPadreId, out var parsedPadre) || parsedPadre == Guid.Empty)
@@ -449,7 +532,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         }
 
         Guid? madreId = null;
-        var rawMadreId = TryGetStringAny(source, "IdMadre", "idMadre", "madreId", "motherId");
+        var rawMadreId = PullTryGetStringAny(source, "IdMadre", "idMadre", "madreId", "motherId");
         if (!string.IsNullOrWhiteSpace(rawMadreId))
         {
             if (!Guid.TryParse(rawMadreId, out var parsedMadre) || parsedMadre == Guid.Empty)
@@ -492,10 +575,15 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             ["idPadre"] = padreId,
             ["padreId"] = padreId,
             ["idMadre"] = madreId,
-            ["madreId"] = madreId
+            ["madreId"] = madreId,
+            ["fuentePadre"] = padreId is null ? null : PullTryGetStringAny(source, "FuentePadre", "fuentePadre"),
+            ["observacionesPadre"] = padreId is null ? null : PullTryGetStringAny(source, "ObservacionesPadre", "observacionesPadre"),
+            ["fuenteMadre"] = madreId is null ? null : PullTryGetStringAny(source, "FuenteMadre", "fuenteMadre"),
+            ["observacionesMadre"] = madreId is null ? null : PullTryGetStringAny(source, "ObservacionesMadre", "observacionesMadre"),
+            ["idAutor"] = PullTryGetStringAny(source, "IdAutor", "idAutor")
         };
 
-        if (TryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones"))
+        if (PullTryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones"))
         {
             payload["observaciones"] = obsProp.ValueKind == JsonValueKind.Null
                 ? null
@@ -508,7 +596,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             payload["observaciones"] = null;
         }
 
-        var createdAt = TryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
+        var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
         if (!string.IsNullOrWhiteSpace(createdAt))
             payload["createdAt"] = createdAt;
 
@@ -526,7 +614,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         if (source.ValueKind != JsonValueKind.Object)
             return (null, ("DATOS_INVALIDOS", "La instantánea del evento reproductivo debe ser un objeto JSON."));
 
-        var rawAnimalId = TryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
+        var rawAnimalId = PullTryGetStringAny(source, "IdAnimal", "idAnimal", "cattleId", "animalId");
         if (!Guid.TryParse(rawAnimalId, out var animalId) || animalId == Guid.Empty)
             return (null, ("DATOS_INCOMPLETOS", "El evento reproductivo no indica un idAnimal válido."));
 
@@ -537,7 +625,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 $"El animal {animalId} del evento reproductivo no existe en el rancho solicitado."));
 
         Guid? sementalId = null;
-        var rawSementalId = TryGetStringAny(source, "IdSemental", "idSemental", "sireId");
+        var rawSementalId = PullTryGetStringAny(source, "IdSemental", "idSemental", "sireId");
         if (!string.IsNullOrWhiteSpace(rawSementalId))
         {
             if (!Guid.TryParse(rawSementalId, out var parsedSemental) || parsedSemental == Guid.Empty)
@@ -550,11 +638,11 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             sementalId = parsedSemental;
         }
 
-        var tipo = TryGetStringAny(source, "Tipo", "tipo", "evento", "event");
+        var tipo = PullTryGetStringAny(source, "Tipo", "tipo", "evento", "event");
         if (string.IsNullOrWhiteSpace(tipo))
             return (null, ("DATOS_INCOMPLETOS", "El evento reproductivo no indica tipo."));
 
-        var fecha = TryGetStringAny(source, "Fecha", "fecha", "date");
+        var fecha = PullTryGetStringAny(source, "Fecha", "fecha", "date");
         if (string.IsNullOrWhiteSpace(fecha))
             return (null, ("DATOS_INCOMPLETOS", "El evento reproductivo no indica fecha."));
 
@@ -569,24 +657,25 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
             ["fecha"] = fecha
         };
 
-        payload["resultado"] = TryGetPropertyAny(source, out var resProp, "Resultado", "resultado") &&
+        payload["resultado"] = PullTryGetPropertyAny(source, out var resProp, "Resultado", "resultado") &&
                                resProp.ValueKind != JsonValueKind.Null
             ? (resProp.ValueKind == JsonValueKind.String ? resProp.GetString() : resProp.ToString())
             : null;
 
-        payload["observaciones"] = TryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones") &&
+        payload["observaciones"] = PullTryGetPropertyAny(source, out var obsProp, "Observaciones", "observaciones") &&
                                    obsProp.ValueKind != JsonValueKind.Null
             ? (obsProp.ValueKind == JsonValueKind.String ? obsProp.GetString() : obsProp.ToString())
             : null;
 
-        var createdAt = TryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
+        var createdAt = PullTryGetStringAny(source, "CreadoEn", "createdAt", "fechaCreacion");
         if (!string.IsNullOrWhiteSpace(createdAt))
             payload["createdAt"] = createdAt;
 
         return (JsonSerializer.SerializeToElement(payload), null);
     }
 
-    private static (JsonElement? Data, (string Codigo, string Mensaje)? Error) MapData(string clientEntity, string? rawJson)
+    private static (JsonElement? Data, (string Codigo, string Mensaje)? Error) MapPullData(
+        string clientEntity, string? rawJson, Guid ranchId)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
             return (null, ("DATOS_INCOMPLETOS", "El cambio UPSERT no tiene instantánea de datos."));
@@ -601,7 +690,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         {
             foreach (var sourceName in sources)
             {
-                if (TryGetProperty(source, sourceName, out var value))
+                if (PullTryGetProperty(source, sourceName, out var value))
                 {
                     data[target] = value.Clone();
                     return;
@@ -613,7 +702,7 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         {
             foreach (var candidate in candidates)
             {
-                if (TryGetProperty(source, candidate, out var value) &&
+                if (PullTryGetProperty(source, candidate, out var value) &&
                     value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()))
                 {
                     data[target] = value.Clone();
@@ -623,10 +712,19 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         }
 
         Copy("ranchId", "IdRancho", "ranchId", "ranchoId");
+        if (!data.ContainsKey("ranchId") || data["ranchId"].ValueKind == JsonValueKind.Null)
+        {
+            data["ranchId"] = JsonSerializer.SerializeToElement(ranchId);
+        }
         Copy("createdAt", "CreadoEn", "createdAt", "fechaCreacion");
 
         switch (clientEntity.ToLowerInvariant())
         {
+            case "ranches":
+                Copy("nombre", "Nombre", "nombre", "name");
+                Copy("ubicacionGeneral", "UbicacionGeneral", "ubicacionGeneral");
+                Copy("estado", "Estado", "estado");
+                break;
             case "cattle":
                 Copy("areteSiniiga", "Arete", "areteSiniiga", "tagNumber");
                 Copy("nombre", "Nombre", "nombre", "name");
@@ -639,18 +737,22 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 Copy("fechaSalida", "FechaSalida", "fechaSalida");
                 Copy("observaciones", "Observaciones", "observaciones");
                 Copy("loteId", "IdLote", "loteId", "lotId");
+                Copy("potreroId", "IdPotrero", "potreroId", "pastureId");
                 Copy("procedenciaDetalle", "ProcedenciaDetalle", "procedenciaDetalle");
-                if (!data.ContainsKey("procedenciaDetalle") &&
-                    TryGetProperty(source, "ProcedenciaDetalleJson", out var rawDetalleJson) &&
-                    rawDetalleJson.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(rawDetalleJson.GetString()))
+                if (!data.ContainsKey("procedenciaDetalle") || data["procedenciaDetalle"].ValueKind == JsonValueKind.Null)
                 {
-                    var parsedDetalle = ProcedenciaAnimalCatalog.DeserializeDetail(rawDetalleJson.GetString());
-                    if (parsedDetalle is not null)
+                    if (PullTryGetProperty(source, "ProcedenciaDetalleJson", out var rawDetalleJson) &&
+                        rawDetalleJson.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(rawDetalleJson.GetString()))
                     {
-                        data["procedenciaDetalle"] = JsonSerializer.SerializeToElement(
-                            parsedDetalle,
-                            ProcedenciaAnimalCatalog.JsonOptions);
+                        var parsedDetalle = ProcedenciaAnimalCatalog.DeserializeDetail(rawDetalleJson.GetString());
+                        data["procedenciaDetalle"] = parsedDetalle is not null
+                            ? JsonSerializer.SerializeToElement(parsedDetalle, ProcedenciaAnimalCatalog.JsonOptions)
+                            : JsonSerializer.SerializeToElement<object?>(null);
+                    }
+                    else
+                    {
+                        data["procedenciaDetalle"] = JsonSerializer.SerializeToElement<object?>(null);
                     }
                 }
                 break;
@@ -658,10 +760,23 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 Copy("nombre", "Nombre", "nombre", "name");
                 Copy("capacidad", "Capacidad", "capacidad", "capacity");
                 Copy("ubicacion", "Ubicacion", "ubicacion", "location");
+                Copy("estado", "Estado", "estado");
+                break;
+            case "pastures":
+                Copy("nombre", "Nombre", "nombre");
+                Copy("ubicacion", "Ubicacion", "ubicacion");
+                Copy("estado", "Estado", "estado");
                 break;
             case "healthrecords":
+                Copy("idAnimal", "IdAnimal", "cattleId", "animalId");
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
                 Copy("tipo", "Tipo", "tipo", "type");
+                Copy("sintomas", "Sintomas", "sintomas");
+                Copy("diagnostico", "Diagnostico", "diagnostico");
+                Copy("profesionalDiagnostico", "ProfesionalDiagnostico", "profesionalDiagnostico");
+                Copy("evidenciaDiagnosticoUri", "EvidenciaDiagnosticoUri", "evidenciaDiagnosticoUri");
+                Copy("responsable", "Responsable", "responsable");
+                Copy("observaciones", "Observaciones", "observaciones");
                 CopyFirstNonEmpty("descripcion", "Diagnostico", "Sintomas", "Observaciones", "Descripcion");
                 if (!data.ContainsKey("descripcion"))
                     Copy("descripcion", "Tipo", "tipo");
@@ -669,33 +784,59 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
                 break;
             case "feedingrecords":
                 Copy("tipoAlimento", "Alimento", "tipoAlimento", "feedType");
+                Copy("alimento", "Alimento", "tipoAlimento", "feedType");
+                Copy("racion", "Racion", "racion");
                 Copy("cantidadKg", "Cantidad", "cantidad", "cantidadKg", "quantityKg");
-                Copy("fecha", "Inicio", "fecha", "date");
+                Copy("cantidad", "Cantidad", "cantidad", "cantidadKg", "quantityKg");
+                Copy("unidad", "Unidad", "unidad");
+                Copy("frecuencia", "Frecuencia", "frecuencia");
+                Copy("fecha", "Inicio", "inicio", "fecha", "date");
+                Copy("inicio", "Inicio", "inicio", "fecha", "date");
+                Copy("fin", "Fin", "fin");
+                Copy("cambioDieta", "CambioDieta", "cambioDieta");
                 Copy("lotId", "IdLote", "lotId", "loteId");
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
                 break;
             case "movements":
                 Copy("cattleId", "IdAnimal", "cattleId", "animalId");
+                Copy("tipo", "Tipo", "tipo");
                 Copy("fecha", "Fecha", "fecha", "date");
                 Copy("motivo", "Motivo", "motivo", "reason");
+                Copy("esTransicionAplicada", "EsTransicionAplicada");
                 Copy("origenLotId", "IdLoteOrigen", "origenLotId", "originLotId");
                 Copy("destinoLotId", "IdLoteDestino", "destinoLotId", "destinationLotId");
+                Copy("origenPotreroId", "IdPotreroOrigen", "origenPotreroId");
+                Copy("destinoPotreroId", "IdPotreroDestino", "destinoPotreroId");
+                Copy("origenExterno", "OrigenExterno", "origenExterno");
+                Copy("destinoExterno", "DestinoExterno", "destinoExterno");
                 break;
             case "alerts":
                 Copy("tipo", "Tipo", "tipo", "type");
-                Copy("mensaje", "Descripcion", "mensaje", "message");
-                Copy("fecha", "FechaProgramada", "fecha", "date");
+                Copy("mensaje", "Descripcion", "descripcion", "mensaje", "message");
+                Copy("descripcion", "Descripcion", "descripcion", "mensaje", "message");
+                Copy("fecha", "FechaProgramada", "fechaProgramada", "fecha", "date");
+                Copy("fechaProgramada", "FechaProgramada", "fechaProgramada", "fecha", "date");
                 Copy("ranchId", "IdRancho", "ranchId", "ranchoId");
+                Copy("idAnimal", "IdAnimal", "cattleId", "animalId");
+                Copy("cattleId", "IdAnimal", "cattleId", "animalId");
+                Copy("idLote", "IdLote", "lotId", "loteId");
+                Copy("lotId", "IdLote", "lotId", "loteId");
+                Copy("idTratamiento", "IdTratamiento", "treatmentId");
+                Copy("treatmentId", "IdTratamiento", "treatmentId");
+                Copy("idResponsable", "IdResponsable", "responsableId");
+                Copy("responsableId", "IdResponsable", "responsableId");
+                Copy("estado", "Estado", "estado");
+                Copy("fechaCompletado", "FechaCompletado", "fechaCompletado");
                 data["prioridad"] = JsonSerializer.SerializeToElement("Media");
                 data["leida"] = JsonSerializer.SerializeToElement(
-                    TryGetString(source, "Estado")?.Equals("Completado", StringComparison.OrdinalIgnoreCase) == true);
+                    PullTryGetString(source, "Estado")?.Equals("Completado", StringComparison.OrdinalIgnoreCase) == true);
                 break;
         }
 
         return (JsonSerializer.SerializeToElement(data), null);
     }
 
-    private static bool TryGetProperty(JsonElement source, string name, out JsonElement value)
+    private static bool PullTryGetProperty(JsonElement source, string name, out JsonElement value)
     {
         foreach (var property in source.EnumerateObject())
         {
@@ -709,38 +850,38 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         return false;
     }
 
-    private static string? TryGetString(JsonElement source, string name) =>
-        TryGetProperty(source, name, out var value) && value.ValueKind == JsonValueKind.String
+    private static string? PullTryGetString(JsonElement source, string name) =>
+        PullTryGetProperty(source, name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
-    private static bool TryGetPropertyAny(JsonElement source, out JsonElement value, params string[] names)
+    private static bool PullTryGetPropertyAny(JsonElement source, out JsonElement value, params string[] names)
     {
         foreach (var name in names)
         {
-            if (TryGetProperty(source, name, out value))
+            if (PullTryGetProperty(source, name, out value))
                 return true;
         }
         value = default;
         return false;
     }
 
-    private static string? TryGetStringAny(JsonElement source, params string[] names)
+    private static string? PullTryGetStringAny(JsonElement source, params string[] names)
     {
         foreach (var name in names)
         {
-            var value = TryGetString(source, name);
+            var value = PullTryGetString(source, name);
             if (!string.IsNullOrWhiteSpace(value))
                 return value;
         }
         return null;
     }
 
-    private static bool TryGetDecimalAny(JsonElement source, out decimal result, params string[] names)
+    private static bool PullTryGetDecimalAny(JsonElement source, out decimal result, params string[] names)
     {
         foreach (var name in names)
         {
-            if (!TryGetProperty(source, name, out var prop))
+            if (!PullTryGetProperty(source, name, out var prop))
                 continue;
             if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDecimal(out result))
                 return true;
@@ -750,32 +891,5 @@ public sealed class SyncController(FarmDbContext db) : ControllerBase
         }
         result = 0m;
         return false;
-    }
-
-    private static string EncodeCursor(DateTime date, Guid id)
-    {
-        var value = $"{date.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)}|{id:D}";
-        return Convert.ToBase64String(Encoding.UTF8.GetBytes(value)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
-    private static bool TryDecodeCursor(string cursor, out DateTime? date, out Guid id)
-    {
-        date = null;
-        id = Guid.Empty;
-        try
-        {
-            var base64 = cursor.Replace('-', '+').Replace('_', '/');
-            base64 += new string('=', (4 - base64.Length % 4) % 4);
-            var parts = Encoding.UTF8.GetString(Convert.FromBase64String(base64)).Split('|', 2);
-            if (parts.Length != 2 || !DateTime.TryParse(parts[0], CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind, out var parsed) || !Guid.TryParse(parts[1], out id))
-                return false;
-            date = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
-            return true;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
     }
 }

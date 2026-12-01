@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useMemo } from 'react';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -5,16 +6,10 @@ import {
   Edit,
   Calendar,
   Info,
-  Scale,
-  Syringe,
-  HeartPulse,
   Dna,
   Activity,
   MapPin,
-  Cloud,
-  CloudUpload,
   AlertCircle,
-  AlertOctagon,
   Archive,
   Camera,
   CheckCircle2,
@@ -27,46 +22,26 @@ import {
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { getProcedenciaLabel, type Cattle } from '../../types/cattle';
-import type {
-  LocalGenealogy,
-  LocalHealthRecord,
-  LocalMedia,
-  LocalMovement,
-  LocalReproductionRecord,
-  LocalWeighing
-} from '../../lib/database/schema';
-import {
-  GenealogyRepository,
-  HealthRepository,
-  MediaRepository,
-  MovementRepository,
-  ReproductionRepository,
-  WeighingRepository
-} from '../../lib/database/repositories';
+import type { LocalMedia } from '../../lib/database/schema';
+import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import { calculateAnimalAge } from '../../services/cattle.validation';
+import { loadAnimalHistory } from '../../services/cattle-history.service';
+import { AlertService } from '../../services/alert.service';
 import { GenealogyService } from '../../services/genealogy.service';
 import { ReproductionService } from '../../services/reproduction.service';
 import { PhotoCaptureService, formatBytesHuman } from '../../services/photo-capture.service';
-import { ReportsPdfService } from '../../services/reports.pdf';
 import { ReportsService } from '../../services/reports.service';
 import { MediaSyncEngine } from '../../services/sync/media-sync.engine';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 
 interface DetailLocationState {
   feedback?: string;
 }
 
-interface AnimalHistory {
-  movements: LocalMovement[];
-  weighings: LocalWeighing[];
-  healthRecords: LocalHealthRecord[];
-  reproductionRecords: LocalReproductionRecord[];
-  genealogy?: LocalGenealogy;
-  descendantsCount: number;
-  photos: LocalMedia[];
-}
+type AnimalHistory = Awaited<ReturnType<typeof loadAnimalHistory>>;
 
 function formatDateDisplay(value: string | null | undefined): string {
   if (!value) return 'No registrada';
@@ -82,17 +57,17 @@ export default function CattleDetailPage() {
   const location = useLocation();
   const locationState = location.state as DetailLocationState | null;
 
-  const { cattle, ranches, lots, getById, deactivate } = useSharedCattle();
+  const { cattle, ranches, lots, pastures, getById, deactivate } = useSharedCattle();
 
   const [animal, setAnimal] = useState<Cattle | null>(null);
   const [history, setHistory] = useState<AnimalHistory>({
-    movements: [],
-    weighings: [],
-    healthRecords: [],
-    reproductionRecords: [],
+    events: [],
+    genealogy: undefined,
     descendantsCount: 0,
-    photos: []
+    photos: [],
+    lotHistoryIncomplete: false
   });
+  const [visibleEvents, setVisibleEvents] = useState(10);
   const [inspectPhoto, setInspectPhoto] = useState<LocalMedia | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(id));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -108,7 +83,10 @@ export default function CattleDetailPage() {
     setExportingPdf(true);
     setErrorMsg(null);
     try {
-      const dataset = await ReportsService.loadDataset({ includeDeleted: false });
+      const [{ ReportsPdfService }, dataset] = await Promise.all([
+        import('../../services/reports.pdf'),
+        ReportsService.loadDataset({ includeDeleted: false, ranchId: animal.idRancho })
+      ]);
       const result = await ReportsPdfService.generateIndividualAnimalPdf(dataset, animal.id);
       ReportsPdfService.downloadPdfResult(result);
       setFeedbackMsg(`Expediente PDF descargado (${result.filename}).`);
@@ -125,18 +103,20 @@ export default function CattleDetailPage() {
     if (!id) return;
 
     let active = true;
+    let latestRequest = 0;
 
     const loadDetail = async () => {
+      const request = ++latestRequest;
+      const isLatest = () => active && request === latestRequest;
       try {
         const record = await getById(id);
-        if (!active) return;
+        if (!isLatest()) return;
 
         if (!record) {
           setAnimal(null);
           return;
         }
 
-        setAnimal(record);
         setErrorMsg(null);
 
         if (typeof navigator !== 'undefined' && navigator.onLine) {
@@ -144,46 +124,24 @@ export default function CattleDetailPage() {
           await Promise.all([
             GenealogyService.getAnimalTree(record.id, { profundidad: 1 }).catch(() => undefined),
             ReproductionService.getAll({ cattleId: record.id }).catch(() => undefined),
-            MediaSyncEngine.pullRemoteMedia({ cattleId: record.id, ranchId: record.idRancho }).catch(() => undefined)
+            MediaSyncEngine.pullRemoteMedia({ cattleId: record.id, ranchId: record.idRancho }).catch(() => undefined),
+            AlertService.hydrateAnimalReminders(record.id, record.idRancho).catch(() => undefined)
           ]);
-          if (!active) return;
+          if (!isLatest()) return;
         }
 
-        const [
-          movements,
-          weighings,
-          healthRecords,
-          reproductionRecords,
-          genealogy,
-          descendants,
-          photos
-        ] = await Promise.all([
-          MovementRepository.getByCattleId(record.id),
-          WeighingRepository.getByCattleId(record.id),
-          HealthRepository.getByCattleId(record.id),
-          ReproductionRepository.getByCattleId(record.id),
-          GenealogyRepository.getByCattleId(record.id),
-          GenealogyRepository.getDescendantsOf(record.id),
-          MediaRepository.getByCattleId(record.id)
-        ]);
-
-        if (!active) return;
-        setHistory({
-          movements,
-          weighings,
-          healthRecords,
-          reproductionRecords,
-          genealogy,
-          descendantsCount: descendants.length,
-          photos
-        });
+        const localHistory = await loadAnimalHistory(record);
+        if (isLatest()) {
+          setAnimal(record);
+          setHistory(localHistory);
+        }
       } catch (err) {
-        if (!active) return;
+        if (!isLatest()) return;
         setErrorMsg(
           err instanceof Error ? err.message : 'Error al cargar el expediente del animal.'
         );
       } finally {
-        if (active) {
+        if (isLatest()) {
           setLoading(false);
         }
       }
@@ -191,29 +149,11 @@ export default function CattleDetailPage() {
 
     void loadDetail();
 
-    let previousSyncAt = SyncScheduler.getSnapshot().lastCompletedSyncAt;
-    let previousCycleFinishedAt = SyncScheduler.getSnapshot().lastCycleResult?.finishedAt ?? null;
-    const unsubscribe = SyncScheduler.subscribe(() => {
-      const snap = SyncScheduler.getSnapshot();
-      const nextSyncAt = snap.lastCompletedSyncAt;
-      const nextCycle = snap.lastCycleResult;
-      const nextCycleFinishedAt = nextCycle?.finishedAt ?? null;
-
-      const fullSyncAdvanced = Boolean(nextSyncAt && nextSyncAt !== previousSyncAt);
-      const relevantPullApplied =
-        Boolean(nextCycleFinishedAt && nextCycleFinishedAt !== previousCycleFinishedAt) &&
-        Boolean(
-          nextCycle?.pull.some(
-            (item) => item.appliedCount > 0 || item.deletedCount > 0 || item.conflictCount > 0
-          )
-        );
-
-      if (fullSyncAdvanced || relevantPullApplied) {
-        previousSyncAt = nextSyncAt;
-        previousCycleFinishedAt = nextCycleFinishedAt;
-        void loadDetail();
-      }
-    });
+    const unsubscribe = SyncScheduler.subscribeToDataUpdates(
+      ['cattle', 'pastures', 'weighings', 'healthRecords', 'treatments', 'feedingRecords',
+        'movements', 'reproductionRecords', 'genealogy', 'media', 'alerts'],
+      () => { void loadDetail(); }
+    );
 
     return () => {
       active = false;
@@ -227,9 +167,12 @@ export default function CattleDetailPage() {
   }, [animal, ranches]);
 
   const lotName = useMemo(() => {
-    if (!animal?.idLote) return 'Sin potrero / lote asignado';
+    if (!animal?.idLote) return 'Sin lote asignado';
     return lots.find((l) => l.id === animal.idLote)?.nombre || animal.idLote;
   }, [animal, lots]);
+  const pastureName = animal?.idPotrero
+    ? pastures.find((pasture) => pasture.id === animal.idPotrero)?.nombre ?? 'Potrero asignado'
+    : 'Sin potrero asignado';
 
   const profilePhoto = useMemo(
     () => history.photos.find((p) => p.tipo === 'FotoPerfil') ?? null,
@@ -324,19 +267,7 @@ export default function CattleDetailPage() {
               <span className="text-[12px] font-sans font-semibold px-2.5 py-0.5 rounded-full bg-surface-secondary text-brand-slate">
                 {animal.deletedAt ? 'Desactivado' : animal.estado}
               </span>
-              {animal.syncStatus === 'synced' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-status-success/10 text-status-success">
-                  <Cloud size={12} /> Sincronizado
-                </span>
-              ) : animal.syncStatus === 'conflict' ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700">
-                  <AlertOctagon size={12} /> Conflicto
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-sans font-semibold px-2 py-0.5 rounded-full bg-status-warning/15 text-amber-800">
-                  <CloudUpload size={12} /> Pendiente sync
-                </span>
-              )}
+              <RecordSyncBadge syncStatus={animal.syncStatus} />
             </h1>
           </div>
         </div>
@@ -627,11 +558,29 @@ export default function CattleDetailPage() {
                         {animal.procedenciaDetalle.descripcionIntercambio && (
                           <div>Intercambio: {animal.procedenciaDetalle.descripcionIntercambio}</div>
                         )}
+                        {animal.procedenciaDetalle.fechaIntercambio && (
+                          <div>
+                            Fecha de intercambio:{' '}
+                            {formatDateDisplay(animal.procedenciaDetalle.fechaIntercambio)}
+                          </div>
+                        )}
                         {animal.procedenciaDetalle.titularOrigen && (
                           <div>Titular de origen: {animal.procedenciaDetalle.titularOrigen}</div>
                         )}
+                        {animal.procedenciaDetalle.fechaHerencia && (
+                          <div>
+                            Fecha de herencia:{' '}
+                            {formatDateDisplay(animal.procedenciaDetalle.fechaHerencia)}
+                          </div>
+                        )}
                         {animal.procedenciaDetalle.tipoNacimiento && (
                           <div>Tipo de nacimiento: {animal.procedenciaDetalle.tipoNacimiento}</div>
+                        )}
+                        {animal.procedenciaDetalle.referenciaMadre && (
+                          <div>Ref. madre: {animal.procedenciaDetalle.referenciaMadre}</div>
+                        )}
+                        {animal.procedenciaDetalle.referenciaPadre && (
+                          <div>Ref. padre: {animal.procedenciaDetalle.referenciaPadre}</div>
                         )}
                         {animal.procedenciaDetalle.notasGenealogia && (
                           <div>Genealogía: {animal.procedenciaDetalle.notasGenealogia}</div>
@@ -657,9 +606,15 @@ export default function CattleDetailPage() {
                 </div>
                 <div className="col-span-2">
                   <dt className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
-                    Potrero / Lote
+                    Lote (grupo ganadero)
                   </dt>
                   <dd className="font-medium text-brand-slate mt-0.5">{lotName}</dd>
+                </div>
+                <div className="col-span-2">
+                  <dt className="text-[11px] font-bold text-brand-slate/50 uppercase tracking-wider">
+                    Potrero (ubicación)
+                  </dt>
+                  <dd className="font-medium text-brand-slate mt-0.5">{pastureName}</dd>
                 </div>
                 {animal.fechaSalida && (
                   <div className="col-span-2">
@@ -745,121 +700,66 @@ export default function CattleDetailPage() {
           </div>
         </div>
 
-        {/* Columna Derecha: Historiales reales consultados desde IndexedDB */}
-        <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Movimientos */}
-          <div className="bg-surface-white border border-border-light rounded-xl shadow-sm flex flex-col min-h-[240px]">
-            <div className="px-5 py-3.5 border-b border-border-light bg-surface-app/30 flex items-center justify-between">
-              <h3 className="font-bold text-[14px] text-brand-slate flex items-center gap-2">
-                <Activity size={16} className="text-brand-primary" /> Movimientos y Trazabilidad
+        <div className="lg:col-span-8 space-y-6 min-w-0">
+          <section className="bg-surface-white border border-border-light rounded-xl shadow-sm" aria-labelledby="cattle-history-title">
+            <header className="px-5 py-3.5 border-b border-border-light bg-surface-app/30">
+              <h3 id="cattle-history-title" className="font-bold text-[14px] text-brand-slate flex items-center gap-2">
+                <Activity size={16} className="text-brand-primary" /> Historial del expediente
               </h3>
-              <span className="text-[11px] font-bold text-brand-slate/55">
-                {history.movements.length}
-              </span>
-            </div>
-            <div className="flex-1 p-4">
-              {history.movements.length === 0 ? (
+            </header>
+            <div className="p-4">
+              {history.lotHistoryIncomplete && (
+                <p className="mb-2 text-[12px] text-brand-slate/80">
+                  El historial de lotes tiene periodos sin evidencia suficiente. Esos periodos se excluyen al atribuir raciones de lote.
+                </p>
+              )}
+              {history.events.length === 0 ? (
                 <EmptyState
-                  title="Sin movimientos locales"
-                  message="Los traslados de potrero y cambios registrados para este animal aparecerán aquí."
+                  title="Sin antecedentes registrados"
+                  message="Los registros del bovino aparecerán aquí por fecha."
                   icon={Activity}
                 />
               ) : (
-                <ul className="divide-y divide-border-light text-[13px]">
-                  {history.movements.slice(0, 5).map((mov) => (
-                    <li key={mov.id} className="py-2 flex items-center justify-between gap-2">
-                      <span className="font-medium text-brand-slate truncate">{mov.motivo}</span>
-                      <span className="text-[11px] text-brand-slate/60 shrink-0">
-                        {formatDateDisplay(mov.fecha)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <ol className="divide-y divide-border-light">
+                    {history.events.slice(0, visibleEvents).map((event) => (
+                      <li key={event.key} className="py-3 flex flex-wrap items-start justify-between gap-2 text-[13px]">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-brand-forest">{event.category}</p>
+                          <p className="text-brand-slate break-words">{event.summary}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <time dateTime={event.date} className="text-[11px] text-brand-slate/75">
+                            {formatDateDisplay(event.date)}
+                          </time>
+                          {event.status && <RecordSyncBadge syncStatus={event.status} />}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                  {history.events.length > visibleEvents && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleEvents((count) => count + 10)}
+                      className="mt-3 min-h-11 rounded-md px-3 text-[13px] font-semibold text-brand-primary hover:bg-brand-primary/10"
+                    >
+                      Ver más eventos
+                    </button>
+                  )}
+                </>
               )}
             </div>
-          </div>
-
-          {/* Pesajes */}
-          <div className="bg-surface-white border border-border-light rounded-xl shadow-sm flex flex-col min-h-[240px]">
-            <div className="px-5 py-3.5 border-b border-border-light bg-surface-app/30 flex items-center justify-between">
+          </section>
+          <section className="bg-surface-white border border-border-light rounded-xl shadow-sm">
+            <header className="px-5 py-3.5 border-b border-border-light bg-surface-app/30 flex items-center justify-between gap-2 flex-wrap">
               <h3 className="font-bold text-[14px] text-brand-slate flex items-center gap-2">
-                <Scale size={16} className="text-brand-primary" /> Historial de Pesajes
+                <Dna size={16} className="text-brand-primary" /> Genealogía documental
               </h3>
-              <span className="text-[11px] font-bold text-brand-slate/55">
-                {history.weighings.length}
-              </span>
-            </div>
-            <div className="flex-1 p-4">
-              {history.weighings.length === 0 ? (
-                <EmptyState
-                  title="Sin pesajes"
-                  message="No hay pesajes registrados para este animal."
-                  icon={Scale}
-                />
-              ) : (
-                <ul className="divide-y divide-border-light text-[13px]">
-                  {history.weighings.slice(0, 5).map((w) => (
-                    <li key={w.id} className="py-2 flex items-center justify-between gap-2">
-                      <span className="font-bold text-brand-forest">{w.peso} kg</span>
-                      <span className="text-[11px] text-brand-slate/60">
-                        {formatDateDisplay(w.fecha)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-
-          {/* Salud */}
-          <div className="bg-surface-white border border-border-light rounded-xl shadow-sm flex flex-col min-h-[240px]">
-            <div className="px-5 py-3.5 border-b border-border-light bg-surface-app/30 flex items-center justify-between">
-              <h3 className="font-bold text-[14px] text-brand-slate flex items-center gap-2">
-                <Syringe size={16} className="text-status-info" /> Salud y Tratamientos
-              </h3>
-              <span className="text-[11px] font-bold text-brand-slate/55">
-                {history.healthRecords.length}
-              </span>
-            </div>
-            <div className="flex-1 p-4">
-              {history.healthRecords.length === 0 ? (
-                <EmptyState
-                  title="Sin eventos sanitarios"
-                  message="No se han registrado eventos sanitarios o tratamientos para este animal."
-                  icon={Syringe}
-                />
-              ) : (
-                <ul className="divide-y divide-border-light text-[13px]">
-                  {history.healthRecords.slice(0, 5).map((h) => (
-                    <li key={h.id} className="py-2 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-brand-slate truncate">{h.tipo}</p>
-                        <p className="text-[11px] text-brand-slate/65 truncate">{h.descripcion}</p>
-                      </div>
-                      <span className="text-[11px] text-brand-slate/60 shrink-0">
-                        {formatDateDisplay(h.fecha)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-
-          {/* Reproducción & Genealogía */}
-          <div className="bg-surface-white border border-border-light rounded-xl shadow-sm flex flex-col min-h-[240px]">
-            <div className="px-5 py-3.5 border-b border-border-light bg-surface-app/30 flex items-center justify-between">
-              <h3 className="font-bold text-[14px] text-brand-slate flex items-center gap-2">
-                <HeartPulse size={16} className="text-pink-600" /> Reproducción y Genealogía
-              </h3>
-              <Link
-                to={`/genealogy?animal=${animal.id}`}
-                className="text-[12px] font-semibold text-brand-primary hover:underline inline-flex items-center gap-1"
-              >
-                <Dna size={14} className="text-brand-yellow" /> Ver árbol
+              <Link to={`/genealogy?animal=${animal.id}`} className="text-[12px] font-semibold text-brand-primary hover:underline">
+                Ver árbol
               </Link>
-            </div>
-            <div className="flex-1 p-4 space-y-3">
+            </header>
+            <div className="p-4">
               {(history.genealogy && (history.genealogy.padreId || history.genealogy.madreId)) ||
               history.descendantsCount > 0 ? (
                 <div className="p-2.5 rounded-lg bg-surface-secondary/50 border border-border-light text-[12px] space-y-1">
@@ -874,6 +774,8 @@ export default function CattleDetailPage() {
                         {cattle.find((c) => c.id === history.genealogy?.padreId)?.arete ||
                           history.genealogy.padreId}
                       </Link>
+                      {history.genealogy.fuentePadre && <span className="block break-words">Fuente: {history.genealogy.fuentePadre}</span>}
+                      {history.genealogy.observacionesPadre && <span className="block break-words">{history.genealogy.observacionesPadre}</span>}
                     </p>
                   )}
                   {history.genealogy?.madreId && (
@@ -886,6 +788,8 @@ export default function CattleDetailPage() {
                         {cattle.find((c) => c.id === history.genealogy?.madreId)?.arete ||
                           history.genealogy.madreId}
                       </Link>
+                      {history.genealogy.fuenteMadre && <span className="block break-words">Fuente: {history.genealogy.fuenteMadre}</span>}
+                      {history.genealogy.observacionesMadre && <span className="block break-words">{history.genealogy.observacionesMadre}</span>}
                     </p>
                   )}
                   {history.descendantsCount > 0 && (
@@ -894,46 +798,19 @@ export default function CattleDetailPage() {
                     </p>
                   )}
                 </div>
-              ) : null}
+              ) : <p className="text-[13px] text-brand-slate/75">Sin parentesco registrado.</p>}
 
-              {history.reproductionRecords.length === 0 ? (
-                <EmptyState
-                  title="Sin eventos reproductivos"
-                  message="No existen eventos reproductivos registrados para este animal."
-                  icon={HeartPulse}
-                />
-              ) : (
-                <ul className="divide-y divide-border-light text-[13px]">
-                  {history.reproductionRecords.slice(0, 5).map((r) => (
-                    <li key={r.id} className="py-2 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="font-medium text-brand-slate">{r.evento}</span>
-                        {r.resultado && (
-                          <span className="ml-2 text-[11px] text-brand-slate/70">
-                            · {r.resultado}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-brand-slate/60 shrink-0">
-                        {formatDateDisplay(r.fecha)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
 
       {/* Modal de inspección ampliada de fotografía */}
       {inspectPhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cattle-inspect-photo-title"
-          onClick={() => setInspectPhoto(null)}
+        <ModalOverlay
+          className="bg-black/70"
+          labelledBy="cattle-inspect-photo-title"
+          onDismiss={() => setInspectPhoto(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden"
@@ -952,8 +829,10 @@ export default function CattleDetailPage() {
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}
-                  {formatDateDisplay(inspectPhoto.fechaCaptura)}
+                  {inspectPhoto.origenFechaCaptura === 'captura' ? 'Capturada' : 'Registrada'} {formatDateDisplay(inspectPhoto.fechaCaptura)}
                 </p>
+                {inspectPhoto.vistaCaptura && <p className="break-words text-sm">Vista · {inspectPhoto.vistaCaptura}</p>}
+                {inspectPhoto.condicionesCaptura && <p className="break-words text-sm">Condiciones · {inspectPhoto.condicionesCaptura}</p>}
               </div>
               <button
                 type="button"
@@ -973,7 +852,7 @@ export default function CattleDetailPage() {
               />
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

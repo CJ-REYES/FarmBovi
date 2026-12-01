@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { Cattle } from '../../types/cattle';
 import type { Weighing, WeighingInput } from '../../types/weighing';
+import { WEIGHING_ORIGIN_LABELS, isScaleWeighing, weighingAmount } from '../../types/weighing';
 import { computeWeightAnalytics } from '../../services/weighing.validation';
 import { WeighingService, type WeighingMutationResult } from '../../services/weighing.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
@@ -30,6 +32,11 @@ import EmptyState from '../ui/EmptyState';
 import ResponsiveDataView, { type ResponsiveColumn } from '../shared/ResponsiveDataView';
 import WeightEvolutionChart from './WeightEvolutionChart';
 import WeighingFormModal from './WeighingFormModal';
+
+function formatWeight(weighing: Weighing): string {
+  const amount = weighingAmount(weighing);
+  return amount === null ? '—' : `${amount.toFixed(1)} kg`;
+}
 
 function formatDateTimeDisplay(raw: string): string {
   const parsed = new Date(raw);
@@ -218,12 +225,15 @@ export default function WeighingPage() {
         w.fuenteBascula.toLowerCase().includes(query) ||
         w.responsable.toLowerCase().includes(query) ||
         (w.observaciones || '').toLowerCase().includes(query) ||
-        String(w.pesoRealKg).includes(query)
+        String(weighingAmount(w) ?? '').includes(query)
       );
     });
   }, [weighings, includeDeleted, animalFilter, searchTerm, animalById]);
 
-  const activeCount = useMemo(() => weighings.filter((w) => !w.deletedAt).length, [weighings]);
+  const activeCount = useMemo(
+    () => weighings.filter((w) => !w.deletedAt && isScaleWeighing(w)).length,
+    [weighings]
+  );
   const pendingCount = useMemo(
     () => weighings.filter((w) => !w.deletedAt && w.syncStatus !== 'synced').length,
     [weighings]
@@ -234,13 +244,14 @@ export default function WeighingPage() {
     const result = isEdit
       ? await WeighingService.update(formModalState.weighing.id, input)
       : await WeighingService.create(input);
+    const weightLabel = formatWeight(result.weighing);
 
     const confirmation = result.synced
       ? isEdit
-        ? `Pesaje (${result.weighing.pesoRealKg.toFixed(1)} kg) actualizado y sincronizado.`
-        : `Pesaje (${result.weighing.pesoRealKg.toFixed(1)} kg) registrado y sincronizado.`
+        ? `Pesaje (${weightLabel}) actualizado y sincronizado.`
+        : `Pesaje (${weightLabel}) registrado y sincronizado.`
       : result.syncMessage ||
-        `Pesaje (${result.weighing.pesoRealKg.toFixed(1)} kg) guardado localmente.`;
+        `Pesaje (${weightLabel}) guardado localmente.`;
 
     setFeedbackMsg(confirmation);
     await loadData(includeDeleted, sortOrder);
@@ -310,13 +321,13 @@ export default function WeighingPage() {
     },
     {
       key: 'peso',
-      header: 'Peso real',
+      header: 'Peso',
       renderCell: (w) => {
         const delta = analytics.deltaByWeighingId.get(w.id);
         return (
           <div>
             <span className="font-bold text-[14px] text-brand-forest">
-              {w.pesoRealKg.toFixed(1)} kg
+              {formatWeight(w)}
             </span>
             {delta && (
               <p
@@ -357,7 +368,7 @@ export default function WeighingPage() {
                   : 'bg-surface-secondary text-brand-slate/75'
               }`}
             >
-              {w.origenPesaje === 'boviscale_ia' ? 'BoviScale IA' : 'Manual'}
+              {WEIGHING_ORIGIN_LABELS[w.origenPesaje]}
             </span>
           </div>
           <p className="text-[11px] text-brand-slate/60 truncate max-w-[200px]">{w.responsable}</p>
@@ -441,7 +452,7 @@ export default function WeighingPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-surface-white border border-border-light rounded-xl p-4 shadow-sm">
           <p className="text-[11px] font-bold text-brand-slate/55 uppercase tracking-wider">
-            Último Peso Registrado
+            Último peso de báscula
           </p>
           {analytics.latestWeighing ? (
             <>
@@ -692,6 +703,16 @@ export default function WeighingPage() {
               <h2 className="font-bold text-[15px] text-brand-slate">Historial Biométrico Real</h2>
             </div>
 
+            {error && weighings.length > 0 && (
+              <div
+                role="alert"
+                className="mx-5 mt-4 p-3 rounded-lg bg-status-error/10 border border-status-error/25 text-status-error text-[13px] flex items-center gap-2"
+              >
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
             {error && weighings.length === 0 ? (
               <div role="alert" className="p-6 text-center text-status-error space-y-2">
                 <AlertCircle className="mx-auto" size={24} />
@@ -735,8 +756,13 @@ export default function WeighingPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-brand-forest">
                         {animal ? animal.arete : `Animal ${w.idAnimal.slice(0, 8)}…`} —{' '}
-                        {w.pesoRealKg.toFixed(1)} kg
+                        {formatWeight(w)}
                       </span>
+                      {w.deletedAt && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-slate/15 text-brand-slate/70">
+                          Desactivado
+                        </span>
+                      )}
                       {renderSyncBadge(w.syncStatus)}
                     </div>
                   );
@@ -754,7 +780,7 @@ export default function WeighingPage() {
                     </button>
                     {!w.deletedAt && (
                       <>
-                        <button
+                        {isScaleWeighing(w) && <button
                           type="button"
                           onClick={() =>
                             setFormModalState({ open: true, mode: 'edit', weighing: w })
@@ -764,7 +790,7 @@ export default function WeighingPage() {
                           className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-brand-slate/65 hover:text-status-info hover:bg-status-info/10 rounded-md transition-colors cursor-pointer"
                         >
                           <Edit size={17} />
-                        </button>
+                        </button>}
                         <button
                           type="button"
                           onClick={() => {
@@ -800,7 +826,7 @@ export default function WeighingPage() {
                     Detalle Biométrico
                   </span>
                   <h2 className="text-2xl font-bold text-brand-forest mt-0.5">
-                    {selectedWeighing.pesoRealKg.toFixed(1)} kg
+                    {formatWeight(selectedWeighing)}
                   </h2>
                 </div>
                 <button
@@ -815,9 +841,7 @@ export default function WeighingPage() {
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand-primary/10 text-brand-primary">
-                  {selectedWeighing.origenPesaje === 'boviscale_ia'
-                    ? 'Validado BoviScale'
-                    : 'Báscula oficial'}
+                  {WEIGHING_ORIGIN_LABELS[selectedWeighing.origenPesaje]}
                 </span>
                 {renderSyncBadge(selectedWeighing.syncStatus)}
               </div>
@@ -915,12 +939,9 @@ export default function WeighingPage() {
 
       {/* Modal Desactivar */}
       {deactivateTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="deactivate-weighing-title"
-          onClick={() => !isDeactivating && setDeactivateTarget(null)}
+        <ModalOverlay
+          labelledBy="deactivate-weighing-title"
+          onDismiss={() => !isDeactivating && setDeactivateTarget(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
@@ -932,7 +953,7 @@ export default function WeighingPage() {
                   id="deactivate-weighing-title"
                   className="text-[17px] font-bold text-brand-slate"
                 >
-                  Desactivar pesaje ({deactivateTarget.pesoRealKg.toFixed(1)} kg)
+                  Desactivar pesaje ({formatWeight(deactivateTarget)})
                 </h2>
                 <p className="text-[12px] text-brand-slate/65 mt-1">
                   El pesaje se marcará como desactivado (borrado lógico) y dejará de incluirse en la gráfica y en el cálculo de GDP.
@@ -978,7 +999,7 @@ export default function WeighingPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

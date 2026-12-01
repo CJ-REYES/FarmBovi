@@ -1,4 +1,6 @@
 import type { AnimalProcedenciaDetalle } from '../../types/cattle';
+import type { GenealogyDocumentation } from '../../types/genealogy';
+import type { PhotoDocumentation } from '../../types/media';
 
 export type SyncStatus = 'synced' | 'pending' | 'conflict' | 'error';
 
@@ -11,6 +13,7 @@ export type SyncEntityName =
   | 'feedingRecords'
   | 'reproductionRecords'
   | 'lots'
+  | 'pastures'
   | 'movements'
   | 'genealogy'
   | 'alerts'
@@ -20,11 +23,13 @@ export type SyncEntityName =
 export type OutboxOperationType = 'CREATE' | 'UPDATE' | 'DELETE';
 
 export type OutboxOperationState =
-  | 'pendiente'
-  | 'en_proceso'
-  | 'confirmado'
-  | 'fallido'
-  | 'conflicto';
+  | 'pending'
+  | 'processing'
+  | 'confirmed'
+  | 'retryable'
+  | 'failed'
+  | 'conflict'
+  | 'unknown_result';
 
 export type ConflictType =
   | 'VERSION_MISMATCH'
@@ -64,6 +69,7 @@ export interface BaseLocalEntity {
   syncStatus: SyncStatus;
   serverVersion?: number | string | null;
   deletedAt?: string | null;
+  scopeRemoved?: boolean;
 }
 
 export interface LocalRanch extends BaseLocalEntity {
@@ -97,19 +103,22 @@ export interface LocalCattle extends BaseLocalEntity {
   fechaSalida?: string | null;
   observaciones?: string | null;
   loteId?: string;
+  potreroId?: string;
 }
 
 export interface LocalWeighing extends BaseLocalEntity {
   cattleId: string;
-  /** Peso real de báscula en kg (`pesoRealKg` en ER `Pesaje`, siempre > 0). */
-  peso: number;
+  /** Peso real de báscula en kg (`pesoRealKg` en servidor). */
+  peso?: number;
+  pesoEstimadoKg?: number;
+  pesoOrigenNoConfirmadoKg?: number;
   fecha: string;
   /** Fuente o equipo de báscula (`fuenteBascula` en ER `Pesaje`). */
   fuenteBascula?: string;
   /** Persona responsable del pesaje (`responsable` en ER `Pesaje`). */
   responsable?: string;
   observaciones?: string;
-  origenPesaje?: 'manual' | 'boviscale_ia';
+  origenPesaje?: import('../../types/weighing').WeighingOrigin;
   sourceAnalysisJobId?: string | null;
   sourceMediaId?: string | null;
 }
@@ -185,10 +194,19 @@ export interface LocalLot extends BaseLocalEntity {
   estado?: string;
 }
 
+export interface LocalPasture extends BaseLocalEntity {
+  nombre: string;
+  ubicacion?: string | null;
+  estado: 'Activo' | 'Inactivo';
+}
+
 export interface LocalMovement extends BaseLocalEntity {
   cattleId: string;
-  origenLotId?: string;
-  destinoLotId?: string;
+  origenLotId?: string | null;
+  destinoLotId?: string | null;
+  esTransicionAplicada?: boolean | null;
+  origenPotreroId?: string;
+  destinoPotreroId?: string;
   /** Tipo de movimiento real del Backend (`Alta` | `CambioInterno` | `Traslado` | `Venta` | `Baja`). */
   tipo?: string;
   origenExterno?: string;
@@ -197,11 +215,12 @@ export interface LocalMovement extends BaseLocalEntity {
   motivo: string;
 }
 
-export interface LocalGenealogy extends BaseLocalEntity {
+export interface LocalGenealogy extends BaseLocalEntity, GenealogyDocumentation {
   cattleId: string;
   padreId?: string;
   madreId?: string;
   observaciones?: string | null;
+  idAutor?: string | null;
 }
 
 export interface LocalAlert extends BaseLocalEntity {
@@ -227,7 +246,7 @@ export interface LocalAlert extends BaseLocalEntity {
   fechaCompletado?: string | null;
 }
 
-export interface LocalMedia extends BaseLocalEntity {
+export interface LocalMedia extends BaseLocalEntity, PhotoDocumentation {
   cattleId?: string;
   entidadRelacionada: 'cattle' | 'weighings' | 'healthRecords';
   idEntidadRelacionada?: string;
@@ -265,6 +284,7 @@ export interface LocalWeighingAnalysisJob {
   confianzaModelo?: number | null;
   versionModelo?: string | null;
   observacionesModelo?: string | null;
+  observacionesSolicitud?: string;
   metadatosCaptura?: {
     angulo?: string;
     distanciaEstimadaCm?: number;
@@ -281,6 +301,18 @@ export interface LocalWeighingAnalysisJob {
   completadoEn?: string | null;
 }
 
+export type SyncErrorCategory =
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'AUTH_EXPIRED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'VALIDATION_ERROR'
+  | 'RATE_LIMITED'
+  | 'SERVER_ERROR'
+  | 'UNKNOWN';
+
 export interface LocalOutboxQueue {
   id: string;
   idOperacion: string;
@@ -291,13 +323,35 @@ export interface LocalOutboxQueue {
   payload: unknown;
   /** Identificador de dispositivo emisor para auditoría y sincronización Push. */
   idDispositivo?: string | null;
+  /** Identificador del usuario que creó la operación local para impedir envíos bajo otra identidad. */
+  idUsuario?: string | null;
   /** Identificador del rancho propietario para facilitar sincronización sin depender de lookups posteriores. */
   idRancho?: string | null;
   estado: OutboxOperationState;
   fechaCreacion: string;
+  desfaseFechaCreacionMinutos?: number;
   intentos: number;
   ultimoError: string | null;
   proximoIntento: string | null;
+  /** Marca temporal ISO del último envío HTTP iniciado (diferencia nunca enviada vs enviada con respuesta perdida). */
+  ultimoEnvioEn?: string | null;
+  /** Marca temporal ISO de la última consulta de reconciliación `GET /api/sync/operaciones/{idOperacion}`. */
+  ultimaReconciliacionEn?: string | null;
+  /** Número de consultas de reconciliación realizadas mientras la operación está en `unknown_result`. */
+  intentosReconciliacion?: number;
+  /** Clasificación tipada del último error ocurrido sobre esta operación. */
+  categoriaError?: SyncErrorCategory | null;
+  /** Último código HTTP recibido del servidor (0 para error de red/timeout). */
+  ultimoCodigoHttp?: number | null;
+  /** Detalle de validación por campo conservado en respuestas HTTP 422/400. */
+  erroresValidacion?: Record<string, string[]> | null;
+  /** Indica si la operación requiere acción explícita del usuario/administrador (403, 404, 409, 422 o reintentos agotados). */
+  requiereIntervencion?: boolean;
+  /** La ubicación provisional de una creación de movimiento rechazada ya se contrastó con el servidor. */
+  proyeccionAnimalReconciliada?: boolean;
+  ultimaConsultaProyeccionAnimal?: string;
+  /** Indica si la operación agotó el límite de reintentos automáticos y está lista para reconciliación manual/recuperación. */
+  reintentosAgotados?: boolean;
 }
 
 export interface LocalSyncConflict {
@@ -326,6 +380,8 @@ export interface RanchCheckpointCursor {
 
 export interface LocalSyncCheckpoint {
   entidad: SyncEntityName;
+  /** Identificador del usuario propietario del checkpoint para evitar reutilización entre cuentas. */
+  idUsuario?: string | null;
   ranchId?: string | null;
   cursorOpaco: string | null;
   ultimaFechaServidor?: string | null;
@@ -342,6 +398,8 @@ export interface LocalSyncMetadata {
   lastRanchId?: string | null;
   lastError?: string | null;
   lastErrorCode?: number | string | null;
+  lastErrorCategory?: SyncErrorCategory | null;
+  lastOperationId?: string | null;
   lastErrorPhase?: 'push' | 'pull' | 'media' | null;
   lastErrorAt?: string | null;
   consecutiveFailures?: number;

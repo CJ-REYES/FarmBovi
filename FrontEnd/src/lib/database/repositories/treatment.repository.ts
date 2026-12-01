@@ -26,7 +26,7 @@ function compareTreatmentsChronologically(
 
 class TreatmentTransactionalRepository extends BaseTransactionalRepository<LocalTreatment> {
   constructor() {
-    super('treatments', db.treatments);
+    super('treatments');
   }
 
   async getAllWithOptions(options?: {
@@ -51,6 +51,7 @@ class TreatmentTransactionalRepository extends BaseTransactionalRepository<Local
       items = items.filter((t) => t.cattleId === options.cattleId);
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((t) => !t.deletedAt);
     }
@@ -62,7 +63,7 @@ class TreatmentTransactionalRepository extends BaseTransactionalRepository<Local
     const items = await db.treatments
       .where('eventoSanitarioId')
       .equals(eventoSanitarioId)
-      .filter((t) => !t.deletedAt)
+      .filter((t) => !t.deletedAt && !t.scopeRemoved)
       .toArray();
     return items.length;
   }

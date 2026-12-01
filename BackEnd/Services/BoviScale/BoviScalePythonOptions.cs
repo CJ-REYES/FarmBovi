@@ -46,4 +46,8 @@ public sealed class BoviScalePythonOptions
 
     public string EffectiveWeightUnit =>
         string.IsNullOrWhiteSpace(AllowedWeightUnit) ? "kg" : AllowedWeightUnit.Trim().ToLowerInvariant();
+
+    public bool SupportsConfiguredImageTransport =>
+        string.IsNullOrWhiteSpace(ImageTransportFormat) ||
+        string.Equals(ImageTransportFormat.Trim(), "base64", StringComparison.OrdinalIgnoreCase);
 }

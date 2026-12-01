@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { generateUuid } from '../../lib/uuid';
@@ -27,6 +28,7 @@ import { WeighingRepository } from '../../lib/database/repositories/weighing.rep
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../../lib/database/schema';
 import { BoviScaleAnalysisService } from '../../services/boviscale-analysis.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import {
   PermissionsManagerService,
   type ManagedPermissionState
@@ -49,6 +51,8 @@ import type {
   BoviScaleEstimationStep,
   EstimacionPesoBoviScaleDto
 } from '../../types/weighing';
+import { WEIGHING_ORIGIN_LABELS, weighingAmount } from '../../types/weighing';
+import { WeighingService } from '../../services/weighing.service';
 import AnimalSelectField from '../shared/AnimalSelectField';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
@@ -61,6 +65,9 @@ interface PendingCapture {
   source: 'camera' | 'file';
   captureMode?: 'native-sensor' | 'video-frame';
   dimensions?: { width: number; height: number };
+  fechaCaptura?: string;
+  vistaCaptura?: string;
+  condicionesCaptura?: string;
 }
 
 function formatDateTimeDisplay(iso: string): string {
@@ -140,7 +147,7 @@ const ESTIMATION_STEP_META: Record<
   },
   error_procesamiento: {
     label: 'Error de procesamiento',
-    description: 'No se pudo completar la estimación. No se registró ningún pesaje.',
+    description: 'Este dispositivo aún espera una confirmación del servidor.',
     badgeClass: 'bg-status-danger/15 text-status-danger border border-status-danger/30'
   }
 };
@@ -307,7 +314,7 @@ export default function BoviScalePage() {
       setGalleryError(
         err instanceof Error
           ? err.message
-          : 'No se pudieron recuperar las fotografías guardadas en IndexedDB.'
+          : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
       );
     } finally {
       setLoadingGallery(false);
@@ -331,7 +338,7 @@ export default function BoviScalePage() {
         setGalleryError(
           err instanceof Error
             ? err.message
-            : 'No se pudieron recuperar las fotografías guardadas en IndexedDB.'
+            : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
         );
       } finally {
         if (active) {
@@ -420,12 +427,41 @@ export default function BoviScalePage() {
   }, []);
 
   useEffect(() => {
-    void loadPendingOfflineJobs();
-  }, [loadPendingOfflineJobs]);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const jobs = await BoviScaleAnalysisService.getPendingOfflineRequests();
+        if (!cancelled) setPendingOfflineJobs(jobs);
+      } catch {
+        if (!cancelled) setPendingOfflineJobs([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
-    void loadAnimalWeighings(selectedCattleId);
-  }, [selectedCattleId, loadAnimalWeighings]);
+    let cancelled = false;
+    void (async () => {
+      if (!selectedCattleId) {
+        if (!cancelled) setAnimalWeighings([]);
+        return;
+      }
+      if (!cancelled) setLoadingWeighings(true);
+      try {
+        const rows = await WeighingRepository.getByCattleId(selectedCattleId);
+        if (!cancelled) setAnimalWeighings(rows);
+      } catch {
+        if (!cancelled) setAnimalWeighings([]);
+      } finally {
+        if (!cancelled) setLoadingWeighings(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCattleId]);
 
   useEffect(() => {
     let previousFinishedAt = SyncScheduler.getSnapshot().lastCycleResult?.finishedAt ?? null;
@@ -466,6 +502,7 @@ export default function BoviScalePage() {
       setPendingCapture({
         blob,
         source: 'camera',
+        fechaCaptura: new Date().toISOString(),
         captureMode,
         dimensions: width && height ? { width, height } : undefined
       });
@@ -552,7 +589,11 @@ export default function BoviScalePage() {
         blob: pendingCapture.blob,
         cattleId: selectedCattleId,
         tipo: photoType,
-        nombreArchivo: pendingCapture.nombreArchivo
+        nombreArchivo: pendingCapture.nombreArchivo,
+        fechaCaptura: pendingCapture.fechaCaptura,
+        origenFechaCaptura: pendingCapture.source === 'camera' ? 'captura' : 'registro',
+        vistaCaptura: pendingCapture.vistaCaptura,
+        condicionesCaptura: pendingCapture.condicionesCaptura
       });
 
       setPendingCapture(null);
@@ -560,7 +601,7 @@ export default function BoviScalePage() {
       await loadGallery(galleryAnimalFilter);
     } catch (err) {
       setCaptureError(
-        err instanceof Error ? err.message : 'No se pudo guardar la fotografía en IndexedDB.'
+        err instanceof Error ? err.message : 'No se pudo guardar la fotografía en este dispositivo.'
       );
     } finally {
       saveLockRef.current = false;
@@ -627,6 +668,10 @@ export default function BoviScalePage() {
                 ? 'BoviScaleVision'
                 : photoType,
           nombreArchivo: options?.existingPhoto?.nombreArchivo ?? pendingCapture?.nombreArchivo,
+          fechaCaptura: targetBlob ? pendingCapture?.fechaCaptura : undefined,
+          origenFechaCaptura: targetBlob ? pendingCapture?.source === 'camera' ? 'captura' : 'registro' : undefined,
+          vistaCaptura: targetBlob ? pendingCapture?.vistaCaptura : undefined,
+          condicionesCaptura: targetBlob ? pendingCapture?.condicionesCaptura : undefined,
           idSolicitud: requestId
         },
         (step) => {
@@ -644,7 +689,7 @@ export default function BoviScalePage() {
         }
         const animalLabel = animalById.get(targetCattleId)?.arete || targetCattleId;
         setFeedbackMsg(
-          `Pesaje registrado para ${animalLabel}: ${result.estimation.pesoEstimadoKg} ${result.estimation.unidadPeso}.`
+          `Estimación registrada para ${animalLabel}: ${result.estimation.pesoEstimadoKg} ${result.estimation.unidadPeso}.`
         );
         await Promise.all([
           loadGallery(galleryAnimalFilter),
@@ -655,7 +700,7 @@ export default function BoviScalePage() {
         setEstimationResult(null);
         setEstimationStep('error_procesamiento');
         setEstimationError(
-          result.error || 'No se pudo completar la estimación de peso. No se registró ningún pesaje.'
+          result.error || 'No se pudo confirmar la estimación de peso en este dispositivo.'
         );
         setRetryableEstimation(Boolean(result.retryable));
         setLastEstimationContext({
@@ -820,7 +865,7 @@ export default function BoviScalePage() {
           <p className="text-2xl font-condensed font-bold text-brand-forest mt-1">
             {storage.totalPhotos}
           </p>
-          <p className="text-[11px] text-brand-slate/60 mt-0.5">Persistidas en IndexedDB (Blob)</p>
+          <p className="text-[11px] text-brand-slate/60 mt-0.5">Guardadas en este dispositivo</p>
         </div>
 
         <div className="bg-surface-white border border-border-light rounded-xl p-4 shadow-sm">
@@ -1004,13 +1049,11 @@ export default function BoviScalePage() {
               <canvas ref={canvasRef} className="hidden" />
             </div>
 
-            {/* Input de archivo oculto con capture="environment" para compatibilidad móvil */}
             <input
               ref={fileInputRef}
               id="boviscale-file-input"
               type="file"
               accept="image/jpeg,image/png,image/webp"
-              capture="environment"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -1036,13 +1079,14 @@ export default function BoviScalePage() {
                     )}
                   </button>
 
-                  <label
-                    htmlFor="boviscale-file-input"
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
                     className="flex-1 min-h-[42px] flex justify-center items-center gap-2 bg-surface-white border border-border-light hover:border-brand-primary/50 text-brand-slate px-4 rounded-md font-semibold text-[13px] transition-colors cursor-pointer"
                   >
                     <Upload size={16} />
                     <span>Seleccionar Fotografía</span>
-                  </label>
+                  </button>
                 </>
               )}
 
@@ -1087,10 +1131,24 @@ export default function BoviScalePage() {
 
               {pendingCapture && (
                 <>
+                  <div className="grid basis-full gap-2 sm:grid-cols-2">
+                    <label className="grid gap-1 text-sm font-semibold text-brand-slate">
+                      Vista de la fotografía (opcional)
+                      <input maxLength={100} value={pendingCapture.vistaCaptura ?? ''} disabled={isSaving || isEstimating}
+                        onChange={(event) => setPendingCapture({ ...pendingCapture, vistaCaptura: event.target.value })}
+                        className="min-h-11 min-w-0 rounded-md border border-border-light px-3 font-normal" />
+                    </label>
+                    <label className="grid gap-1 text-sm font-semibold text-brand-slate">
+                      Condiciones de captura (opcional)
+                      <input maxLength={500} value={pendingCapture.condicionesCaptura ?? ''} disabled={isSaving || isEstimating}
+                        onChange={(event) => setPendingCapture({ ...pendingCapture, condicionesCaptura: event.target.value })}
+                        className="min-h-11 min-w-0 rounded-md border border-border-light px-3 font-normal" />
+                    </label>
+                  </div>
                   <button
                     type="button"
                     onClick={handleDiscardCapture}
-                    disabled={isSaving}
+                    disabled={isSaving || isEstimating}
                     className="min-h-[42px] px-4 flex items-center justify-center gap-1.5 bg-surface-white border border-border-light hover:bg-surface-secondary text-brand-slate rounded-md font-semibold text-[13px] transition-colors disabled:opacity-50"
                   >
                     <X size={15} /> Descartar
@@ -1098,7 +1156,7 @@ export default function BoviScalePage() {
                   <button
                     type="button"
                     onClick={handleRetakeCapture}
-                    disabled={isSaving}
+                    disabled={isSaving || isEstimating}
                     className="min-h-[42px] px-4 flex items-center justify-center gap-1.5 bg-surface-secondary hover:bg-border-light text-brand-slate rounded-md font-semibold text-[13px] transition-colors disabled:opacity-50"
                   >
                     <RotateCcw size={15} /> Repetir
@@ -1111,7 +1169,7 @@ export default function BoviScalePage() {
                   >
                     {isSaving ? (
                       <>
-                        <Loader2 size={16} className="animate-spin" /> Guardando en IndexedDB...
+                        <Loader2 size={16} className="animate-spin" /> Guardando fotografía…
                       </>
                     ) : (
                       <>
@@ -1304,7 +1362,7 @@ export default function BoviScalePage() {
 
             {loadingGallery ? (
               <div className="py-10 text-center text-[13px] text-brand-slate/60">
-                Recuperando fotografías de IndexedDB...
+                Cargando fotografías…
               </div>
             ) : photos.length === 0 ? (
               <EmptyState
@@ -1460,16 +1518,16 @@ export default function BoviScalePage() {
               </p>
             ) : (
               <ul className="divide-y divide-border-light">
-                {animalWeighings.slice(0, 6).map((w) => (
+                {animalWeighings.slice(0, 6).map((item) => WeighingService.toWeighing(item)).map((w) => (
                   <li
                     key={w.id}
                     className="py-2.5 flex items-center justify-between gap-3 text-[13px]"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-brand-forest">
-                        {w.peso} kg{' '}
+                        {weighingAmount(w)} kg{' '}
                         <span className="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-surface-secondary text-brand-slate">
-                          {w.origenPesaje === 'boviscale_ia' ? 'BoviScale IA' : 'Manual'}
+                          {WEIGHING_ORIGIN_LABELS[w.origenPesaje]}
                         </span>
                       </p>
                       <p className="text-[11px] text-brand-slate/65 truncate">
@@ -1477,9 +1535,7 @@ export default function BoviScalePage() {
                         {w.observaciones ? ` · ${w.observaciones}` : ''}
                       </p>
                     </div>
-                    <span className="text-[11px] font-semibold text-status-success shrink-0">
-                      {w.syncStatus === 'synced' ? 'Confirmado' : 'Pendiente sync'}
-                    </span>
+                    <RecordSyncBadge syncStatus={w.syncStatus} className="shrink-0" />
                   </li>
                 ))}
               </ul>
@@ -1490,12 +1546,10 @@ export default function BoviScalePage() {
 
       {/* Modal de inspección ampliada */}
       {inspectPhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="inspect-photo-title"
-          onClick={() => setInspectPhoto(null)}
+        <ModalOverlay
+          className="bg-black/70"
+          labelledBy="inspect-photo-title"
+          onDismiss={() => setInspectPhoto(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-2xl max-w-2xl w-full overflow-hidden"
@@ -1509,8 +1563,10 @@ export default function BoviScalePage() {
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}
-                  {formatDateTimeDisplay(inspectPhoto.fechaCaptura)}
+                  {inspectPhoto.origenFechaCaptura === 'captura' ? 'Capturada' : 'Registrada'} {formatDateTimeDisplay(inspectPhoto.fechaCaptura)}
                 </p>
+                {inspectPhoto.vistaCaptura && <p className="break-words text-sm">Vista · {inspectPhoto.vistaCaptura}</p>}
+                {inspectPhoto.condicionesCaptura && <p className="break-words text-sm">Condiciones · {inspectPhoto.condicionesCaptura}</p>}
               </div>
               <button
                 type="button"
@@ -1545,17 +1601,14 @@ export default function BoviScalePage() {
               )}
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
       {/* Modal de confirmación de eliminación */}
       {confirmDeletePhoto && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-delete-photo-title"
-          onClick={() => !isDeleting && setConfirmDeletePhoto(null)}
+        <ModalOverlay
+          labelledBy="confirm-delete-photo-title"
+          onDismiss={() => !isDeleting && setConfirmDeletePhoto(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -1590,7 +1643,7 @@ export default function BoviScalePage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

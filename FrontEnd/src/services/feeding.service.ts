@@ -195,14 +195,17 @@ export const FeedingService = {
           }
         }
 
-        const upserts: LocalFeedingRecord[] = [];
-        for (const remote of remoteItems) {
-          const existing = await FeedingRepository.resolveByIdentifier(remote.idAlimentacion);
+        const existingFeedings = await FeedingRepository.getIdentifierMap(true);
+        const upserts: LocalFeedingRecord[] = remoteItems.map((remote) => {
           const resolvedRanch =
             (remote.idAnimal ? ranchByAnimal.get(remote.idAnimal) : undefined) ??
             (remote.idLote ? ranchByLot.get(remote.idLote) : undefined);
-          upserts.push(mapBackendFeedingToLocal(remote, resolvedRanch, existing));
-        }
+          return mapBackendFeedingToLocal(
+            remote,
+            resolvedRanch,
+            existingFeedings.get(remote.idAlimentacion)
+          );
+        });
 
         if (upserts.length > 0) {
           await FeedingRepository.upsertFromServer(upserts);
@@ -285,11 +288,11 @@ export const FeedingService = {
 
     const ops = await OutboxRepository.getByEntity('feedingRecords', idEntidad);
     const latestOp = ops[ops.length - 1];
-    if (!latestOp || latestOp.estado === 'confirmado') {
+    if (!latestOp || latestOp.estado === 'confirmed') {
       return { synced: true };
     }
 
-    if (latestOp.estado === 'conflicto') {
+    if (latestOp.estado === 'conflict') {
       return {
         synced: false,
         syncMessage:
@@ -298,12 +301,21 @@ export const FeedingService = {
       };
     }
 
-    if (latestOp.estado === 'fallido') {
+    if (latestOp.estado === 'failed') {
       return {
         synced: false,
         syncMessage:
           latestOp.ultimoError ||
           'El registro se guardó localmente, pero el servidor reportó un error al sincronizarlo.'
+      };
+    }
+
+    if (latestOp.estado === 'unknown_result') {
+      return {
+        synced: false,
+        syncMessage:
+          latestOp.ultimoError ||
+          'El registro se envió, pero la respuesta del servidor no pudo confirmarse. Se verificará automáticamente.'
       };
     }
 

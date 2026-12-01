@@ -33,7 +33,7 @@ describe('Experiencia de estados offline y sesiones PWA (NativeStatusBanners y S
     AuthService.logout({ skipServerCall: true });
     await OfflineUnlockService.__resetForTests();
     OfflineUnlockService.__setPbkdf2IterationsForTests(5_000);
-    DatabaseManager.resetToDefaultDatabase();
+    DatabaseManager.activateForUser(USER_ID);
   });
 
   afterEach(async () => {

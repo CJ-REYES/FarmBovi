@@ -10,8 +10,8 @@ import {
   Info
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
-import { useSyncStatus } from '../../hooks/useSyncStatus';
-import { CattleValidationError } from '../../services/cattle.service';
+import { useIsOnline } from '../../hooks/useSyncStatus';
+import { CattleService, CattleValidationError } from '../../services/cattle.service';
 import {
   ANIMAL_FIELD_LIMITS,
   getTodayDateString,
@@ -58,8 +58,8 @@ function createInitialFormState(defaultRanchId = ''): CattleInput {
 export default function CattleForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { cattle, ranches, lots, getById, create, update } = useSharedCattle();
-  const { isOnline } = useSyncStatus();
+  const { cattle, ranches, lots, pastures, getById, create, update } = useSharedCattle();
+  const isOnline = useIsOnline();
 
   const isEditMode = Boolean(id);
   const submitLockRef = useRef<boolean>(false);
@@ -71,6 +71,7 @@ export default function CattleForm() {
   const [customBreed, setCustomBreed] = useState<string>('');
   const [loadingRecord, setLoadingRecord] = useState<boolean>(isEditMode);
   const [recordNotFound, setRecordNotFound] = useState<boolean>(false);
+  const [entryDateProtected, setEntryDateProtected] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [fieldErrors, setFieldErrors] = useState<CattleValidationErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -101,14 +102,50 @@ export default function CattleForm() {
         setCustomBreed(isPredefinedBreed ? '' : record.raza);
 
         const normalizedProc = normalizeProcedenciaCode(record.procedencia) ?? 'OTRO';
-        const fallbackDetail =
+        const rawDetail =
           !normalizeProcedenciaCode(record.procedencia) && record.procedencia
             ? { ...(record.procedenciaDetalle ?? {}), descripcionOtro: record.procedencia }
             : (record.procedenciaDetalle ?? null);
+        const fallbackDetail = rawDetail
+          ? {
+              ...rawDetail,
+              ...(rawDetail.fechaCompra
+                ? { fechaCompra: toDateInputValue(rawDetail.fechaCompra) || rawDetail.fechaCompra }
+                : {}),
+              ...(rawDetail.fechaRecepcion
+                ? {
+                    fechaRecepcion:
+                      toDateInputValue(rawDetail.fechaRecepcion) || rawDetail.fechaRecepcion
+                  }
+                : {}),
+              ...(rawDetail.fechaTransferencia
+                ? {
+                    fechaTransferencia:
+                      toDateInputValue(rawDetail.fechaTransferencia) || rawDetail.fechaTransferencia
+                  }
+                : {}),
+              ...(rawDetail.fechaIntercambio
+                ? {
+                    fechaIntercambio:
+                      toDateInputValue(rawDetail.fechaIntercambio) || rawDetail.fechaIntercambio
+                  }
+                : {}),
+              ...(rawDetail.fechaHerencia
+                ? {
+                    fechaHerencia:
+                      toDateInputValue(rawDetail.fechaHerencia) || rawDetail.fechaHerencia
+                  }
+                : {})
+            }
+          : null;
 
+        const documentedEntry = await CattleService.hasDocumentedEntry(record.id, record.fechaIngreso);
+        if (!active) return;
+        setEntryDateProtected(documentedEntry);
         setFormData({
           idRancho: record.idRancho,
           idLote: record.idLote,
+          idPotrero: record.idPotrero,
           arete: record.arete,
           raza: record.raza,
           sexo: normalizeAnimalSex(record.sexo),
@@ -143,6 +180,9 @@ export default function CattleForm() {
     if (!effectiveRanchId) return [];
     return lots.filter((lot) => lot.idRancho === effectiveRanchId);
   }, [lots, effectiveRanchId]);
+  const availablePastures = pastures.filter(
+    (pasture) => pasture.ranchId === effectiveRanchId && pasture.estado === 'Activo'
+  );
 
   const activeRanchFemales = useMemo(
     () =>
@@ -191,11 +231,13 @@ export default function CattleForm() {
       return {
         ...prev,
         idRancho: nextRanchId,
-        idLote: lotStillValid ? prev.idLote : null
+        idLote: lotStillValid ? prev.idLote : null,
+        idPotrero: undefined
       };
     });
     clearFieldError('idRancho');
     clearFieldError('idLote');
+    clearFieldError('idPotrero');
   };
 
   const handleBreedSelectChange = (e: ChangeEvent<HTMLSelectElement>) => {
@@ -242,19 +284,10 @@ export default function CattleForm() {
       idRancho: effectiveRanchId
     };
 
-    const normalizedArete = submissionData.arete.trim().toLowerCase();
-    const duplicateLocal = cattle.some(
-      (item) =>
-        !item.deletedAt &&
-        item.id !== id &&
-        item.idRancho === submissionData.idRancho.trim() &&
-        item.arete.trim().toLowerCase() === normalizedArete
-    );
-
     const validationErrors = validateCattleInput(submissionData, {
       ranches: ranches.length > 0 ? ranches : undefined,
       lots: lots.length > 0 ? lots : undefined,
-      duplicateAreteExists: duplicateLocal
+      pastures
     });
 
     if (Object.keys(validationErrors).length > 0) {
@@ -393,7 +426,7 @@ export default function CattleForm() {
         className="bg-surface-white border border-border-light rounded-xl shadow-sm overflow-hidden"
       >
         <div className="p-5 sm:p-6 space-y-6">
-          {/* Sección 1: Rancho y Potrero / Lote */}
+          {/* Rancho, lote ganadero y ubicación */}
           <section className="space-y-4">
             <h2 className="text-[13px] font-bold text-brand-slate/70 uppercase tracking-wider border-b border-border-light pb-2">
               Ubicación y Pertenencia
@@ -466,7 +499,7 @@ export default function CattleForm() {
                   htmlFor="cattle-lote"
                   className="block text-[13px] font-semibold text-brand-slate"
                 >
-                  Potrero / Lote asignado (Opcional)
+                  Lote (grupo ganadero)
                 </label>
                 <select
                   id="cattle-lote"
@@ -481,7 +514,7 @@ export default function CattleForm() {
                   aria-invalid={Boolean(fieldErrors.idLote)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none disabled:opacity-60"
                 >
-                  <option value="">Sin potrero / lote asignado</option>
+                  <option value="">Sin lote asignado</option>
                   {availableLotsForRanch.map((lot) => (
                     <option key={lot.id} value={lot.id}>
                       {lot.nombre}
@@ -491,12 +524,40 @@ export default function CattleForm() {
                 </select>
                 {effectiveRanchId && availableLotsForRanch.length === 0 && (
                   <p className="text-[11px] text-brand-slate/55">
-                    No hay potreros o lotes activos cargados para este rancho.
+                    No hay lotes activos cargados para este rancho.
                   </p>
                 )}
                 {fieldErrors.idLote && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
                     {fieldErrors.idLote}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="cattle-potrero" className="block text-[13px] font-semibold text-brand-slate">
+                  Potrero (ubicación)
+                </label>
+                <select
+                  id="cattle-potrero"
+                  value={formData.idPotrero ?? ''}
+                  disabled={!effectiveRanchId || isExitAnimalState(formData.estado)}
+                  onChange={(e) => {
+                    const idPotrero = e.target.value || null;
+                    setFormData((prev) => ({ ...prev, idPotrero }));
+                    clearFieldError('idPotrero');
+                  }}
+                  aria-invalid={Boolean(fieldErrors.idPotrero)}
+                  aria-describedby={fieldErrors.idPotrero ? 'cattle-potrero-error' : undefined}
+                  className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate disabled:opacity-60"
+                >
+                  <option value="">Sin potrero asignado</option>
+                  {availablePastures.map((pasture) => (
+                    <option key={pasture.id} value={pasture.id}>{pasture.nombre}</option>
+                  ))}
+                </select>
+                {fieldErrors.idPotrero && (
+                  <p id="cattle-potrero-error" role="alert" className="text-[12px] text-status-error">
+                    {fieldErrors.idPotrero}
                   </p>
                 )}
               </div>
@@ -522,7 +583,6 @@ export default function CattleForm() {
                   type="text"
                   name="arete"
                   required
-                  maxLength={ANIMAL_FIELD_LIMITS.areteMax}
                   value={formData.arete}
                   onChange={(e) => {
                     setFormData((prev) => ({ ...prev, arete: e.target.value }));
@@ -533,7 +593,7 @@ export default function CattleForm() {
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none"
                 />
                 <p className="text-[11px] text-brand-slate/55">
-                  Debe ser único dentro del mismo rancho (máx. {ANIMAL_FIELD_LIMITS.areteMax} caracteres).
+                  Debe ser único en todo GanaBivi (máx. {ANIMAL_FIELD_LIMITS.areteMax} caracteres).
                 </p>
                 {fieldErrors.arete && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
@@ -1092,6 +1152,7 @@ export default function CattleForm() {
                   id="cattle-fecha-ingreso"
                   type="date"
                   name="fechaIngreso"
+                  readOnly={entryDateProtected}
                   required
                   max={today}
                   value={formData.fechaIngreso}
@@ -1103,6 +1164,9 @@ export default function CattleForm() {
                   aria-invalid={Boolean(fieldErrors.fechaIngreso)}
                   className="w-full min-h-[44px] px-3 bg-surface-app border border-border-light rounded-md text-[14px] text-brand-slate focus:border-brand-primary focus:ring-1 focus:ring-brand-primary outline-none"
                 />
+                {entryDateProtected && (
+                  <p className="text-[11px] text-brand-slate/60">La fecha de ingreso se conserva con el alta del expediente.</p>
+                )}
                 {fieldErrors.fechaIngreso && (
                   <p role="alert" className="text-[12px] text-status-error font-medium">
                     {fieldErrors.fechaIngreso}

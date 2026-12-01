@@ -1,3 +1,4 @@
+import ModalOverlay from '../ui/ModalOverlay';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -487,7 +488,7 @@ export default function GenealogyPage() {
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-border-light pb-4">
         <div>
           <span className="text-[12px] font-bold text-brand-slate/50 uppercase tracking-widest">
-            Líneas Genéticas
+            Registro documental
           </span>
           <h1 className="text-3xl text-brand-forest font-bold font-condensed tracking-tight mt-1">
             Genealogía y Parentesco
@@ -611,7 +612,7 @@ export default function GenealogyPage() {
           <p className="text-2xl font-condensed font-bold text-brand-slate mt-1">
             {stats.pendingSync}
           </p>
-          <p className="text-[11px] text-brand-slate/60 mt-0.5">Almacenados en IndexedDB</p>
+          <p className="text-[11px] text-brand-slate/60 mt-0.5">Almacenados en este dispositivo</p>
         </div>
       </div>
 
@@ -734,7 +735,7 @@ export default function GenealogyPage() {
               message={
                 directorySearch
                   ? 'No se encontraron relaciones que coincidan con tu búsqueda.'
-                  : 'Aún no existen vínculos de padre o madre guardados. Registra un parentesco real para construir las líneas genéticas.'
+                  : 'Registra cada vínculo y su fuente documental.'
               }
               icon={Dna}
               actionLabel={animals.length > 0 ? 'Registrar Parentesco' : undefined}
@@ -791,12 +792,9 @@ export default function GenealogyPage() {
 
       {/* Modal de confirmación de desactivación */}
       {confirmDeactivate && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-deactivate-gen-title"
-          onClick={() => !isDeactivating && setConfirmDeactivate(null)}
+        <ModalOverlay
+          labelledBy="confirm-deactivate-gen-title"
+          onDismiss={() => !isDeactivating && setConfirmDeactivate(null)}
         >
           <div
             className="bg-surface-white border border-border-light rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
@@ -816,7 +814,7 @@ export default function GenealogyPage() {
               </strong>
               ? {isOnline
                 ? 'Se aplicará baja lógica en el servidor y en la copia local.'
-                : 'Se aplicará baja lógica local en IndexedDB y quedará pendiente de sincronización.'}
+                : 'Se aplicará baja lógica local en este dispositivo y quedará pendiente de sincronización.'}
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -837,7 +835,7 @@ export default function GenealogyPage() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

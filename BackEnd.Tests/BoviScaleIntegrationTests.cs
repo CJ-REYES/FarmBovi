@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
@@ -14,6 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace FarmBovi.Tests;
@@ -32,7 +34,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     private readonly FarmBoviApiFactory _baseFactory = new();
     private readonly StubPythonHttpHandler _pythonHandler = new();
     private readonly CapturingLoggerProvider _loggerProvider = new();
-    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> _factory = null!;
+    private WebApplicationFactory<Program> _factory = null!;
 
     private readonly Guid _userA = Guid.NewGuid();
     private readonly Guid _userB = Guid.NewGuid();
@@ -47,7 +49,12 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _factory = _baseFactory.WithWebHostBuilder(builder =>
+        _factory = ConfigureFactory(_baseFactory);
+        await SeedDomainAsync(_factory);
+    }
+
+    private WebApplicationFactory<Program> ConfigureFactory(FarmBoviApiFactory factory) =>
+        factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("BoviScale:BaseUrl", InternalPythonUrl);
             builder.UseSetting("BoviScale:AnalyzeEndpoint", "/api/v1/estimate-weight");
@@ -69,9 +76,6 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             });
         });
 
-        await SeedDomainAsync();
-    }
-
     public Task DisposeAsync()
     {
         _factory.Dispose();
@@ -81,9 +85,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private async Task SeedDomainAsync()
+    private async Task SeedDomainAsync(WebApplicationFactory<Program> factory)
     {
-        await using (var scope = _factory.Services.CreateAsyncScope())
+        await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
             var uA = NewUser(_userA, "Carlos Ganadero", "carlos.bs@farmbovi.test", "Activo");
@@ -142,13 +146,14 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        _mediaA1 = await UploadAnimalPhotoAsync(_userA, _ranchA, _animalA1);
-        _mediaB1 = await UploadAnimalPhotoAsync(_userB, _ranchB, _animalB1);
+        _mediaA1 = await UploadAnimalPhotoAsync(_userA, _ranchA, _animalA1, factory);
+        _mediaB1 = await UploadAnimalPhotoAsync(_userB, _ranchB, _animalB1, factory);
     }
 
-    private async Task<Guid> UploadAnimalPhotoAsync(Guid userId, Guid ranchId, Guid animalId)
+    private async Task<Guid> UploadAnimalPhotoAsync(
+        Guid userId, Guid ranchId, Guid animalId, WebApplicationFactory<Program>? factory = null)
     {
-        var client = Client(userId);
+        using var client = Client(userId, factory);
         var mediaId = Guid.NewGuid();
         using var form = new MultipartFormDataContent();
         var file = new ByteArrayContent(ValidPngBytes);
@@ -159,14 +164,14 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         form.Add(new StringContent(animalId.ToString()), "idAnimal");
         form.Add(new StringContent("BoviScaleVision"), "tipo");
 
-        var res = await client.PostAsync("/api/media/archivos", form);
+        using var res = await client.PostAsync("/api/media/archivos", form);
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
         return mediaId;
     }
 
-    private HttpClient Client(Guid? userId = null)
+    private HttpClient Client(Guid? userId = null, WebApplicationFactory<Program>? factory = null)
     {
-        var client = _factory.CreateClient();
+        var client = (factory ?? _factory).CreateClient();
         if (userId is { } id)
         {
             client.DefaultRequestHeaders.Authorization =
@@ -279,7 +284,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             Assert.Equal(dto.IdPesaje, saved.IdPesaje);
             Assert.Equal(_animalA1, saved.IdAnimal);
             Assert.Equal(_mediaA1, saved.IdArchivoMultimedia);
-            Assert.Equal(482.5m, saved.PesoRealKg);
+            Assert.Equal(482.5m, saved.PesoEstimadoKg);
+            Assert.Null(saved.PesoRealKg);
+            Assert.Null(saved.PesoOrigenNoConfirmadoKg);
             Assert.Equal("boviscale_ia", saved.OrigenPesaje);
 
             var syncChange = await db.CambiosServidor.AsNoTracking()
@@ -291,6 +298,15 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         // Consultar estimación registrada por GET
         var getRes = await clientA.GetAsync($"/api/boviscale/estimaciones/{requestId}");
         Assert.Equal(HttpStatusCode.OK, getRes.StatusCode);
+
+        var pullResponse = await clientA.GetFromJsonAsync<JsonElement>(
+            $"/api/sync/cambios?entidad=weighings&idRancho={_ranchA}");
+        var pulled = pullResponse.GetProperty("cambios").EnumerateArray()
+            .Single(c => c.GetProperty("remoteId").GetGuid() == dto.IdPesaje)
+            .GetProperty("datos");
+        Assert.Equal(JsonValueKind.Null, pulled.GetProperty("pesoRealKg").ValueKind);
+        Assert.Equal(482.5m, pulled.GetProperty("pesoEstimadoKg").GetDecimal());
+        Assert.False(pulled.TryGetProperty("peso", out _));
 
         // Verificar que los logs técnicos NO registran Base64 de la foto ni el secreto API Key
         var allLogs = string.Join("\n", _loggerProvider.Messages);
@@ -361,6 +377,145 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.BadGateway, res.StatusCode);
         await AssertNoPesajeRecordedAsync(requestId);
+    }
+
+    [Theory]
+    [InlineData("text/plain", 30, HttpStatusCode.OK)]
+    [InlineData("application/json", 65_537, HttpStatusCode.OK)]
+    [InlineData("application/json", 65_537, HttpStatusCode.Unauthorized)]
+    public async Task RespuestaNoAceptableNoRegistraPesajeNiMuestraContenidoDelProveedor(
+        string mediaType, int bodyLength, HttpStatusCode providerStatus)
+    {
+        var requestId = Guid.NewGuid();
+        var rawBody = InternalPythonApiKey.PadRight(bodyLength);
+        _pythonHandler.Handler = (_, _) => Task.FromResult(new HttpResponseMessage(providerStatus)
+        {
+            Content = new StringContent(rawBody, Encoding.UTF8, mediaType)
+        });
+
+        using var client = Client(_userA);
+        using var response = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = requestId, idAnimal = _animalA1, idArchivo = _mediaA1
+        });
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var detail = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(InternalPythonApiKey, detail);
+        if (providerStatus == HttpStatusCode.OK && bodyLength > 65_536)
+            Assert.Contains("excedió el tamaño", detail);
+        Assert.DoesNotContain(_loggerProvider.Messages, entry => entry.Contains(InternalPythonApiKey));
+        await AssertNoPesajeRecordedAsync(requestId);
+        using var photo = await client.GetAsync($"/api/media/archivos/{_mediaA1}/contenido");
+        Assert.Equal(ValidPngBytes, await photo.Content.ReadAsByteArrayAsync());
+    }
+
+    [Theory]
+    [InlineData("", "base64")]
+    [InlineData(InternalPythonUrl, "url")]
+    public async Task AdaptadorSinConfiguracionCompatibleNoEnviaFoto(string baseUrl, string imageFormat)
+    {
+        var options = _factory.Services.GetRequiredService<IOptions<BoviScalePythonOptions>>().Value;
+        options.BaseUrl = baseUrl;
+        options.ImageTransportFormat = imageFormat;
+        var requestId = Guid.NewGuid();
+        using var client = Client(_userA);
+        using var response = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = requestId, idAnimal = _animalA1, idArchivo = _mediaA1
+        });
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("no está configurado", await response.Content.ReadAsStringAsync());
+        Assert.Equal(0, _pythonHandler.CallCount);
+        await AssertNoPesajeRecordedAsync(requestId);
+    }
+
+    [Fact]
+    public async Task CancelarUnaEsperaNoLiberaElBloqueoDeOtraSolicitud()
+    {
+        var coordinator = new BoviScaleIdempotencyCoordinator();
+        var requestId = Guid.NewGuid();
+        using var first = await coordinator.AcquireAsync(requestId, CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = coordinator.AcquireAsync(requestId, cancellation.Token);
+        var remaining = coordinator.AcquireAsync(requestId, CancellationToken.None);
+
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.False(remaining.IsCompleted);
+        first.Dispose();
+        using var second = await remaining.WaitAsync(TimeSpan.FromSeconds(5));
+        var last = coordinator.AcquireAsync(requestId, CancellationToken.None);
+        Assert.False(last.IsCompleted);
+        second.Dispose();
+        using var third = await last.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [MySqlIntegrationFact]
+    public async Task EstimacionRelacionalRespetaLaBajaDeFotoYConservaLaSeparacionDePesos()
+    {
+        var (connection, isolated, database) = await MySqlTestHelper.PrepareCleanDatabaseAsync("fb_boviscale");
+        try
+        {
+            await using var db = MySqlTestHelper.CreateContext(connection);
+            await db.Database.MigrateAsync();
+            using var baseFactory = new FarmBoviApiFactory(connection);
+            using var factory = ConfigureFactory(baseFactory);
+            await SeedDomainAsync(factory);
+            using var client = Client(_userA, factory);
+
+            var requestId = Guid.NewGuid();
+            _pythonHandler.Handler = (_, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+            {
+                request_id = requestId, animal_id = _animalA1,
+                status = "completed", estimated_weight = 512.4m, weight_unit = "kg"
+            }));
+            using var success = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+            {
+                idSolicitud = requestId, idAnimal = _animalA1, idArchivo = _mediaA1
+            });
+            Assert.Equal(HttpStatusCode.Created, success.StatusCode);
+            var saved = await db.Pesajes.AsNoTracking().SingleAsync(row => row.IdSolicitud == requestId);
+            Assert.Equal(512.4m, saved.PesoEstimadoKg);
+            Assert.Null(saved.PesoRealKg);
+            Assert.Equal(_mediaA1, saved.IdArchivoMultimedia);
+
+            var pendingRequest = Guid.NewGuid();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pythonHandler.Handler = async (_, ct) =>
+            {
+                started.TrySetResult();
+                await finish.Task.WaitAsync(ct);
+                return JsonResponse(HttpStatusCode.OK, new
+                {
+                    request_id = pendingRequest, animal_id = _animalA1,
+                    status = "completed", estimated_weight = 515.2m, weight_unit = "kg"
+                });
+            };
+            var inference = client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+            {
+                idSolicitud = pendingRequest, idAnimal = _animalA1, idArchivo = _mediaA1
+            });
+            try
+            {
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                using var removed = await client.DeleteAsync($"/api/media/archivos/{_mediaA1}");
+                Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+            }
+            finally
+            {
+                finish.TrySetResult();
+            }
+            using var rejected = await inference;
+            Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+            Assert.False(await db.Pesajes.AsNoTracking().AnyAsync(row => row.IdSolicitud == pendingRequest));
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connection, isolated, database);
+        }
     }
 
     [Theory]
@@ -460,7 +615,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task UsuarioSinAutorizacionYAnimalDeOtroRancho_Bloquea401Y403SinInvocarAPython()
+    public async Task UsuarioSinAutorizacionYAnimalDeOtroRancho_BloqueaSinInvocarAPython()
     {
         _pythonHandler.Reset();
         var requestId = Guid.NewGuid();
@@ -475,32 +630,34 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, anonRes.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client().GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
-        // 2. Usuario inactivo -> 403
+        // 2. Usuario inactivo -> 401 antes de consultar el animal o llamar a Python
         var inactiveRes = await Client(_userInactive).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaA1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, inactiveRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, inactiveRes.StatusCode);
+        using var inactiveProblem = JsonDocument.Parse(await inactiveRes.Content.ReadAsStringAsync());
+        Assert.Equal("AUTH_ACCOUNT_INACTIVE", inactiveProblem.RootElement.GetProperty("errorCode").GetString());
 
-        // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 403
+        // 3. Usuario de Rancho B intentando estimar animal de Rancho A -> 404
         var crossRanchRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaA1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, crossRanchRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, crossRanchRes.StatusCode);
 
-        // 4. Usuario de Rancho B intentando usar foto de Rancho B para animal de Rancho A -> 403
+        // 4. Usuario de Rancho B intentando usar foto de Rancho B para animal de Rancho A -> 404
         var crossPhotoRes = await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", new
         {
             idSolicitud = requestId,
             idAnimal = _animalA1,
             idArchivo = _mediaB1
         });
-        Assert.Equal(HttpStatusCode.Forbidden, crossPhotoRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, crossPhotoRes.StatusCode);
 
         Assert.Equal(0, _pythonHandler.CallCount);
         await AssertNoPesajeRecordedAsync(requestId);
@@ -568,9 +725,9 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, conflictRes.StatusCode);
         Assert.Equal(1, _pythonHandler.CallCount);
 
-        // 4. Usuario de otro rancho sondeando ese IdSolicitud -> 403 Forbidden
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Client(_userB).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
+        // 4. Colisión de solicitud: conflicto genérico. Lectura fuera de alcance: 404
+        Assert.Equal(HttpStatusCode.Conflict, (await Client(_userB).PostAsJsonAsync("/api/boviscale/estimaciones", payload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Client(_userB).GetAsync($"/api/boviscale/estimaciones/{requestId}")).StatusCode);
 
         // Confirmar exactamente 1 registro en Pesaje
         await using var scope = _factory.Services.CreateAsyncScope();

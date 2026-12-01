@@ -60,6 +60,17 @@ function normalizeOptText(raw: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+export function isSafeExternalHealthUri(value: string): boolean {
+  const original = value.trim();
+  if (!/^https?:\/\//i.test(original) || /[\s\\]/u.test(original)) return false;
+  try {
+    const uri = new URL(original);
+    return Boolean(uri.hostname) && !uri.username && !uri.password;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeTreatmentEstado(raw: string | null | undefined): TreatmentEstado {
   if (!raw) return 'Pendiente';
   const lowered = raw.trim().toLowerCase();
@@ -192,6 +203,8 @@ export function validateHealthEventInput(
 
   if (evidencia && evidencia.length > HEALTH_EVENT_LIMITS.evidenciaUriMax) {
     errors.evidenciaDiagnosticoUri = `La URI de evidencia no puede exceder ${HEALTH_EVENT_LIMITS.evidenciaUriMax} caracteres.`;
+  } else if (evidencia && !isSafeExternalHealthUri(evidencia)) {
+    errors.evidenciaDiagnosticoUri = 'Usa una URL HTTP o HTTPS sin credenciales.';
   }
 
   if (sintomas && sintomas.length > HEALTH_EVENT_LIMITS.textMax) {
@@ -289,6 +302,8 @@ export function validateTreatmentInput(
 
   if (prescripcion && prescripcion.length > TREATMENT_LIMITS.prescripcionUriMax) {
     errors.prescripcionUri = `La URI de prescripción no puede exceder ${TREATMENT_LIMITS.prescripcionUriMax} caracteres.`;
+  } else if (prescripcion && !isSafeExternalHealthUri(prescripcion)) {
+    errors.prescripcionUri = 'Usa una URL HTTP o HTTPS sin credenciales.';
   }
 
   if (!estado || !(TREATMENT_ESTADOS as readonly string[]).includes(estado)) {

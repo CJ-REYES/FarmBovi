@@ -1,3 +1,4 @@
+import { WEIGHING_ORIGIN_LABELS } from '../types/weighing';
 import {
   REPORT_BACKEND_DEPENDENCIES,
   type ComputedReports,
@@ -11,7 +12,7 @@ export const REPORT_EXPORT_SECTIONS: readonly {
 }[] = [
   { value: 'resumen', label: 'Resumen ejecutivo de indicadores' },
   { value: 'animales', label: 'Padrón de animales filtrados' },
-  { value: 'pesajes', label: 'Historial de pesajes reales' },
+  { value: 'pesajes', label: 'Historial de pesos por origen' },
   { value: 'sanidad', label: 'Eventos sanitarios' },
   { value: 'tratamientos_pendientes', label: 'Tratamientos pendientes' },
   { value: 'alimentacion', label: 'Actividades de alimentación' },
@@ -21,7 +22,10 @@ export const REPORT_EXPORT_SECTIONS: readonly {
 
 export function escapeCsvCell(value: string | number | null | undefined): string {
   const raw = value === null || value === undefined ? '' : String(value);
-  const safe = raw.replace(/"/g, '""');
+  const text = typeof value === 'string' && (/^[\s\uFEFF]*[=+\-@＝＋－＠]/u.test(raw) || /^[\t\r\n]/u.test(raw))
+    ? `'${raw}`
+    : raw;
+  const safe = text.replace(/"/g, '""');
   return `"${safe}"`;
 }
 
@@ -50,12 +54,14 @@ export function buildReportCsv(
       toCsvLine(['Filtros', 'Categoría', filters.categoria || 'Todas', '']),
       toCsvLine([
         'Filtros',
-        'Potrero',
-        filters.potreroId
-          ? reports.lotNameById[filters.potreroId] || filters.potreroId
+        'Lote',
+        filters.loteId
+          ? reports.lotNameById[filters.loteId] || filters.loteId
           : 'Todos',
         ''
       ]),
+      toCsvLine(['Filtros', 'Potrero',
+        filters.potreroId ? reports.pastureNameById[filters.potreroId] || 'Sin potrero asignado' : 'Todos', '']),
       toCsvLine([
         'KPI',
         'Total de animales',
@@ -78,10 +84,20 @@ export function buildReportCsv(
         reports.kpis.actividadesAlimentacion,
         `Por lote: ${reports.alimentacion.porLote} | Por animal: ${reports.alimentacion.porAnimal}`
       ]),
+      ...reports.alimentacion.porAlimento.map((item) =>
+        toCsvLine(['Alimentación por alimento', item.label, item.count, item.detail])
+      ),
+      ...(reports.alimentacion.registrosSinPertenenciaDemostrada ? [toCsvLine([
+        'Alimentación', 'Registros sin pertenencia demostrada',
+        reports.alimentacion.registrosSinPertenenciaDemostrada, 'No atribuidos al animal o grupo seleccionado'
+      ])] : []),
       toCsvLine(['KPI', 'Eventos reproductivos', reports.kpis.eventosReproductivos, '']),
       toCsvLine(['KPI', 'Movimientos registrados', reports.kpis.movimientosRegistrados, '']),
       ...reports.porCategoria.map((item) =>
         toCsvLine(['Animales por categoría', item.label, item.count, `${item.percentage}%`])
+      ),
+      ...reports.porLote.map((item) =>
+        toCsvLine(['Animales por lote', item.label, item.count, `${item.percentage}%`])
       ),
       ...reports.porPotrero.map((item) =>
         toCsvLine(['Animales por potrero', item.label, item.count, `${item.percentage}%`])
@@ -100,6 +116,7 @@ export function buildReportCsv(
       'ID Animal',
       'Arete',
       'Categoría',
+      'Lote',
       'Potrero',
       'Raza',
       'Sexo',
@@ -113,7 +130,8 @@ export function buildReportCsv(
         a.idAnimal,
         a.arete,
         reports.animalCategoryById[a.id] || 'Sin clasificar',
-        a.idLote ? reports.lotNameById[a.idLote] || a.idLote : 'Sin potrero asignado',
+        a.idLote ? reports.lotNameById[a.idLote] || a.idLote : 'Sin lote asignado',
+        a.idPotrero ? reports.pastureNameById[a.idPotrero] || 'Potrero asignado' : 'Sin potrero asignado',
         a.raza,
         a.sexo,
         a.fechaNacimiento || '',
@@ -135,7 +153,10 @@ export function buildReportCsv(
       'Arete',
       'Fecha',
       'Peso Real (kg)',
-      'Fuente Báscula',
+      'Peso Estimado (kg)',
+      'Peso de Origen sin Verificar (kg)',
+      'Origen',
+      'Fuente',
       'Responsable',
       'Observaciones'
     ]);
@@ -144,7 +165,10 @@ export function buildReportCsv(
         w.idPesaje,
         reports.animalAreteById[w.idAnimal] || w.idAnimal,
         w.fecha,
-        w.pesoRealKg,
+        w.pesoRealKg ?? '',
+        w.pesoEstimadoKg ?? '',
+        w.pesoOrigenNoConfirmadoKg ?? '',
+        WEIGHING_ORIGIN_LABELS[w.origenPesaje],
         w.fuenteBascula,
         w.responsable,
         w.observaciones || ''
@@ -225,7 +249,7 @@ export function buildReportCsv(
     const header = toCsvLine([
       'ID Alimentación',
       'Objetivo',
-      'Animal / Potrero',
+      'Animal / Lote',
       'Alimento',
       'Ración',
       'Cantidad',
@@ -238,7 +262,7 @@ export function buildReportCsv(
     const rows = reports.filteredFeeding.map((f) =>
       toCsvLine([
         f.idAlimentacion,
-        f.targetType === 'lote' ? 'Potrero/Lote' : 'Animal',
+        f.targetType === 'lote' ? 'Lote' : 'Animal',
         f.idAnimal
           ? reports.animalAreteById[f.idAnimal] || f.idAnimal
           : f.idLote
@@ -293,6 +317,8 @@ export function buildReportCsv(
     'Arete',
     'Tipo',
     'Fecha',
+    'Lote Origen',
+    'Lote Destino',
     'Potrero Origen',
     'Potrero Destino',
     'Origen Externo',
@@ -307,6 +333,8 @@ export function buildReportCsv(
       m.fecha,
       m.idLoteOrigen ? reports.lotNameById[m.idLoteOrigen] || m.idLoteOrigen : '',
       m.idLoteDestino ? reports.lotNameById[m.idLoteDestino] || m.idLoteDestino : '',
+      m.idPotreroOrigen ? reports.pastureNameById[m.idPotreroOrigen] || 'Potrero registrado' : '',
+      m.idPotreroDestino ? reports.pastureNameById[m.idPotreroDestino] || 'Potrero registrado' : '',
       m.origenExterno || '',
       m.destinoExterno || '',
       m.motivo || ''
@@ -332,8 +360,13 @@ export function buildReportJson(
     cargadoEn: meta.loadedAt,
     filtrosAplicados: filters,
     indicadores: reports.kpis,
+    alimentacion: {
+      cantidadesPorUnidad: reports.alimentacion.cantidadesPorUnidad,
+      registrosSinPertenenciaDemostrada: reports.alimentacion.registrosSinPertenenciaDemostrada
+    },
     distribuciones: {
       porCategoria: reports.porCategoria,
+      porLote: reports.porLote,
       porPotrero: reports.porPotrero,
       porSexo: reports.porSexo,
       porEstado: reports.porEstado,

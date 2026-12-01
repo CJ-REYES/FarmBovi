@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { db } from '../../lib/database/db';
 import { ReportsService } from '../../services/reports.service';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import ReportsPage from './ReportsPage';
 
 const RANCH_ID = '11111111-1111-4111-8111-111111111111';
@@ -262,6 +263,31 @@ describe('ReportsPage — Indicadores reales, filtros, modo offline, estado vac�
     expect(screen.queryByTestId('kpi-total-animales')).not.toBeInTheDocument();
   });
 
+  it('incorpora pesajes recibidos por Pull con el reporte abierto', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await seedOfflineIndexedDb();
+    const downloadedWeighings = await db.weighings.toArray();
+    await db.weighings.clear();
+
+    let notifyUpdate: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const subscribe = vi.spyOn(SyncScheduler, 'subscribeToDataUpdates')
+      .mockImplementation((_, notify) => {
+        notifyUpdate = notify;
+        return unsubscribe;
+      });
+
+    const { unmount } = render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    expect(await screen.findByTestId('kpi-total-pesajes')).toHaveTextContent('0');
+    expect(subscribe).toHaveBeenCalledWith(expect.arrayContaining(['weighings']), expect.any(Function));
+
+    await db.weighings.bulkPut(downloadedWeighings);
+    act(() => notifyUpdate?.());
+    await waitFor(() => expect(screen.getByTestId('kpi-total-pesajes')).toHaveTextContent('2'));
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('calcula todos los indicadores offline desde IndexedDB, coincide con los totales reales y responde a los filtros y exportación', async () => {
     const user = userEvent.setup();
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
@@ -287,13 +313,13 @@ describe('ReportsPage — Indicadores reales, filtros, modo offline, estado vac�
     expect(screen.getByTestId('kpi-movimientos')).toHaveTextContent('1');
 
     // Verificar indicador offline visible y documentación de dependencias Backend
-    expect(screen.getByText(/Modo offline · Indicadores calculados desde IndexedDB/i)).toBeInTheDocument();
+    expect(screen.getByText('Sin conexión · Datos de este dispositivo')).toBeInTheDocument();
     expect(
       screen.getByText(/Transparencia de Fuentes y Dependencias Pendientes del Backend/i)
     ).toBeInTheDocument();
 
     // Filtrar por Potrero El Cedro (solo ANIMAL_1)
-    await user.selectOptions(screen.getByLabelText(/Potrero \/ Lote/i), LOT_A);
+    await user.selectOptions(screen.getByRole('combobox', { name: /^Lote$/i }), LOT_A);
     await waitFor(() => {
       expect(screen.getByTestId('kpi-total-animales')).toHaveTextContent('1');
     });

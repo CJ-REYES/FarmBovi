@@ -1,14 +1,15 @@
 import { generateUuid } from '../../uuid';
-import { db } from '../db';
+import { DatabaseManager, LocalDatabaseLockedError, db } from '../db';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
-import { PHOTO_CAPTURE_LIMITS } from '../../../types/media';
+import { PHOTO_CAPTURE_LIMITS, type PhotoDocumentation } from '../../../types/media';
 import type {
   LocalMedia,
   LocalWeighingAnalysisJob,
   WeighingJobState
 } from '../schema';
 
-export interface SaveMediaCaptureOptions {
+export interface SaveMediaCaptureOptions extends PhotoDocumentation {
   fileOrBlob: Blob;
   tipo: 'FotoPerfil' | 'BoviScaleVision' | 'Documento';
   entidadRelacionada?: 'cattle' | 'weighings' | 'healthRecords';
@@ -18,6 +19,7 @@ export interface SaveMediaCaptureOptions {
   ranchId?: string;
   crearTrabajoPesaje?: boolean;
   metadatosCaptura?: LocalWeighingAnalysisJob['metadatosCaptura'];
+  fechaCaptura?: string;
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -52,6 +54,7 @@ export const MediaRepository = {
     weighingJob?: LocalWeighingAnalysisJob;
     duplicated?: boolean;
   }> {
+    const isCurrent = DatabaseManager.captureContext();
     const MAX_SIZE_BYTES = PHOTO_CAPTURE_LIMITS.maxSizeBytes;
     const maxSizeMb = Math.round(MAX_SIZE_BYTES / (1024 * 1024));
     if (options.fileOrBlob.size === 0) {
@@ -71,8 +74,23 @@ export const MediaRepository = {
       throw new Error('Formato de imagen no compatible. Utiliza JPEG, PNG o WebP.');
     }
 
+    const vistaCaptura = options.vistaCaptura?.trim() || null;
+    const condicionesCaptura = options.condicionesCaptura?.trim() || null;
+    if ((vistaCaptura?.length ?? 0) > 100 || (condicionesCaptura?.length ?? 0) > 500) {
+      throw new Error('La vista admite hasta 100 caracteres y las condiciones hasta 500.');
+    }
+    const captureInstant = options.fechaCaptura ? new Date(options.fechaCaptura) : null;
+    const origenFechaCaptura = options.origenFechaCaptura ?? 'registro';
+    if ((captureInstant && !Number.isFinite(captureInstant.getTime())) || (origenFechaCaptura === 'captura' && !captureInstant)) {
+      throw new Error('La fecha de captura no es válida.');
+    }
+
     const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType || 'image/jpeg';
     const checksumSha256 = await computeBlobSha256(options.fileOrBlob);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
+    const preparedMediaId = generateUuid();
+    const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
+    const preparedJobId = options.crearTrabajoPesaje ? generateUuid() : null;
 
     try {
       return await db.transaction(
@@ -82,6 +100,13 @@ export const MediaRepository = {
           const now = new Date().toISOString();
           const extension = (normalizedMime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
           const cattleUuid = options.cattleId || options.idEntidadRelacionada;
+          const relatedId = options.idEntidadRelacionada ?? cattleUuid;
+          const document = {
+            fechaCaptura: captureInstant?.toISOString() ?? now,
+            origenFechaCaptura,
+            vistaCaptura,
+            condicionesCaptura
+          };
 
           if (options.crearTrabajoPesaje && !cattleUuid) {
             throw new Error('Debe seleccionar un bovino antes de capturar evidencia para pesaje.');
@@ -96,7 +121,13 @@ export const MediaRepository = {
                 (m) =>
                   !m.deletedAt &&
                   m.checksumSha256 === checksumSha256 &&
-                  m.tipo === options.tipo
+                  m.tipo === options.tipo &&
+                  m.ranchId === options.ranchId &&
+                  m.entidadRelacionada === (options.entidadRelacionada || 'cattle') &&
+                  m.idEntidadRelacionada === relatedId &&
+                  (m.vistaCaptura ?? null) === vistaCaptura &&
+                  (m.condicionesCaptura ?? null) === condicionesCaptura &&
+                  (!captureInstant || (m.fechaCaptura === document.fechaCaptura && m.origenFechaCaptura === origenFechaCaptura))
               )
               .first();
 
@@ -116,9 +147,7 @@ export const MediaRepository = {
             }
           }
 
-          const mediaId = generateUuid();
-          const preparedUploadOpId = !options.crearTrabajoPesaje ? generateUuid() : null;
-          const preparedJobId = options.crearTrabajoPesaje && cattleUuid ? generateUuid() : null;
+          const mediaId = preparedMediaId;
           let uploadOperationId: string | null = null;
           if (!options.crearTrabajoPesaje) {
             const uploadOperation = OutboxRepository.createOperationRecord({
@@ -133,17 +162,17 @@ export const MediaRepository = {
                 idRancho: options.ranchId ?? null,
                 idAnimal: cattleUuid ?? null,
                 entidadRelacionada: options.entidadRelacionada || 'cattle',
-                idRegistro: cattleUuid ?? null,
+                idRegistro: relatedId ?? null,
                 tipo: options.tipo,
                 nombreArchivo:
                   options.nombreArchivo || `${options.tipo.toLowerCase()}-${mediaId}.${extension}`,
                 mimeType: normalizedMime,
                 tamanoBytes: options.fileOrBlob.size,
                 checksumSha256,
-                fechaCaptura: now
+                ...document
               }
             });
-            await db.outbox.put(uploadOperation);
+            await db.outbox.add(uploadOperation);
             uploadOperationId = uploadOperation.idOperacion;
           }
 
@@ -152,7 +181,7 @@ export const MediaRepository = {
             ranchId: options.ranchId,
             cattleId: cattleUuid,
             entidadRelacionada: options.entidadRelacionada || 'cattle',
-            idEntidadRelacionada: cattleUuid,
+            idEntidadRelacionada: relatedId,
             tipo: options.tipo,
             nombreArchivo:
               options.nombreArchivo || `${options.tipo.toLowerCase()}-${mediaId}.${extension}`,
@@ -172,7 +201,7 @@ export const MediaRepository = {
             ultimoErrorSubida: null,
             proximoIntentoSubida: null,
             errorSubidaPermanente: false,
-            fechaCaptura: now,
+            ...document,
             createdAt: now,
             updatedAt: now,
             syncStatus: 'pending',
@@ -217,6 +246,12 @@ export const MediaRepository = {
         }
       );
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: 'media'
+        });
+      }
       console.error('Error al persistir evidencia en IndexedDB:', err);
       throw new Error(
         err instanceof Error ? err.message : 'No se pudo guardar la evidencia localmente.',
@@ -246,6 +281,40 @@ export const MediaRepository = {
     return await this.getAllActive({ cattleId });
   },
 
+  /**
+   * Obtiene únicamente la foto de perfil más reciente para un conjunto acotado de bovinos
+   * usando el índice `cattleId` (o `tipo`), evitando cargar en memoria los Blobs pesados
+   * de `BoviScaleVision` o `Documento` ni animales fuera de la página visible.
+   */
+  async getProfilePhotosByCattleIds(cattleIds?: string[]): Promise<Map<string, LocalMedia>> {
+    const map = new Map<string, LocalMedia>();
+    if (cattleIds !== undefined && cattleIds.length === 0) {
+      return map;
+    }
+
+    const uniqueIds = cattleIds ? Array.from(new Set(cattleIds)) : undefined;
+    const rows = uniqueIds
+      ? await db.media
+          .where('cattleId')
+          .anyOf(uniqueIds)
+          .filter((m) => !m.deletedAt && m.tipo === 'FotoPerfil')
+          .toArray()
+      : await db.media
+          .where('tipo')
+          .equals('FotoPerfil')
+          .filter((m) => !m.deletedAt)
+          .toArray();
+
+    rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
+    for (const item of rows) {
+      const cid = item.cattleId || item.idEntidadRelacionada;
+      if (cid && !map.has(cid)) {
+        map.set(cid, item);
+      }
+    }
+    return map;
+  },
+
   async getAllAnalysisJobs(): Promise<LocalWeighingAnalysisJob[]> {
     const jobs = await db.weighingAnalysisJobs
       .filter((j) => j.estado !== 'cancelado')
@@ -259,43 +328,24 @@ export const MediaRepository = {
       .anyOf('pendiente_de_analisis', 'error_analisis', 'cuota_excedida')
       .sortBy('fechaCreacion');
 
-    return candidates.filter((job) => !job.proximoIntento || job.proximoIntento <= nowIso);
+    return candidates.filter((job) => job.estado === 'pendiente_de_analisis' ||
+      (job.proximoIntento != null && job.proximoIntento <= nowIso));
   },
 
   async recoverInterruptedJobs(activeInFlightIds: ReadonlySet<string>): Promise<number> {
-    const stuckJobs = await db.weighingAnalysisJobs
-      .where('estado')
-      .equals('enviando_analisis')
-      .toArray();
-
-    let recovered = 0;
     const now = new Date().toISOString();
-    for (const job of stuckJobs) {
-      if (!activeInFlightIds.has(job.idTrabajo)) {
-        await db.weighingAnalysisJobs.update(job.idTrabajo, {
-          estado: 'pendiente_de_analisis',
-          actualizadoEn: now
-        });
-        recovered++;
-      }
-    }
-    return recovered;
+    return await db.weighingAnalysisJobs.where('estado').equals('enviando_analisis')
+      .filter((job) => !activeInFlightIds.has(job.idTrabajo))
+      .modify({ estado: 'pendiente_de_analisis', actualizadoEn: now });
   },
 
   async markJobAnalyzing(idTrabajo: string): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
-      const job = await db.weighingAnalysisJobs.get(idTrabajo);
-      if (!job) return;
-      const now = new Date().toISOString();
-      await db.weighingAnalysisJobs.update(idTrabajo, {
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => job.estado !== 'confirmado' && job.estado !== 'cancelado')
+      .modify({
         estado: 'enviando_analisis',
-        actualizadoEn: now
+        actualizadoEn: new Date().toISOString()
       });
-      await db.media.update(job.idMedia, {
-        estadoArchivo: 'subiendo',
-        updatedAt: now
-      });
-    });
   },
 
   async saveJobAnalysisResult(
@@ -344,7 +394,7 @@ export const MediaRepository = {
       nextRetryIso: string | null;
     }
   ): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
+    await db.transaction('rw', db.weighingAnalysisJobs, async () => {
       const job = await db.weighingAnalysisJobs.get(idTrabajo);
       if (!job || job.estado === 'confirmado' || job.estado === 'cancelado') return;
 
@@ -361,48 +411,23 @@ export const MediaRepository = {
         proximoIntento: params.nextRetryIso,
         actualizadoEn: now
       });
-
-      const media = await db.media.get(job.idMedia);
-      if (media) {
-        await db.media.update(job.idMedia, {
-          estadoArchivo: 'error_subida',
-          intentosSubida: media.intentosSubida + 1,
-          ultimoErrorSubida: params.errorMsg,
-          updatedAt: now
-        });
-      }
     });
   },
 
   async scheduleImmediateRetry(idTrabajo: string): Promise<void> {
-    const job = await db.weighingAnalysisJobs.get(idTrabajo);
-    if (!job) return;
-    if (job.estado === 'confirmado' || job.estado === 'cancelado' || job.estado === 'enviando_analisis') {
-      return;
-    }
-
-    await db.weighingAnalysisJobs.update(idTrabajo, {
-      estado: 'pendiente_de_analisis',
-      proximoIntento: null,
-      actualizadoEn: new Date().toISOString()
-    });
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => !['confirmado', 'cancelado', 'enviando_analisis'].includes(job.estado))
+      .modify({ estado: 'pendiente_de_analisis', proximoIntento: null, actualizadoEn: new Date().toISOString() });
   },
 
   async cancelAnalysisJob(idTrabajo: string): Promise<void> {
-    await db.transaction('rw', [db.weighingAnalysisJobs, db.media], async () => {
-      const job = await db.weighingAnalysisJobs.get(idTrabajo);
-      if (!job || job.estado === 'cancelado' || job.estado === 'confirmado') return;
-
-      const now = new Date().toISOString();
-      await db.weighingAnalysisJobs.update(idTrabajo, {
+    await db.weighingAnalysisJobs.where(':id').equals(idTrabajo)
+      .filter((job) => job.estado !== 'cancelado' && job.estado !== 'confirmado')
+      .modify({
         estado: 'cancelado',
-        actualizadoEn: now
+        proximoIntento: null,
+        actualizadoEn: new Date().toISOString()
       });
-      await db.media.update(job.idMedia, {
-        deletedAt: now,
-        updatedAt: now
-      });
-    });
   },
   async getPendingUploads(): Promise<LocalMedia[]> {
     return await db.media
@@ -435,14 +460,15 @@ export const MediaRepository = {
         .where('[entidad+idEntidad]')
         .equals(['media', mediaId])
         .toArray();
-      const hasUploadedToServer =
+      const mayHaveUploaded =
         Boolean(existing.remoteId) ||
-        existing.estadoArchivo === 'subido' ||
-        existingOps.some((op) => op.estado === 'confirmado');
+        existing.estadoArchivo === 'subido' || existing.estadoArchivo === 'subiendo' ||
+        existingOps.some((op) => op.tipoOperacion === 'CREATE' &&
+          (op.ultimoEnvioEn || ['confirmed', 'processing', 'unknown_result'].includes(op.estado)));
 
-      if (!hasUploadedToServer) {
+      if (!mayHaveUploaded) {
         const unconfirmedIds = existingOps
-          .filter((op) => op.estado !== 'confirmado')
+          .filter((op) => op.estado !== 'confirmed')
           .map((op) => op.idOperacion);
         if (unconfirmedIds.length > 0) {
           await db.outbox.bulkDelete(unconfirmedIds);

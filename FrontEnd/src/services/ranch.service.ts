@@ -1,7 +1,6 @@
 import { ApiError, hasActiveAuthSession, ranchesApi } from '../lib/api';
 import { generateUuid } from '../lib/uuid';
-import { db } from '../lib/database/db';
-import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
+import { RanchRepository } from '../lib/database/repositories/ranch.repository';
 import type { LocalRanch } from '../lib/database/schema';
 import type { RanchInput } from '../types/auth';
 import { AuthService } from './auth.service';
@@ -12,49 +11,74 @@ export interface RanchMutationResult {
   syncMessage: string;
 }
 
+export interface RanchListResult {
+  ranches: LocalRanch[];
+  apiWarning: string | null;
+}
+
 export function validateRanchInput(input: RanchInput): string | null {
-  if (!input.nombre.trim()) {
+  const nombre = input.nombre.trim();
+  const ubicacion = input.ubicacionGeneral.trim();
+  const estado = input.estado.trim();
+
+  if (!nombre) {
     return 'El nombre del rancho es obligatorio.';
   }
-  if (!input.ubicacionGeneral.trim()) {
+  if (nombre.length > 120) {
+    return 'El nombre del rancho no puede superar los 120 caracteres.';
+  }
+  if (!ubicacion) {
     return 'La ubicación general del rancho es obligatoria.';
   }
-  if (!input.estado.trim()) {
+  if (ubicacion.length > 250) {
+    return 'La ubicación general no puede superar los 250 caracteres.';
+  }
+  if (!estado) {
     return 'El estado del rancho es obligatorio.';
+  }
+  if (estado.length > 20) {
+    return 'El estado del rancho no puede superar los 20 caracteres.';
   }
   return null;
 }
 
 export const RanchService = {
-  async list(preferRemote = true): Promise<LocalRanch[]> {
+  async listWithStatus(preferRemote = true): Promise<RanchListResult> {
+    let apiWarning: string | null = null;
     if (preferRemote && hasActiveAuthSession() && (typeof navigator === 'undefined' || navigator.onLine)) {
       try {
         const remoteList = await ranchesApi.list(false);
         const now = new Date().toISOString();
-        await db.transaction('rw', [db.ranches], async () => {
-          for (const r of remoteList) {
-            await db.ranches.put({
-              id: r.idRancho,
-              remoteId: r.idRancho,
-              ranchId: r.idRancho,
-              nombre: r.nombre,
-              ubicacionGeneral: r.ubicacionGeneral,
-              estado: r.estado,
-              createdAt: r.creadoEn || now,
-              updatedAt: now,
-              syncStatus: 'synced',
-              serverVersion: r.versionRegistro ?? 1,
-              deletedAt: r.eliminadoEn ?? null
-            });
-          }
-        });
-      } catch {
-        // Fallback al caché local IndexedDB
+        await RanchRepository.upsertFromServer(
+          remoteList.map((r) => ({
+            id: r.idRancho,
+            remoteId: r.idRancho,
+            ranchId: r.idRancho,
+            nombre: r.nombre,
+            ubicacionGeneral: r.ubicacionGeneral,
+            estado: r.estado,
+            createdAt: r.creadoEn || now,
+            updatedAt: now,
+            syncStatus: 'synced',
+            serverVersion: r.versionRegistro ?? 1,
+            deletedAt: r.eliminadoEn ?? null
+          }))
+        );
+      } catch (err) {
+        apiWarning =
+          err instanceof Error && err.message.trim().length > 0
+            ? `No se pudo actualizar la lista desde el servidor (${err.message}). Mostrando copia local.`
+            : 'No se pudo actualizar la lista desde el servidor. Mostrando copia local.';
       }
     }
 
-    const local = await db.ranches.filter((r) => !r.deletedAt).toArray();
-    return local.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const ranches = await RanchRepository.getActive();
+    return { ranches, apiWarning };
+  },
+
+  async list(preferRemote = true): Promise<LocalRanch[]> {
+    const result = await this.listWithStatus(preferRemote);
+    return result.ranches;
   },
 
   /**
@@ -86,7 +110,7 @@ export const RanchService = {
       deletedAt: null
     };
 
-    await db.ranches.put(syncedRanch);
+    await RanchRepository.upsertFromServer([syncedRanch]);
     AuthService.appendRanchToSession({
       idRancho: created.idRancho,
       nombre: created.nombre,
@@ -102,7 +126,7 @@ export const RanchService = {
 
   /**
    * Crea un rancho contra `POST /api/ranchos` (el Backend asigna automáticamente rol Admin al creador).
-   * Si no hay conexión o el servidor no responde por red, guarda en IndexedDB + outbox para sincronizar luego.
+   * Si no hay conexión o el servidor no responde por red, guarda en IndexedDB + outbox mediante `RanchRepository`.
    */
   async create(input: RanchInput): Promise<RanchMutationResult> {
     const validationErr = validateRanchInput(input);
@@ -141,7 +165,7 @@ export const RanchService = {
           deletedAt: null
         };
 
-        await db.ranches.put(syncedRanch);
+        await RanchRepository.upsertFromServer([syncedRanch]);
         AuthService.appendRanchToSession({
           idRancho: created.idRancho,
           nombre: created.nombre,
@@ -162,36 +186,29 @@ export const RanchService = {
       }
     }
 
-    const localRanch: LocalRanch = {
-      id: idRancho,
-      ranchId: idRancho,
-      nombre,
-      ubicacionGeneral,
-      estado,
-      createdAt: now,
-      updatedAt: now,
-      syncStatus: 'pending',
-      serverVersion: null,
-      deletedAt: null
-    };
-
-    await db.transaction('rw', [db.ranches, db.outbox], async () => {
-      await db.ranches.put(localRanch);
-      const op = OutboxRepository.createOperationRecord({
-        entidad: 'ranches',
-        idEntidad: idRancho,
-        tipoOperacion: 'CREATE',
-        versionBase: null,
+    const localRanch = await RanchRepository.create(
+      {
+        id: idRancho,
+        ranchId: idRancho,
+        nombre,
+        ubicacionGeneral,
+        estado
+      },
+      {
         idRancho,
-        payload: {
-          idRancho,
-          nombre,
-          ubicacionGeneral,
-          estado
-        }
+        nombre,
+        ubicacionGeneral,
+        estado
+      }
+    );
+
+    if (AuthService.getSnapshot()) {
+      AuthService.appendRanchToSession({
+        idRancho: localRanch.id,
+        nombre: localRanch.nombre,
+        rol: 'Admin'
       });
-      await db.outbox.put(op);
-    });
+    }
 
     return {
       ranch: localRanch,
@@ -208,7 +225,7 @@ export const RanchService = {
       throw new Error(validationErr);
     }
 
-    const existing = await db.ranches.get(idRancho);
+    const existing = await RanchRepository.getById(idRancho);
     if (!existing) {
       throw new Error('El rancho seleccionado no existe en el dispositivo.');
     }
@@ -240,11 +257,13 @@ export const RanchService = {
               ? existing.serverVersion + 1
               : (existing.serverVersion ?? 1)
         };
-        await db.ranches.put(updated);
+        await RanchRepository.upsertFromServer([updated]);
+        const currentRole =
+          AuthService.getSnapshot()?.ranchos.find((r) => r.idRancho === idRancho)?.rol || 'Admin';
         AuthService.appendRanchToSession({
           idRancho,
           nombre,
-          rol: 'Admin'
+          rol: currentRole
         });
 
         return {
@@ -259,31 +278,30 @@ export const RanchService = {
       }
     }
 
-    const updatedLocal: LocalRanch = {
-      ...existing,
-      nombre,
-      ubicacionGeneral,
-      estado,
-      updatedAt: now,
-      syncStatus: 'pending'
-    };
+    const updatedLocal = await RanchRepository.update(
+      idRancho,
+      {
+        ranchId: idRancho,
+        nombre,
+        ubicacionGeneral,
+        estado
+      },
+      {
+        nombre,
+        ubicacionGeneral,
+        estado
+      }
+    );
 
-    await db.transaction('rw', [db.ranches, db.outbox], async () => {
-      await db.ranches.put(updatedLocal);
-      const op = OutboxRepository.createOperationRecord({
-        entidad: 'ranches',
-        idEntidad: idRancho,
-        tipoOperacion: 'UPDATE',
-        versionBase: existing.serverVersion ?? 1,
+    if (AuthService.getSnapshot()) {
+      const currentRole =
+        AuthService.getSnapshot()?.ranchos.find((r) => r.idRancho === idRancho)?.rol || 'Admin';
+      AuthService.appendRanchToSession({
         idRancho,
-        payload: {
-          nombre,
-          ubicacionGeneral,
-          estado
-        }
+        nombre,
+        rol: currentRole
       });
-      await db.outbox.put(op);
-    });
+    }
 
     return {
       ranch: updatedLocal,

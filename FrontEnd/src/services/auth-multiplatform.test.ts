@@ -1,8 +1,11 @@
+import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
+import { getOnlineDomainKey } from '../lib/security/domain-data-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
   PERSISTED_SESSION_META_KEY,
   apiFetchBlob,
+  apiProbeEndpoint,
   apiRequest,
   hasActiveAuthSession,
   notifyAuthenticatedSessionEstablished,
@@ -14,7 +17,7 @@ import {
   getApiCredentialsMode
 } from '../lib/auth-storage';
 import { generateUuid } from '../lib/uuid';
-import { db } from '../lib/database/db';
+import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
 import { RanchService } from './ranch.service';
 
@@ -41,6 +44,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
 
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
     Object.defineProperty(window.navigator, 'userAgent', {
       configurable: true,
@@ -49,6 +53,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     window.sessionStorage.clear();
     window.localStorage.clear();
     AuthService.logout({ skipServerCall: true });
+    const active = DatabaseManager.activateForUser(USER_ID, await getOnlineDomainKey(USER_ID));
+    await active.protectExistingRows();
     await Promise.all([
       db.ranches.clear(),
       db.cattle.clear(),
@@ -67,6 +73,166 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
       configurable: true,
       value: originalUserAgent
     });
+  });
+
+  it('reserva credenciales para la API configurada y descarga imágenes públicas sin identidad', async () => {
+    const jwt = buildUnsignedTestJwt(3600);
+    AuthTokenStore.setAccessToken(jwt);
+    const onUnauthorized = vi.fn();
+    registerUnauthorizedHandler(onUnauthorized);
+    const external = 'https://imagenes.example/ganado.png';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(new Blob(['foto'], { type: 'image/png' })))
+      .mockResolvedValueOnce(new Response('[]', { headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    await expect(apiRequest(external)).rejects.toThrow(/origen/);
+    await expect(apiProbeEndpoint(external)).rejects.toThrow(/origen/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const blob = await apiFetchBlob(external, {
+      headers: { 'authorization': 'Bearer credencial-de-prueba', Accept: 'image/*' }
+    });
+    expect(blob.size).toBeGreaterThan(0);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, external, expect.objectContaining({
+      credentials: 'omit', redirect: 'follow', headers: { Accept: 'image/*' }
+    }));
+
+    await apiRequest('/animales');
+    expect(fetchSpy).toHaveBeenNthCalledWith(2, '/api/animales', expect.objectContaining({
+      credentials: 'include', redirect: 'error', headers: expect.objectContaining({ Authorization: `Bearer ${jwt}` })
+    }));
+    await expect(apiFetchBlob(external)).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('renueva una sola vez la descarga protegida rechazada con 401', async () => {
+    const original = buildUnsignedTestJwt(1800);
+    const renewed = buildUnsignedTestJwt(3600);
+    AuthTokenStore.setAccessToken(original);
+    AuthTokenStore.setRefreshToken('refresh-simulado-descarga');
+    const protectedUrl = '/api/media/archivos/12345/contenido';
+    const authHeadersSeen: Array<string | null> = [];
+    let refreshRequests = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/auth/refresh')) {
+        refreshRequests++;
+        return new Response(JSON.stringify({
+          token: renewed,
+          refreshToken: 'refresh-simulado-descarga-rotado',
+          expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+          idUsuario: USER_ID,
+          nombre: 'Productor Demo',
+          ranchos: []
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      expect(input).toBe(protectedUrl);
+      const authorization = new Headers(init?.headers).get('Authorization');
+      authHeadersSeen.push(authorization);
+      return authorization === `Bearer ${renewed}`
+        ? new Response('foto', { headers: { 'Content-Type': 'image/png' } })
+        : new Response(null, { status: 401 });
+    });
+
+    const blob = await apiFetchBlob(protectedUrl);
+    expect(blob.type).toBe('image/png');
+    expect(refreshRequests).toBe(1);
+    expect(authHeadersSeen).toEqual([`Bearer ${original}`, `Bearer ${renewed}`]);
+  });
+
+  it('conserva el refresh token tras un 429, coordina solicitudes concurrentes y respeta Retry-After', async () => {
+    const expired = buildUnsignedTestJwt(-120);
+    const fresh = buildUnsignedTestJwt(3600);
+    const refresh = 'refresh-simulado-para-limites';
+    AuthTokenStore.setAccessToken(expired);
+    AuthTokenStore.setRefreshToken(refresh);
+    const onUnauthorized = vi.fn();
+    registerUnauthorizedHandler(onUnauthorized);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let refreshRequests = 0;
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (String(input).endsWith('/auth/refresh')) {
+          expect(JSON.parse(String(init?.body))).toMatchObject({ refreshToken: refresh });
+          if (++refreshRequests === 1) {
+            return new Response(JSON.stringify({ errorCode: 'RATE_LIMIT_EXCEEDED' }), {
+              status: 429,
+              headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '30' }
+            });
+          }
+          return new Response(JSON.stringify({
+            token: fresh,
+            refreshToken: 'refresh-simulado-rotado',
+            expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+            idUsuario: USER_ID,
+            nombre: 'Productor Demo',
+            ranchos: []
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+
+        expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${fresh}`);
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      });
+
+      await Promise.all([
+        expect(apiRequest('/animales')).rejects.toMatchObject({ status: 429, retryAfterMs: 30_000 }),
+        expect(AuthService.tryRefreshSession()).rejects.toMatchObject({ status: 429 })
+      ]);
+      expect(refreshRequests).toBe(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(AuthTokenStore.getRefreshToken()).toBe(refresh);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+
+      vi.setSystemTime(Date.now() + 10_000);
+      await expect(apiRequest('/animales')).rejects.toMatchObject({ status: 429, retryAfterMs: 20_000 });
+      expect(refreshRequests).toBe(1);
+
+      vi.setSystemTime(Date.now() + 20_001);
+      await expect(apiRequest('/animales')).resolves.toMatchObject({ status: 200, data: [] });
+      expect(refreshRequests).toBe(2);
+      expect(AuthTokenStore.getRefreshToken()).toBe('refresh-simulado-rotado');
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    } finally {
+      AuthService.logout({ skipServerCall: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('al reabrir con renovación limitada espera el plazo y recupera la sesión', async () => {
+    AuthTokenStore.setRefreshToken('refresh-simulado-apertura');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const refreshedToken = buildUnsignedTestJwt(3600);
+      const refreshResponses = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ errorCode: 'RATE_LIMIT_EXCEEDED' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '5' }
+        }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          token: refreshedToken,
+          refreshToken: 'refresh-simulado-apertura-rotado',
+          expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+          idUsuario: USER_ID,
+          nombre: 'Productor Demo',
+          ranchos: []
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+      expect(await AuthService.bootstrapSession()).toBeNull();
+      expect(AuthTokenStore.getRefreshToken()).toBe('refresh-simulado-apertura');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(refreshResponses).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshResponses).toHaveBeenCalledTimes(2);
+      // El refresh abre IndexedDB antes de publicar la nueva sesión.
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_ID));
+      expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_ID);
+      expect(AuthTokenStore.getAccessToken()).toBe(refreshedToken);
+    } finally {
+      AuthService.logout({ skipServerCall: true });
+      vi.useRealTimers();
+    }
   });
 
   it('login correcto hidrata usuario y rancho activo sin guardar JWT ni contraseñas en localStorage/IndexedDB; login incorrecto devuelve ApiError de autenticación', async () => {
@@ -299,7 +465,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     expect(AuthService.getActiveRanchId()).toBe(RANCH_B);
   });
 
-  it('navegador móvil: restaura sesión tras perder sessionStorage, recupera Bearer en /auth/session, crea ranchos y descarga binarios autenticados; UUID funciona sin crypto.randomUUID', async () => {
+  it('navegador móvil: restaura la sesión por cookie tras perder sessionStorage, crea ranchos y descarga binarios autenticados; UUID funciona sin crypto.randomUUID', async () => {
     Object.defineProperty(window.navigator, 'userAgentData', {
       configurable: true,
       value: { platform: 'Android', mobile: true }
@@ -328,26 +494,25 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     );
     window.sessionStorage.clear();
 
-    const recoveredJwt = buildUnsignedTestJwt(3600);
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes('/auth/session')) {
         expect(init?.credentials).toBe('include');
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
         return new Response(
           JSON.stringify({
             expiraEn: new Date(Date.now() + 3600_000).toISOString(),
             idUsuario: USER_ID,
             nombre: 'Usuario Móvil',
             correo: 'movil@farmbovi.mx',
-            ranchos: [{ idRancho: RANCH_A, nombre: 'Rancho Móvil', rol: 'Admin' }],
-            token: recoveredJwt
+            ranchos: [{ idRancho: RANCH_A, nombre: 'Rancho Móvil', rol: 'Admin' }]
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
       if (url.includes('/ranchos') && init?.method === 'POST') {
-        const headers = init.headers as Record<string, string>;
-        expect(headers.Authorization).toBe(`Bearer ${recoveredJwt}`);
+        expect(init.credentials).toBe('include');
+        expect(new Headers(init.headers).has('Authorization')).toBe(false);
         const body = JSON.parse(String(init.body)) as {
           idRancho: string;
           nombre: string;
@@ -364,8 +529,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
         );
       }
       if (url.includes('/media/archivos/')) {
-        const headers = init?.headers as Record<string, string>;
-        expect(headers.Authorization).toBe(`Bearer ${recoveredJwt}`);
+        expect(init?.credentials).toBe('include');
+        expect(new Headers(init?.headers).has('Authorization')).toBe(false);
         return new Response(new Blob(['img-bytes'], { type: 'image/png' }), { status: 200 });
       }
       return new Response(JSON.stringify([]), {
@@ -375,9 +540,8 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     });
 
     const restored = await AuthService.bootstrapSession();
-    expect(restored?.authMode).toBe('bearer');
-    expect(restored?.token).toBe(recoveredJwt);
-    expect(AuthTokenStore.getAccessToken()).toBe(recoveredJwt);
+    expect(restored).toMatchObject({ authMode: 'cookie', token: '' });
+    expect(AuthTokenStore.getAccessToken()).toBeNull();
     expect(hasActiveAuthSession()).toBe(true);
 
     // Crear rancho en móvil ahora se sincroniza online en vez de responder "Inicia sesión"
@@ -388,7 +552,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     });
     expect(ranchResult.synced).toBe(true);
 
-    // Descarga binaria protegida (BlobImage / PDF) adjunta Authorization: Bearer
+    // La descarga binaria protegida conserva la sesión de la PWA.
     const blob = await apiFetchBlob('/api/media/archivos/12345/contenido');
     expect(blob.size).toBeGreaterThan(0);
     expect(fetchSpy).toHaveBeenCalled();

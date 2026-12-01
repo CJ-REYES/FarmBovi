@@ -101,7 +101,8 @@ El servidor comprueba la membresía activa del usuario en el rancho. Sin token r
         "gender": "Hembra"
       },
       "eliminado": false,
-      "actualizadoEnServidor": "2026-11-17T10:00:00Z"
+      "actualizadoEnServidor": "2026-11-17T10:00:00Z",
+      "idOperacion": "88888888-8888-4888-8888-888888888888"
     },
     {
       "remoteId": "44444444-4444-4444-8444-444444444444",
@@ -110,7 +111,8 @@ El servidor comprueba la membresía activa del usuario en el rancho. Sin token r
       "versionServidor": 2,
       "datos": null,
       "eliminado": true,
-      "actualizadoEnServidor": "2026-11-17T10:05:00Z"
+      "actualizadoEnServidor": "2026-11-17T10:05:00Z",
+      "idOperacion": "99999999-9999-4999-8999-999999999999"
     }
   ],
   "siguienteCursorOpaco": "MjAyNi0xMS0xN1QxMDowNTowMC4wMDAwMDAwWnw0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQ",
@@ -119,7 +121,11 @@ El servidor comprueba la membresía activa del usuario en el rancho. Sin token r
 }
 ```
 
-El cliente debe guardar y reenviar `siguienteCursorOpaco` sin modificarlo. Las bajas se entregan siempre con `operacion: "DELETE"`, `eliminado: true` y `datos: null`.
+El cliente debe guardar y reenviar `siguienteCursorOpaco` sin modificarlo. Las bajas se entregan con `operacion: "DELETE"` y `eliminado: true`. Por lo general, `datos` es `null`. Una baja de movimiento puede incluir la fecha efectiva, el animal, el tipo, los lotes y la marca de transición cuando la API conserva la fila de esa versión en el rancho consultado. IndexedDB puede así conservar el límite histórico en un dispositivo que nunca descargó el alta del movimiento. El retiro de ámbito por traslado lleva `retiradoDelRancho: true` y `datos: null`.
+
+El campo opcional `idOperacion` identifica el cambio originado por `POST /api/sync/operaciones`. La coincidencia con una operación local pendiente o en `unknown_result` permite confirmarla en la misma transacción IndexedDB y conservar las modificaciones locales posteriores. Una edición pendiente que diverge de una baja remota se conserva como conflicto para revisión.
+
+El expediente y los reportes atribuyen raciones por lote en periodos respaldados por los movimientos y su continuidad. Una baja histórica puede cerrar un periodo acreditado. Si falta evidencia del destino, el periodo siguiente queda incierto hasta encontrar un nuevo movimiento que lo acredite. La asignación actual sirve para verificar la continuidad del último periodo. Los reportes conservan los totales registrados por lote y señalan las raciones que un filtro de animales excluyó por falta de evidencia.
 
 ### Manejo de errores y referencias inexistentes (no avanzar cursor)
 
@@ -142,10 +148,65 @@ El cliente debe guardar y reenviar `siguienteCursorOpaco` sin modificarlo. Las b
 
 El cliente no debe avanzar su cursor local ante una respuesta `422`. Una vez corregida la referencia en el servidor, el siguiente Pull desde `cursorVigente` entregará el cambio pendiente sin saltos.
 
-## Push y auditoría
+## Push, reconciliación y auditoría
 
-Push se implementa en `POST /api/sync/operaciones`; el estado de una operación se consulta en `GET /api/sync/operaciones/{idOperacion}` y el historial en `GET /api/sync/auditoria`. La implementación de `develop` define la validación, idempotencia, concurrencia y estructura de respuestas. Consulta [la documentación de Push y auditoría](sync-push-auditoria.md) para el contrato completo.
+Push se implementa en `POST /api/sync/operaciones`; el estado idempotente de una operación individual se consulta en `GET /api/sync/operaciones/{idOperacion}` y el historial en `GET /api/sync/auditoria`. Consulta [la documentación de Push y auditoría](sync-push-auditoria.md) para el contrato detallado de validación, idempotencia y concurrencia.
+
+### Reconciliación individual: `GET /api/sync/operaciones/{idOperacion}`
+
+Permite al cliente verificar de forma determinista si una operación cuyo resultado HTTP quedó incierto (pérdida de respuesta, timeout, cierre abrupto de app, `5xx` o fallo al confirmar localmente) fue efectivamente aplicada por el servidor.
+
+- **`200 OK` (`estado: "applied"`, `aplicada: true`)** — La operación existe en `RegistroSyncServidor` y pertenece a un rancho con membresía activa del usuario autenticado:
+  ```json
+  {
+    "idOperacion": "88888888-8888-4888-8888-888888888888",
+    "estado": "applied",
+    "aplicada": true,
+    "entidad": "Lote",
+    "idRegistro": "33333333-3333-4333-8333-333333333333",
+    "operacion": "Crear",
+    "version": 1,
+    "idCambio": "77777777-7777-4777-8777-777777777777",
+    "idRancho": "22222222-2222-4222-8222-222222222222",
+    "idDispositivo": "mobile-dev-01",
+    "aplicadoEn": "2026-11-28T10:00:00Z",
+    "eliminado": false,
+    "datos": { "...": "..." },
+    "consultadoEn": "2026-11-28T10:05:00Z"
+  }
+  ```
+- **`404 Not Found` estructurado (`estado: "not_found"`, `aplicada: false`)** — El servidor confirmó autoritativamente que la operación **no** fue persistida:
+  ```json
+  {
+    "idOperacion": "88888888-8888-4888-8888-888888888888",
+    "estado": "not_found",
+    "aplicada": false,
+    "consultadoEn": "2026-11-28T10:05:00Z"
+  }
+  ```
+  > **Regla de seguridad del cliente:** Solo un `404` con JSON válido que contenga `idOperacion` coincidente, `estado === "not_found"` y `aplicada === false` habilita reenvío seguro (`retryable`). Un `404` HTML/genérico de proxy, `5xx`, timeout o corte de red se clasifica como resultado indeterminado (`UNKNOWN`) y conserva la operación en `unknown_result` para consultarla nuevamente.
+- **`401 Unauthorized` / `403 Forbidden`**: Sin JWT válido o sin membresía activa en el rancho de la operación.
+
+### Ciclo de vida canónico de operaciones en Outbox (Frontend Dexie v7)
+
+Toda operación local conserva su UUID `idOperacion` inmutable desde la creación hasta la confirmación definitiva y transita exclusivamente por estos **7 estados canónicos**:
+
+| Estado | Significado | Transiciones permitidas |
+| --- | --- | --- |
+| `pending` | Encolada localmente, aún no enviada a la red. | `→ processing` (al iniciar Push), `→ confirmed` (por correlación `idOperacion` en Pull). |
+| `processing` | En curso de despacho (`ultimoEnvioEn` sellado antes de la llamada HTTP). | `→ confirmed` (200/201/ALREADY_PROCESSED), `→ retryable` (429 / fallo pre-envío transitorio), `→ failed` (400/422/validación), `→ conflict` (409 versión/eliminación), `→ unknown_result` (respuesta perdida/timeout/5xx/cierre tras envío/fallo en confirmación local), `→ pending` (401 o cierre previo al envío). |
+| `unknown_result` | Enviada al servidor, pero el cliente no tiene confirmación definitiva. | Reconciliación vía `GET /api/sync/operaciones/{idOperacion}` o correlación en Pull: `→ confirmed` (`applied`), `→ retryable` (`not_found` estructurado), permanece `unknown_result` si `UNKNOWN`. |
+| `retryable` | Fallo transitorio o confirmada como `not_found`; lista para reenvío seguro conservando `idOperacion` y respetando backoff (`proximoIntento`). | `→ processing` (siguiente intento), `→ failed` (al agotar reintentos máximos por fallo determinista). |
+| `conflict` | Conflicto de concurrencia optimista (`409 VERSION_MISMATCH` / `DELETED_ON_SERVER`) o divergencia en Pull con `idOperacion` distinto. | Permanece en `conflict` sin sobrescribir cambios locales hasta resolución explícita del usuario en `ConflictResolver`. |
+| `failed` | Rechazo definitivo de negocio/validación (`400`/`422`/permisos). **Nunca se elimina automáticamente** ni se confirma falsamente. | Solo sale mediante acción explícita del usuario (reintento manual con reconciliación previa o descarte explícito). |
+| `confirmed` | Confirmada atómicamente (entidad local + Outbox + encadenamiento de `versionBase` para operaciones posteriores de la misma entidad). | Estado terminal (idempotente ante confirmaciones duplicadas). |
+
+### Garantías transaccionales y migraciones
+
+- **Backend (.NET 10 / EF Core):** No requiere nueva migración SQL: `RegistroSyncServidor` ya tiene clave primaria `IdOperacion` y `CambioServidor` ya cuenta con columna indexada `IdOperacion` y FK a `RegistroSyncServidor`.
+- **Frontend (IndexedDB / Dexie v7):** La migración automática `db.version(7)` en [migrations.ts](../FrontEnd/src/lib/database/migrations.ts) normaliza de forma segura los estados heredados en español (`pendiente → pending`, `en_proceso → unknown_result`, `confirmado → confirmed`, `conflicto → conflict`, `fallido → failed | retryable | unknown_result` según tipo de error) e inicializa `ultimoEnvioEn`, `ultimaReconciliacionEn` e `intentosReconciliacion` sin perder operaciones locales.
+- **Atomicidad local:** Tanto `OutboxRepository.markConfirmed` como `SyncPullEngine.applyBatch` ejecutan actualizaciones de entidad, Outbox, conflictos y checkpoints dentro de transacciones `'rw'` de Dexie; si una transacción Pull falla a la mitad, hace rollback completo sin avanzar el cursor.
 
 ## Base de datos y migraciones
 
-La migración integrada es `20261116232038_AddSincronizacionYAuditoriaModels`; crea el registro de idempotencia y el historial de auditoría, y convierte el esquema existente a claves GUID. La conversión puede afectar datos existentes: respalda la base y revisa [la estrategia de migración](sync-push-auditoria.md#estrategia-de-migración-y-reversión-down) antes de aplicarla.
+La migración integrada del backend es `20261116232038_AddSincronizacionYAuditoriaModels`; crea el registro de idempotencia y el historial de auditoría, y convierte el esquema existente a claves GUID. La conversión puede afectar datos existentes: respalda la base y revisa [la estrategia de migración](sync-push-auditoria.md#estrategia-de-migración-y-reversión-down) antes de aplicarla.

@@ -30,7 +30,7 @@ public sealed class PesajeSyncPullTests
         }
     };
 
-    private static SyncController PullController(FarmDbContext db, Guid userId) => new(db)
+    private static SincronizacionController PullController(FarmDbContext db, Guid userId) => new(db)
     {
         ControllerContext = CreateUserContext(userId)
     };
@@ -121,6 +121,39 @@ public sealed class PesajeSyncPullTests
         Datos = data
     };
 
+    [Theory]
+    [InlineData("{\"pesoRealKg\":388.75,\"origenPesaje\":\"boviscale_ia\"}")]
+    [InlineData("{\"pesoRealKg\":388.75,\"OrigenPesaje\":\"historico_sin_verificar\"}")]
+    [InlineData("{\"pesoRealKg\":388.75,\"pesoEstimadoKg\":390}")]
+    [InlineData("{\"peso\":388.75}")]
+    public async Task PushPesaje_OrigenContradictorioNoPersistePesajeCambioNiRecibo(string weightJson)
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString("N"));
+        var (user, _, ranch, _, animal, _) = await SeedTwoRanchesAsync(db);
+        var controller = PushController(db, user);
+        var operation = Guid.NewGuid();
+        var weighing = Guid.NewGuid();
+        var fields = JsonSerializer.Deserialize<Dictionary<string, object?>>(weightJson)!;
+        fields["idAnimal"] = animal;
+        fields["fuenteBascula"] = "Báscula registrada en campo";
+        fields["fecha"] = "2026-11-22T09:00:00Z";
+        var result = await controller.RecibirOperacion(new OperacionSyncRequest
+        {
+            IdOperacion = operation,
+            IdRancho = ranch,
+            IdDispositivo = "device-a",
+            Entidad = "Pesaje",
+            IdRegistro = weighing,
+            Operacion = "Crear",
+            Payload = JsonSerializer.SerializeToElement(fields)
+        }, CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, Assert.IsAssignableFrom<ObjectResult>(result).StatusCode);
+        Assert.False(await db.Pesajes.AnyAsync(x => x.IdPesaje == weighing));
+        Assert.False(await db.CambiosServidor.AnyAsync(x => x.IdOperacion == operation));
+        Assert.False(await db.RegistrosSyncServidor.AnyAsync(x => x.IdOperacion == operation));
+    }
+
     [Fact]
     public async Task PullPesaje_DosDispositivos_CrearActualizarEliminar_EntregaContratoCompletoYTombstone()
     {
@@ -160,7 +193,7 @@ public sealed class PesajeSyncPullTests
             Entidad = "Pesaje",
             IdRegistro = weighingId,
             Operacion = "Crear",
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 idPesaje = weighingId,
                 idAnimal = animalA,
@@ -175,7 +208,7 @@ public sealed class PesajeSyncPullTests
         Assert.IsType<CreatedAtActionResult>(createRes);
 
         // Dispositivo B hace Pull inicial -> recibe pesaje nuevo con ranchId explícito
-        var pull1 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, null, null, null, 10));
+        var pull1 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, null, 10));
         Assert.Equal("weighings", pull1.Entidad);
         var createdChange = Assert.Single(pull1.Cambios);
         Assert.Equal(weighingId, createdChange.RemoteId);
@@ -207,7 +240,7 @@ public sealed class PesajeSyncPullTests
             IdRegistro = weighingId,
             Operacion = "Actualizar",
             VersionBase = 1,
-            Datos = JsonSerializer.SerializeToElement(new
+            Payload = JsonSerializer.SerializeToElement(new
             {
                 pesoRealKg = 420.5m,
                 observaciones = (string?)null
@@ -216,7 +249,7 @@ public sealed class PesajeSyncPullTests
         Assert.IsType<OkObjectResult>(updateRes);
 
         // Dispositivo B hace Pull incremental desde cursor1 -> recibe solo la actualización (v2)
-        var pull2 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, null, null, pull1.SiguienteCursorOpaco, 10));
+        var pull2 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, pull1.SiguienteCursorOpaco, 10));
         var updatedChange = Assert.Single(pull2.Cambios);
         Assert.Equal(weighingId, updatedChange.RemoteId);
         Assert.Equal("UPSERT", updatedChange.Operacion);
@@ -235,7 +268,7 @@ public sealed class PesajeSyncPullTests
             IdRegistro = weighingId,
             Operacion = "Eliminar",
             VersionBase = 2,
-            Datos = JsonSerializer.SerializeToElement(new { idPesaje = weighingId })
+            Payload = JsonSerializer.SerializeToElement(new { idPesaje = weighingId })
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(deleteRes);
 
@@ -246,7 +279,7 @@ public sealed class PesajeSyncPullTests
         Assert.NotNull(deleteAuditRow.Despues);
 
         // Dispositivo B hace Pull desde cursor2 -> recibe tombstone DELETE sin datos
-        var pull3 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, null, null, pull2.SiguienteCursorOpaco, 10));
+        var pull3 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, pull2.SiguienteCursorOpaco, 10));
         var deletedChange = Assert.Single(pull3.Cambios);
         Assert.Equal(weighingId, deletedChange.RemoteId);
         Assert.Equal("DELETE", deletedChange.Operacion);
@@ -255,7 +288,7 @@ public sealed class PesajeSyncPullTests
         Assert.Null(deletedChange.Datos);
 
         // Reintento sin cambios nuevos -> devuelve lista vacía y conserva cursor
-        var pull4 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, null, null, pull3.SiguienteCursorOpaco, 10));
+        var pull4 = OkPull(await pullDeviceB.GetCambios("weighings", ranchA, pull3.SiguienteCursorOpaco, 10));
         Assert.Empty(pull4.Cambios);
         Assert.False(pull4.HayMasPaginas);
         Assert.Equal(pull3.SiguienteCursorOpaco, pull4.SiguienteCursorOpaco);
@@ -309,7 +342,7 @@ public sealed class PesajeSyncPullTests
 
         for (var guard = 0; guard < 10; guard++)
         {
-            var page = OkPull(await controller.GetCambios("weighings", ranchA, null, null, cursor, 2));
+            var page = OkPull(await controller.GetCambios("weighings", ranchA, cursor, 2));
             pageCount++;
             collected.AddRange(page.Cambios.Select(c => c.RemoteId));
             cursor = page.SiguienteCursorOpaco;
@@ -358,11 +391,12 @@ public sealed class PesajeSyncPullTests
         await db.SaveChangesAsync();
 
         // 1. Usuario B no puede hacer Pull del Rancho A
-        var forbidden = await PullController(db, userB).GetCambios("weighings", ranchA, null, null, null, 10);
-        Assert.IsType<ForbidResult>(forbidden.Result);
+        var forbidden = await PullController(db, userB).GetCambios("weighings", ranchA, null, 10);
+        var forbiddenObj = Assert.IsType<ObjectResult>(forbidden.Result);
+        Assert.Equal(StatusCodes.Status403Forbidden, forbiddenObj.StatusCode);
 
         // 2. Usuario A recibe el pesaje válido previo y la página se corta antes del cambio cruzado
-        var firstPage = OkPull(await PullController(db, userA).GetCambios("weighings", ranchA, null, null, null, 10));
+        var firstPage = OkPull(await PullController(db, userA).GetCambios("weighings", ranchA, null, 10));
         var delivered = Assert.Single(firstPage.Cambios);
         Assert.Equal(validId, delivered.RemoteId);
         Assert.True(firstPage.HayMasPaginas);
@@ -370,7 +404,7 @@ public sealed class PesajeSyncPullTests
 
         // 3. Reintentar desde el cursor entregado devuelve 422 REFERENCIA_INEXISTENTE sin avanzar el cursor
         var blocked = await PullController(db, userA)
-            .GetCambios("weighings", ranchA, null, null, firstPage.SiguienteCursorOpaco, 10);
+            .GetCambios("weighings", ranchA, firstPage.SiguienteCursorOpaco, 10);
         var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(blocked.Result);
         var error = Assert.IsType<PullErrorResponse>(unprocessable.Value);
         Assert.Equal("REFERENCIA_INEXISTENTE", error.Codigo);
@@ -379,7 +413,7 @@ public sealed class PesajeSyncPullTests
     }
 
     [Fact]
-    public async Task PullPesaje_DeleteConPesajePertenecienteAOtroRancho_RechazaCon422()
+    public async Task PullPesaje_DeleteConPesajePertenecienteAOtroRancho_OmiteElRegistroYAvanzaCursor()
     {
         await using var db = CreateDb(Guid.NewGuid().ToString("N"));
         var (userA, userB, ranchA, _, _, animalB) = await SeedTwoRanchesAsync(db);
@@ -405,12 +439,11 @@ public sealed class PesajeSyncPullTests
             version: 2));
         await db.SaveChangesAsync();
 
-        var result = await PullController(db, userA).GetCambios("weighings", ranchA, null, null, null, 10);
-        var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
-        var error = Assert.IsType<PullErrorResponse>(unprocessable.Value);
-        Assert.Equal("REFERENCIA_INEXISTENTE", error.Codigo);
-        Assert.Equal(weighingFromRanchB, error.RemoteId);
-        Assert.Null(error.CursorVigente);
+        var result = await PullController(db, userA).GetCambios("weighings", ranchA, null, 10);
+        var ok = Assert.IsType<OkObjectResult>(result.Result);
+        var page = Assert.IsType<CambiosPullResponse>(ok.Value);
+        Assert.Empty(page.Cambios);
+        Assert.NotNull(page.SiguienteCursorOpaco);
     }
 
     [Theory]
@@ -435,7 +468,7 @@ public sealed class PesajeSyncPullTests
             })));
         await db.SaveChangesAsync();
 
-        var result = await PullController(db, userA).GetCambios("weighings", ranchA, null, null, null, 10);
+        var result = await PullController(db, userA).GetCambios("weighings", ranchA, null, 10);
         var unprocessable = Assert.IsType<UnprocessableEntityObjectResult>(result.Result);
         var error = Assert.IsType<PullErrorResponse>(unprocessable.Value);
         Assert.Equal("DATOS_INVALIDOS", error.Codigo);

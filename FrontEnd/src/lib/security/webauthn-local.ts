@@ -126,6 +126,17 @@ export async function checkWebAuthnSupport(): Promise<WebAuthnSupportStatus> {
     };
   }
 
+  const hostname = window.location.hostname;
+  if (/^\d+(?:\.\d+){3}$/.test(hostname) || hostname.startsWith('[')) {
+    return {
+      supported: false,
+      platformAuthenticatorAvailable: false,
+      isSecureContext: true,
+      reason: 'WebAuthn requiere un dominio HTTPS o localhost. Para acceder mediante una dirección IP, usa el PIN local.',
+      platformLabel
+    };
+  }
+
   const hasApi =
     typeof window.PublicKeyCredential !== 'undefined' &&
     typeof navigator !== 'undefined' &&

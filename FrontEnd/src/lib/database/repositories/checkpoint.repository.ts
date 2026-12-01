@@ -1,9 +1,42 @@
-import { db } from '../db';
+import { DatabaseManager, db } from '../db';
 import type {
   LocalSyncCheckpoint,
   RanchCheckpointCursor,
   SyncEntityName
 } from '../schema';
+
+function resolveCurrentCheckpointUserId(): string | null {
+  const activeDbUser = DatabaseManager.getActiveUserId();
+  if (activeDbUser) return activeDbUser;
+  if (typeof window === 'undefined') return null;
+  const candidates: Array<string | null> = [];
+  try {
+    if (window.sessionStorage) {
+      candidates.push(window.sessionStorage.getItem('farmbovi_session_user'));
+    }
+  } catch {
+    // Ignorar
+  }
+  try {
+    if (window.localStorage) {
+      candidates.push(window.localStorage.getItem('farmbovi_session_meta'));
+    }
+  } catch {
+    // Ignorar
+  }
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { idUsuario?: unknown };
+      if (typeof parsed.idUsuario === 'string' && parsed.idUsuario.trim().length > 0) {
+        return parsed.idUsuario.trim();
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+  return null;
+}
 
 export const CheckpointRepository = {
   async getByEntity(entidad: SyncEntityName): Promise<LocalSyncCheckpoint | undefined> {
@@ -16,14 +49,18 @@ export const CheckpointRepository = {
 
   /**
    * Obtiene el cursor opaco confirmado para una entidad y (opcionalmente) un rancho específico.
-   * Si el usuario trabaja con múltiples ranchos, cada rancho conserva su propio cursor en
-   * `cursorsByRanch[ranchId]` sin sobreescribir ni mezclar cursores de otros ranchos.
+   * Si el checkpoint pertenece a un usuario distinto al activo, devuelve `null` para evitar
+   * heredar cursores entre cuentas.
    */
   extractCursorForRanch(
     checkpoint: LocalSyncCheckpoint | undefined,
     ranchId?: string | null
   ): string | null {
     if (!checkpoint) return null;
+    const currentUserId = resolveCurrentCheckpointUserId();
+    if (checkpoint.idUsuario && currentUserId && checkpoint.idUsuario !== currentUserId) {
+      return null;
+    }
     if (ranchId) {
       const scoped = checkpoint.cursorsByRanch?.[ranchId];
       if (scoped !== undefined) {
@@ -57,9 +94,17 @@ export const CheckpointRepository = {
     fechaServidor?: string;
   }): LocalSyncCheckpoint {
     const now = new Date().toISOString();
-    const existingByRanch: Record<string, RanchCheckpointCursor> = {
-      ...(params.currentCheckpoint?.cursorsByRanch ?? {})
-    };
+    const currentUserId = resolveCurrentCheckpointUserId();
+    const isDifferentUser = Boolean(
+      params.currentCheckpoint?.idUsuario &&
+        currentUserId &&
+        params.currentCheckpoint.idUsuario !== currentUserId
+    );
+    const existingByRanch: Record<string, RanchCheckpointCursor> = isDifferentUser
+      ? {}
+      : {
+          ...(params.currentCheckpoint?.cursorsByRanch ?? {})
+        };
 
     // Migrar cursor legado al mapa por rancho si el checkpoint previo pertenecía a otro rancho
     if (
@@ -101,7 +146,8 @@ export const CheckpointRepository = {
 
     return {
       entidad: params.entidad,
-      ranchId: params.ranchId ?? params.currentCheckpoint?.ranchId ?? null,
+      idUsuario: currentUserId ?? (isDifferentUser ? null : (params.currentCheckpoint?.idUsuario ?? null)),
+      ranchId: params.ranchId ?? (isDifferentUser ? null : (params.currentCheckpoint?.ranchId ?? null)),
       cursorOpaco: resolvedCursor,
       ultimaFechaServidor: resolvedServerDate,
       actualizadoEn: now,

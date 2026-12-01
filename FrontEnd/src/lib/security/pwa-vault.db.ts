@@ -54,15 +54,11 @@ export interface VaultAccountRecord {
   pinEnvelope: PinWrappedKeyEnvelope;
   passkeyCredential: StoredPasskeyCredential | null;
   passkeyPrfEnvelope: PrfWrappedKeyEnvelope | null;
-  /**
-   * Copia de respaldo del snapshot público mínimo solo cuando el autenticador WebAuthn
-   * no soporta extensión `prf` para envolver la DEK; el payload completo siempre
-   * permanece cifrado con AES-256-GCM en `encryptedPrivatePayload`.
-   */
   encryptedPrivatePayload: EncryptedBlobPayload;
+  offlineDomainKey?: EncryptedBlobPayload;
+  legacySnapshotArchive?: EncryptedBlobPayload;
   /**
-   * Metadatos mínimos de sesión local autorizada cuando una Passkey sin soporte PRF
-   * valida criptográficamente su firma ECDSA/RSA (sin guardar claves ni tokens).
+   * Copia histórica conservada para migración autorizada. El desbloqueo usa el perfil cifrado.
    */
   passkeyFallbackSnapshot: VaultPrivateAccountPayload | null;
 }
@@ -70,6 +66,11 @@ export interface VaultAccountRecord {
 export interface VaultMetaRecord {
   key: string;
   value: string;
+}
+
+export interface VaultOnlineDomainKey {
+  userId: string;
+  envelope: string | null;
 }
 
 export interface VaultAuditEventRecord {
@@ -84,6 +85,7 @@ export interface VaultAuditEventRecord {
 class GanaBiviSecurityVaultDB extends Dexie {
   accounts!: Table<VaultAccountRecord, string>;
   meta!: Table<VaultMetaRecord, string>;
+  domainKeys!: Table<VaultOnlineDomainKey, string>;
   auditEvents!: Table<VaultAuditEventRecord, number>;
 
   constructor() {
@@ -93,6 +95,7 @@ class GanaBiviSecurityVaultDB extends Dexie {
       meta: 'key',
       auditEvents: '++id, timestampUtcMs, eventType, userId'
     });
+    this.version(2).stores({ domainKeys: 'userId' });
   }
 }
 

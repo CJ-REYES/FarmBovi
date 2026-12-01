@@ -1,7 +1,8 @@
 import type { Table, UpdateSpec } from 'dexie';
-import { generateUuid } from '../../uuid';
-import { db } from '../db';
+import { generateUuid, isValidUuid } from '../../uuid';
+import { DatabaseManager, db } from '../db';
 import { computeStableNegativeId } from '../migrations';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
 import type {
   BaseLocalEntity,
@@ -9,6 +10,18 @@ import type {
   OutboxOperationType,
   SyncEntityName
 } from '../schema';
+
+export class DuplicateEntityUuidError extends Error {
+  readonly entityName: SyncEntityName;
+  readonly entityId: string;
+
+  constructor(entityName: SyncEntityName, entityId: string) {
+    super(`El UUID ${entityId} ya identifica un registro en ${entityName}.`);
+    this.name = 'DuplicateEntityUuidError';
+    this.entityName = entityName;
+    this.entityId = entityId;
+  }
+}
 
 const inFlightOperationKeys = new Set<string>();
 
@@ -26,19 +39,17 @@ function canonicalSerialize(value: unknown): string {
 
 export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   protected readonly entityName: SyncEntityName;
-  private readonly tableName: string;
 
-  constructor(entityName: SyncEntityName, table: Table<T, string>) {
+  constructor(entityName: SyncEntityName) {
     this.entityName = entityName;
-    this.tableName = table.name;
   }
 
   protected get table(): Table<T, string> {
-    return db.table<T, string>(this.tableName);
+    return db.table<T, string>(this.entityName);
   }
 
   protected async resolveNextEntityTimestamp(idEntidad: string): Promise<string> {
-    const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
+    const existingOps = await OutboxRepository.getByEntity(this.entityName, idEntidad);
     const nowMs = Date.now();
     if (existingOps.length === 0) {
       return new Date(nowMs).toISOString();
@@ -58,15 +69,21 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     tipoOperacion: OutboxOperationType,
     payload: unknown
   ): Promise<boolean> {
-    const existingOps = await db.outbox.where('idEntidad').equals(idEntidad).toArray();
+    const existingOps = await OutboxRepository.getByEntity(this.entityName, idEntidad);
     const activeOps = existingOps.filter((op) =>
       tipoOperacion === 'CREATE'
-        ? op.estado === 'pendiente' || op.estado === 'en_proceso' || op.estado === 'fallido'
-        : op.estado === 'pendiente' || op.estado === 'en_proceso'
+        ? op.estado === 'pending' ||
+          op.estado === 'processing' ||
+          op.estado === 'retryable' ||
+          op.estado === 'unknown_result' ||
+          op.estado === 'failed'
+        : op.estado === 'pending' ||
+          op.estado === 'processing' ||
+          op.estado === 'retryable' ||
+          op.estado === 'unknown_result'
     );
     if (activeOps.length === 0) return false;
 
-    activeOps.sort((a, b) => a.fechaCreacion.localeCompare(b.fechaCreacion));
     const latestOp = activeOps[activeOps.length - 1];
 
     if (latestOp.tipoOperacion !== tipoOperacion) return false;
@@ -86,7 +103,7 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
     const preparedOperationId = generateUuid();
 
     const lockTarget = String(data.id ?? canonicalSerialize(payload ?? data));
-    const lockKey = `${this.entityName}:${operation}:${lockTarget}`;
+    const lockKey = `${DatabaseManager.getActiveDatabaseName()}:${this.entityName}:${operation}:${lockTarget}`;
 
     if (inFlightOperationKeys.has(lockKey)) {
       throw new Error('Operación duplicada bloqueada: ya existe una transacción en curso.');
@@ -99,15 +116,15 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
         const recordId = preparedRecordId;
 
         if (operation === 'CREATE') {
-          if (!recordId) {
-            throw new Error(`Identificador local requerido para CREATE en ${this.entityName}.`);
+          if (!recordId || !isValidUuid(recordId)) {
+            throw new Error(`Identificador UUID válido requerido para CREATE en ${this.entityName}.`);
           }
           const now = await this.resolveNextEntityTimestamp(recordId);
           const effectivePayload = payload ?? data;
 
           const existingRecord = await this.table.get(recordId);
-          if (existingRecord && !existingRecord.deletedAt) {
-            const isDup = await this.isDuplicatePendingOperation(
+          if (existingRecord) {
+            const isDup = !existingRecord.deletedAt && await this.isDuplicatePendingOperation(
               recordId,
               'CREATE',
               effectivePayload
@@ -115,6 +132,8 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             if (isDup) {
               return existingRecord;
             }
+            // El UUID identifica el mismo expediente aunque ya tenga una baja local.
+            throw new DuplicateEntityUuidError(this.entityName, recordId);
           }
 
           const newRecord = {
@@ -143,6 +162,12 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             fechaCreacion: now
           };
 
+          const existingOpCollision = await db.outbox.get(outboxEntry.idOperacion);
+          if (existingOpCollision) {
+            throw new Error(
+              `Colisión de idOperacion ${outboxEntry.idOperacion} al encolar CREATE en ${this.entityName}.`
+            );
+          }
           await db.outbox.put(outboxEntry);
           const persisted = await this.table.get(recordId);
           if (!persisted) {
@@ -197,14 +222,16 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
             .where('[entidad+idEntidad]')
             .equals([this.entityName, recordId])
             .toArray();
-          const hasConfirmedServerSync =
+          const mayExistOnServer =
             Boolean(current.remoteId) ||
             (current.serverVersion !== null && current.serverVersion !== undefined) ||
-            entityOutboxOps.some((op) => op.estado === 'confirmado');
+            entityOutboxOps.some(
+              (op) => op.estado === 'confirmed' || op.estado === 'processing' || op.estado === 'unknown_result'
+            );
 
-          if (!hasConfirmedServerSync) {
+          if (!mayExistOnServer) {
             const unconfirmedIds = entityOutboxOps
-              .filter((op) => op.estado !== 'confirmado')
+              .filter((op) => op.estado !== 'confirmed')
               .map((op) => op.idOperacion);
             if (unconfirmedIds.length > 0) {
               await db.outbox.bulkDelete(unconfirmedIds);
@@ -253,6 +280,12 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           fechaCreacion: now
         };
 
+        const existingOpCollision = await db.outbox.get(outboxEntry.idOperacion);
+        if (existingOpCollision) {
+          throw new Error(
+            `Colisión de idOperacion ${outboxEntry.idOperacion} al encolar ${operation} en ${this.entityName}.`
+          );
+        }
         await db.outbox.put(outboxEntry);
 
         const updatedRecord = await this.table.get(recordId);
@@ -261,6 +294,14 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
         }
         return updatedRecord;
       });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: this.entityName
+        });
+      }
+      throw err;
     } finally {
       inFlightOperationKeys.delete(lockKey);
     }
@@ -331,30 +372,96 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
   }
 
   async getAll(): Promise<T[]> {
-    return await this.table.filter((item) => !item.deletedAt).toArray();
+    return await this.table.filter((item) => !item.deletedAt && !item.scopeRemoved).toArray();
+  }
+
+  /**
+   * Construye un índice en memoria O(1) por `id` y `remoteId` en una sola lectura
+   * de IndexedDB para evitar bucles N+1 con `resolveByIdentifier()` al hidratar listados.
+   */
+  async getIdentifierMap(includeDeleted = true): Promise<Map<string, T>> {
+    const rows = includeDeleted
+      ? await this.table.toArray()
+      : await this.table.filter((item) => !item.deletedAt).toArray();
+    const map = new Map<string, T>();
+    for (const row of rows) {
+      map.set(row.id, row);
+      if (row.remoteId !== undefined && row.remoteId !== null) {
+        const remoteKey = String(row.remoteId);
+        if (!map.has(remoteKey)) {
+          map.set(remoteKey, row);
+        }
+      }
+    }
+    return map;
   }
 
   /**
    * Hidrata únicamente registros confirmados por el servidor central sin pisar
-   * mutaciones locales pendientes o en conflicto.
+   * mutaciones locales pendientes, en error, en conflicto ni operaciones no confirmadas en Outbox.
+   * Utiliza lectura masiva + `bulkPut` para evitar consultas N+1 en IndexedDB.
    */
   async upsertFromServer(serverItems: T[]): Promise<void> {
     if (serverItems.length === 0) return;
 
-    await db.transaction('rw', [this.table], async () => {
-      for (const item of serverItems) {
-        if (item.syncStatus !== 'synced') {
-          throw new Error(
-            `upsertFromServer solo acepta registros confirmados por servidor en ${this.entityName}.`
-          );
-        }
+    for (const item of serverItems) {
+      if (item.syncStatus !== 'synced') {
+        throw new Error(
+          `upsertFromServer solo acepta registros confirmados por servidor en ${this.entityName}.`
+        );
+      }
+    }
 
+    await db.transaction('rw', [this.table, db.outbox], async () => {
+      const unconfirmedOps = await db.outbox
+        .where('entidad')
+        .equals(this.entityName)
+        .filter((op) => op.estado !== 'confirmed')
+        .toArray();
+      const protectedEntityIds = new Set(unconfirmedOps.map((op) => op.idEntidad));
+
+      const existingById = new Map<string, T>();
+      const existingByRemoteId = new Map<string | number, T>();
+
+      if (serverItems.length > 8) {
+        // 1 lectura masiva en lugar de 2*N consultas secuenciales sobre IndexedDB
+        const existingRows = await this.table.toArray();
+        for (const row of existingRows) {
+          existingById.set(row.id, row);
+          if (row.remoteId !== undefined && row.remoteId !== null) {
+            existingByRemoteId.set(row.remoteId, row);
+          }
+        }
+      } else {
+        for (const item of serverItems) {
+          const existing =
+            (item.remoteId !== undefined && item.remoteId !== null
+              ? await this.table.where('remoteId').equals(item.remoteId).first()
+              : undefined) ?? (await this.table.get(item.id));
+          if (existing) {
+            existingById.set(existing.id, existing);
+            if (existing.remoteId !== undefined && existing.remoteId !== null) {
+              existingByRemoteId.set(existing.remoteId, existing);
+            }
+          }
+        }
+      }
+
+      const recordsToPut: T[] = [];
+
+      for (const item of serverItems) {
         const existing =
           (item.remoteId !== undefined && item.remoteId !== null
-            ? await this.table.where('remoteId').equals(item.remoteId).first()
-            : undefined) ?? (await this.table.get(item.id));
+            ? existingByRemoteId.get(item.remoteId)
+            : undefined) ?? existingById.get(item.id);
 
-        if (existing && (existing.syncStatus === 'pending' || existing.syncStatus === 'conflict')) {
+        if (
+          existing &&
+          (existing.syncStatus === 'pending' ||
+            existing.syncStatus === 'conflict' ||
+            existing.syncStatus === 'error' ||
+            protectedEntityIds.has(existing.id))
+        ) {
           continue;
         }
 
@@ -366,7 +473,15 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           syncStatus: 'synced'
         };
 
-        await this.table.put(normalized);
+        existingById.set(stableId, normalized);
+        if (normalized.remoteId !== undefined && normalized.remoteId !== null) {
+          existingByRemoteId.set(normalized.remoteId, normalized);
+        }
+        recordsToPut.push(normalized);
+      }
+
+      if (recordsToPut.length > 0) {
+        await this.table.bulkPut(recordsToPut);
       }
     });
   }

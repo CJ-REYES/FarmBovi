@@ -1,9 +1,13 @@
 import { generateUuid } from '../../uuid';
 import { db } from '../db';
 import { computeStableNegativeId } from '../migrations';
-import { BaseTransactionalRepository } from './base-transactional.repository';
+import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
+import {
+  BaseTransactionalRepository,
+  DuplicateEntityUuidError
+} from './base-transactional.repository';
 import { OutboxRepository } from './outbox.repository';
-import type { LocalMovement } from '../schema';
+import type { LocalCattle, LocalMovement } from '../schema';
 import type { BackendMovimientoAnimalPayload, MovementType } from '../../../types/movement';
 
 function compareMovementsChronologically(
@@ -30,7 +34,7 @@ function compareMovementsChronologically(
 
 class MovementTransactionalRepository extends BaseTransactionalRepository<LocalMovement> {
   constructor() {
-    super('movements', db.movements);
+    super('movements');
   }
 
   async getAllWithOptions(options?: {
@@ -45,6 +49,7 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
       items = await db.movements.toArray();
     }
 
+    items = items.filter((item) => !item.scopeRemoved);
     if (!options?.includeDeleted) {
       items = items.filter((m) => !m.deletedAt);
     }
@@ -73,98 +78,124 @@ class MovementTransactionalRepository extends BaseTransactionalRepository<LocalM
     ranchId: string;
     tipo: MovementType;
     fecha: string;
-    origenLotId?: string;
-    destinoLotId?: string;
+    origenLotId?: string | null;
+    destinoLotId?: string | null;
     origenExterno?: string;
     destinoExterno?: string;
     motivo: string;
     backendPayload: BackendMovimientoAnimalPayload;
   }): Promise<LocalMovement> {
-    return await db.transaction('rw', [db.movements, db.cattle, db.outbox], async () => {
-      const cattle = await db.cattle.get(input.cattleId);
-      if (!cattle || cattle.deletedAt) {
-        throw new Error('Animal no encontrado para registrar movimiento.');
-      }
+    const preparedMovementOpId = generateUuid();
 
-      const now = new Date().toISOString();
-      const movement: LocalMovement = {
-        id: input.idMovimiento,
-        localNumericId: computeStableNegativeId(input.idMovimiento),
-        ranchId: input.ranchId || cattle.ranchId,
-        cattleId: cattle.id,
-        origenLotId: input.origenLotId,
-        destinoLotId: input.destinoLotId,
-        tipo: input.tipo,
-        origenExterno: input.origenExterno,
-        destinoExterno: input.destinoExterno,
-        fecha: input.fecha,
-        motivo: input.motivo,
-        createdAt: now,
-        updatedAt: now,
-        syncStatus: 'pending',
-        serverVersion: null,
-        deletedAt: null
-      };
-
-      await db.movements.put(movement);
-
-      const movementOutbox = OutboxRepository.createOperationRecord({
-        entidad: 'movements',
-        idEntidad: movement.id,
-        tipoOperacion: 'CREATE',
-        versionBase: null,
-        payload: input.backendPayload
-      });
-      await db.outbox.put(movementOutbox);
-
-      // Efectos atómicos equivalentes a `MovimientoAnimalController.Create` (Reglas 06 y 08)
-      const cattleUpdates: Record<string, unknown> = {};
-      const cattleOutboxPayload: Record<string, unknown> = {};
-
-      if (input.tipo === 'Alta' || input.tipo === 'CambioInterno') {
-        if (input.destinoLotId && input.destinoLotId !== cattle.loteId) {
-          cattleUpdates.loteId = input.destinoLotId;
-          cattleOutboxPayload.idLote = input.destinoLotId;
+    try {
+      return await db.transaction('rw', [db.movements, db.cattle, db.outbox], async () => {
+        const existingMovement = await db.movements.get(input.idMovimiento);
+        if (existingMovement && !existingMovement.deletedAt) {
+          const isDup = await this.isDuplicatePendingOperation(
+            input.idMovimiento,
+            'CREATE',
+            input.backendPayload
+          );
+          if (isDup) {
+            return existingMovement;
+          }
+          throw new DuplicateEntityUuidError('movements', input.idMovimiento);
         }
-        if (input.tipo === 'Alta' && cattle.estado !== 'Activo') {
-          cattleUpdates.estado = 'Activo';
-          cattleUpdates.fechaSalida = null;
-          cattleOutboxPayload.estado = 'Activo';
-          cattleOutboxPayload.fechaSalida = null;
-        }
-      } else if (input.tipo === 'Venta' || input.tipo === 'Baja') {
-        const nextEstado = input.tipo === 'Venta' ? 'Vendido' : 'Baja';
-        const fechaSalida = input.fecha.slice(0, 10);
-        cattleUpdates.estado = nextEstado;
-        cattleUpdates.fechaSalida = fechaSalida;
-        cattleOutboxPayload.estado = nextEstado;
-        cattleOutboxPayload.fechaSalida = fechaSalida;
-      }
 
-      if (Object.keys(cattleUpdates).length > 0) {
-        await db.cattle.update(cattle.id, {
-          ...cattleUpdates,
+        const cattle = await db.cattle.get(input.cattleId);
+        if (!cattle || cattle.deletedAt) {
+          throw new Error('Animal no encontrado para registrar movimiento.');
+        }
+
+        const activeLot = cattle.loteId ?? null;
+        if (input.origenLotId && input.origenLotId !== activeLot) {
+          throw new Error('El lote de origen no coincide con la asignación actual del animal.');
+        }
+        if (input.tipo === 'CambioInterno' && (!input.destinoLotId || input.destinoLotId === activeLot)) {
+          throw new Error('Selecciona un lote de destino distinto al lote actual.');
+        }
+
+        const documentary =
+          input.tipo === 'Traslado' && !input.destinoLotId ||
+          input.tipo === 'Alta' && cattle.estado === 'Activo' && (!input.destinoLotId || input.destinoLotId === activeLot);
+
+        const effectiveRanchId = input.ranchId || cattle.ranchId;
+        const now = await this.resolveNextEntityTimestamp(input.idMovimiento);
+        const movement: LocalMovement = {
+          id: input.idMovimiento,
+          localNumericId: computeStableNegativeId(input.idMovimiento),
+          ranchId: effectiveRanchId,
+          cattleId: cattle.id,
+          origenLotId: input.origenLotId,
+          destinoLotId: input.destinoLotId,
+          tipo: input.tipo,
+          esTransicionAplicada: documentary ? false : undefined,
+          origenExterno: input.origenExterno,
+          destinoExterno: input.destinoExterno,
+          fecha: input.fecha,
+          motivo: input.motivo,
+          createdAt: now,
           updatedAt: now,
-          syncStatus: 'pending'
-        });
+          syncStatus: 'pending',
+          serverVersion: null,
+          deletedAt: null
+        };
 
-        const cattleOutbox = OutboxRepository.createOperationRecord({
-          entidad: 'cattle',
-          idEntidad: cattle.id,
-          tipoOperacion: 'UPDATE',
-          versionBase: cattle.serverVersion ?? null,
-          payload: cattleOutboxPayload
+        await db.movements.put(movement);
+
+        const movementOutbox = {
+          ...OutboxRepository.createOperationRecord({
+            idOperacion: preparedMovementOpId,
+            entidad: 'movements',
+            idEntidad: movement.id,
+            tipoOperacion: 'CREATE',
+            versionBase: null,
+            idRancho: effectiveRanchId ?? null,
+            payload: input.backendPayload
+          }),
+          fechaCreacion: now
+        };
+        await db.outbox.add(movementOutbox);
+
+        // El movimiento conserva la intención de negocio. El servidor publica su efecto en el expediente por Pull.
+        const cattleUpdates: Partial<LocalCattle> = {};
+
+        if (input.tipo === 'Alta' || input.tipo === 'CambioInterno' || input.tipo === 'Traslado') {
+          if (input.destinoLotId && input.destinoLotId !== cattle.loteId) {
+            cattleUpdates.loteId = input.destinoLotId;
+          }
+          if (input.tipo === 'Alta' && cattle.estado !== 'Activo') {
+            cattleUpdates.estado = 'Activo';
+            cattleUpdates.fechaSalida = null;
+          }
+        } else if (input.tipo === 'Venta' || input.tipo === 'Baja') {
+          const nextEstado = input.tipo === 'Venta' ? 'Vendido' : 'Baja';
+          const fechaSalida = input.fecha.slice(0, 10);
+          cattleUpdates.estado = nextEstado;
+          cattleUpdates.fechaSalida = fechaSalida;
+          cattleUpdates.loteId = undefined;
+          cattleUpdates.potreroId = undefined;
+        }
+
+        if (Object.keys(cattleUpdates).length > 0) {
+          await db.cattle.update(cattle.id, cattleUpdates);
+        }
+
+        return movement;
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        throw new StorageQuotaExceededError(undefined, {
+          cause: err,
+          entityName: 'movements'
         });
-        await db.outbox.put(cattleOutbox);
       }
-
-      return movement;
-    });
+      throw err;
+    }
   }
 
   /**
-   * Registra un traslado interno de lote, actualiza el lote actual del bovino y encola
-   * ambas mutaciones en el outbox dentro de una sola transacción Dexie.
+   * Registra un traslado interno de lote y refleja su efecto local junto con la operación en Outbox.
    */
   async registerCattleTransfer(input: {
     cattleId: string;

@@ -1,3 +1,5 @@
+import { SyncScheduler } from '../services/sync/sync-scheduler';
+
 export type ServiceWorkerLifecycleState =
   | 'unsupported'
   | 'unregistered'
@@ -11,23 +13,32 @@ export interface PwaUpdateSnapshot {
   swVersion: string | null;
   updateAvailable: boolean;
   offlineReady: boolean;
+  /** True cuando el usuario solicitó actualizar durante una sincronización activa y la activación se difirió al fin del ciclo. */
+  pendingApplyAfterSync: boolean;
+  lastCheckedAt: string | null;
   errorMessage: string | null;
 }
 
 type UpdateListener = () => void;
 
-let snapshot: PwaUpdateSnapshot = {
-  swState:
-    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-      ? 'unregistered'
-      : 'unsupported',
-  swVersion: null,
-  updateAvailable: false,
-  offlineReady: false,
-  errorMessage: null
-};
+function createInitialSnapshot(): PwaUpdateSnapshot {
+  return {
+    swState:
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? 'unregistered'
+        : 'unsupported',
+    swVersion: null,
+    updateAvailable: false,
+    offlineReady: false,
+    pendingApplyAfterSync: false,
+    lastCheckedAt: null,
+    errorMessage: null
+  };
+}
 
+let snapshot: PwaUpdateSnapshot = createInitialSnapshot();
 let currentRegistration: ServiceWorkerRegistration | null = null;
+let pendingSyncUnsubscribe: (() => void) | null = null;
 const listeners = new Set<UpdateListener>();
 
 function emit(next: PwaUpdateSnapshot): void {
@@ -39,6 +50,25 @@ function emit(next: PwaUpdateSnapshot): void {
       console.error('Error en suscriptor de actualización PWA:', err);
     }
   }
+}
+
+function clearDeferredSyncListener(): void {
+  pendingSyncUnsubscribe?.();
+  pendingSyncUnsubscribe = null;
+}
+
+function sendSkipWaitingNow(): boolean {
+  if (!currentRegistration?.waiting) {
+    return false;
+  }
+  currentRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+  if (snapshot.pendingApplyAfterSync) {
+    emit({
+      ...snapshot,
+      pendingApplyAfterSync: false
+    });
+  }
+  return true;
 }
 
 export const PwaUpdateManager = {
@@ -70,6 +100,7 @@ export const PwaUpdateManager = {
       swVersion: version ?? snapshot.swVersion,
       updateAvailable: hasWaiting,
       offlineReady: true,
+      pendingApplyAfterSync: hasWaiting ? snapshot.pendingApplyAfterSync : false,
       errorMessage: null
     });
   },
@@ -101,16 +132,29 @@ export const PwaUpdateManager = {
 
   async checkForUpdates(): Promise<void> {
     if (!currentRegistration) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
     try {
       await currentRegistration.update();
-    } catch (err) {
-      console.warn('No se pudo comprobar actualización del Service Worker (posible modo offline):', err);
+      emit({
+        ...snapshot,
+        lastCheckedAt: new Date().toISOString()
+      });
+      if (currentRegistration.waiting && !snapshot.updateAvailable) {
+        this.setUpdateAvailable(currentRegistration);
+      }
+    } catch {
+      // Sin conexión o backend no alcanzable momentáneamente; no degradar estado offlineReady
     }
   },
 
   /**
    * Activa la nueva versión del Service Worker conservando IndexedDB intacta.
-   * Advierte si existen formularios con datos sin guardar antes de recargar.
+   * - Si hay una sincronización activa (`SyncScheduler.getSnapshot().isSyncing === true`),
+   *   difiere `SKIP_WAITING` automáticamente hasta que concluya el ciclo para nunca
+   *   interrumpir operaciones locales ni transacciones de Outbox.
+   * - Advierte si existen formularios con datos sin guardar antes de recargar.
    */
   applyPendingUpdate(forceWithoutPrompt = false): boolean {
     if (!currentRegistration?.waiting) {
@@ -143,7 +187,28 @@ export const PwaUpdateManager = {
       }
     }
 
-    currentRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-    return true;
+    // INVARIANTE: nunca interrumpir una sincronización activa con SKIP_WAITING + reload
+    if (SyncScheduler.getSnapshot().isSyncing) {
+      clearDeferredSyncListener();
+      emit({
+        ...snapshot,
+        pendingApplyAfterSync: true
+      });
+      pendingSyncUnsubscribe = SyncScheduler.subscribe(() => {
+        if (!SyncScheduler.getSnapshot().isSyncing) {
+          clearDeferredSyncListener();
+          sendSkipWaitingNow();
+        }
+      });
+      return true;
+    }
+
+    return sendSkipWaitingNow();
+  },
+
+  __resetForTests(): void {
+    clearDeferredSyncListener();
+    currentRegistration = null;
+    emit(createInitialSnapshot());
   }
 };

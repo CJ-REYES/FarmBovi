@@ -33,7 +33,7 @@ describe('UI de Desbloqueo Offline PWA (OfflineUnlockPage y OfflineUnlockSetupCa
     AuthService.logout({ skipServerCall: true });
     await OfflineUnlockService.__resetForTests();
     OfflineUnlockService.__setPbkdf2IterationsForTests(5_000);
-    DatabaseManager.resetToDefaultDatabase();
+    DatabaseManager.activateForUser(USER_ID);
   });
 
   afterEach(async () => {
@@ -84,14 +84,15 @@ describe('UI de Desbloqueo Offline PWA (OfflineUnlockPage y OfflineUnlockSetupCa
       </MemoryRouter>
     );
 
-    expect(screen.getByText(/Acceso Local Offline \(Passkey WebAuthn \+ PIN cifrado\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Acceso sin conexión' })).toBeInTheDocument();
 
     await user.type(screen.getByLabelText(/PIN local \(6-12 dígitos\)/i), '817263');
     await user.type(screen.getByLabelText(/Confirmar PIN/i), '817263');
     await user.click(screen.getByRole('button', { name: /Activar desbloqueo offline/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('status')).toHaveTextContent(/PBKDF2-HMAC-SHA256/i);
+      expect(screen.getByRole('status')).toHaveTextContent('Acceso sin conexión activado.');
+      expect(screen.queryByText(/PBKDF2-HMAC-SHA256|AES-256-GCM/i)).not.toBeInTheDocument();
     });
   });
 });

@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 export type GanaBiviLogoVariant = 'horizontal' | 'vertical' | 'symbol' | 'compact';
 export type GanaBiviLogoTone = 'color' | 'white' | 'dark' | 'mono';
 
@@ -14,7 +16,7 @@ export interface GanaBiviLogoProps {
  * Utiliza el emblema oficial (esquinas de enfoque azul petróleo, escudo con hoja botánica,
  * cabeza bovina estilizada y arete dorado en oreja derecha) y el logotipo tipográfico GanaBivi.
  */
-export function GanaBiviLogo({
+function GanaBiviLogoComponent({
   variant = 'horizontal',
   tone = 'color',
   size = 40,
@@ -62,6 +64,7 @@ export function GanaBiviLogo({
       aria-hidden={isSymbolOnly ? undefined : true}
       width={size}
       height={size}
+      decoding="async"
       draggable={false}
       style={{ width: size, height: size }}
       className="shrink-0 object-contain select-none"
@@ -111,4 +114,5 @@ export function GanaBiviLogo({
   );
 }
 
+export const GanaBiviLogo = memo(GanaBiviLogoComponent);
 export default GanaBiviLogo;

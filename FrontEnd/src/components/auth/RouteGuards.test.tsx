@@ -5,9 +5,10 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { APP_ROUTES } from '../../routes';
 import { CattleProvider } from '../../context/CattleContext';
 import { apiRequest } from '../../lib/api';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { AuthService } from '../../services/auth.service';
 import type { AuthSession } from '../../types/auth';
+import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 
 const RANCH_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -41,8 +42,10 @@ function renderRealRouter(initialEntry: string) {
 describe('Protección de Rutas del Frontend (ProtectedRoute y PublicOnlyRoute)', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    mockLocalStorageKeyApi();
     window.sessionStorage.clear();
     AuthService.logout();
+    DatabaseManager.activateForUser(USER_ID);
     await db.ranches.clear();
     await db.cattle.clear();
     await db.outbox.clear();
@@ -128,7 +131,7 @@ describe('Protección de Rutas del Frontend (ProtectedRoute y PublicOnlyRoute)',
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/ranches');
     });
-    expect(screen.getByRole('heading', { name: /^Ranchos$/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /^Ranchos$/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /^Ranchos$/i })).toBeInTheDocument();
   });
 

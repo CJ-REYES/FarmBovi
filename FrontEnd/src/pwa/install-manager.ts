@@ -1,3 +1,5 @@
+import { isRunningAsInstalledPwa } from '../platform/runtime';
+
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms?: string[];
   prompt: () => Promise<void>;
@@ -36,21 +38,6 @@ let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let initialized = false;
 let lastOutcome: 'accepted' | 'dismissed' | null = null;
 
-function checkIsStandalone(): boolean {
-  if (typeof window === 'undefined') return false;
-  const mq = typeof window.matchMedia === 'function';
-  const displayStandalone =
-    mq &&
-    (window.matchMedia('(display-mode: standalone)').matches ||
-      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
-      window.matchMedia('(display-mode: minimal-ui)').matches ||
-      window.matchMedia('(display-mode: fullscreen)').matches);
-  const iosStandalone =
-    typeof navigator !== 'undefined' &&
-    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-  return Boolean(displayStandalone || iosStandalone);
-}
-
 function detectIsIosLike(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = (navigator.userAgent || '').toLowerCase();
@@ -75,12 +62,12 @@ function detectBrowserFamily(isIOS: boolean): BrowserFamilyHint {
 }
 
 function computeSnapshot(): PwaInstallSnapshot {
-  const isInstalled = checkIsStandalone();
+  const isInstalled = isRunningAsInstalledPwa();
   const isIOS = detectIsIosLike();
   const isSecureContext =
     typeof window === 'undefined' ? true : Boolean(window.isSecureContext);
   const browserFamily = detectBrowserFamily(isIOS);
-  const canPrompt = Boolean(deferredPrompt && !isInstalled);
+  const canPrompt = Boolean(deferredPrompt && isSecureContext && !isInstalled);
 
   let status: PwaInstallStatus;
   if (isInstalled) {
@@ -174,14 +161,21 @@ export const PwaInstallManager = {
       return 'unavailable';
     }
     const promptEvent = deferredPrompt;
-    await promptEvent.prompt();
-    const { outcome } = await promptEvent.userChoice;
-    lastOutcome = outcome;
-    if (outcome === 'accepted') {
-      deferredPrompt = null;
+    // Cada evento de instalación es de un solo uso, incluso si se cancela el diálogo.
+    deferredPrompt = null;
+    try {
+      const prompting = promptEvent.prompt();
+      refreshAndNotify();
+      await prompting;
+      const { outcome } = await promptEvent.userChoice;
+      lastOutcome = outcome;
+      return outcome;
+    } catch (error) {
+      console.warn('El navegador no pudo abrir el instalador de GanaBivi:', error);
+      return 'unavailable';
+    } finally {
+      refreshAndNotify();
     }
-    refreshAndNotify();
-    return outcome;
   },
 
   __setDeferredPromptForTests(event: BeforeInstallPromptEvent | null): void {

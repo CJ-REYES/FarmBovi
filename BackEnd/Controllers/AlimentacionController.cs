@@ -71,6 +71,9 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
         var existing = await db.Alimentaciones.AsNoTracking().FirstOrDefaultAsync(a => a.IdAlimentacion == id, ct);
         if (existing is not null)
         {
+            if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Alimentacion, id, ct))
+                return this.IdentifierUnavailable();
+
             return existing.EliminadoEn is null && MatchesAlimentacion(existing, dto)
                 ? Ok(ToResponseDto(existing))
                 : this.ConflictProblem("Ya existe un registro de alimentación con el identificador proporcionado y contenido diferente o eliminado.");
@@ -78,6 +81,17 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
 
         var (authorId, authorError) = await validator.ResolveAuthorAsync(User, dto.IdAutor ?? Guid.Empty, ct);
         if (authorError is not null) return this.ValidationError(authorError, nameof(dto.IdAutor));
+
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockFeedingTargetsAsync(db, ct, default, (dto.IdLote, dto.IdAnimal));
+        var target = dto.IdAnimal is { } animalId
+            ? await access.RanchOfAnimalAsync(animalId, ct)
+            : dto.IdLote is { } lotId ? await access.RanchOfLoteAsync(lotId, ct) : null;
+        if (target is { } ranch && (RanchAccessService.GetUserId(User) is not { } actor ||
+            !await access.CanWriteAsync(actor, ranch, ct)))
+            return this.ForbiddenProblem("No tiene autorización para registrar alimentación en este rancho.");
 
         var inicio = ApiProblemResults.EnsureUtc(dto.Inicio);
         var fin = ApiProblemResults.EnsureUtc(dto.Fin);
@@ -106,23 +120,25 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
         try
         {
             await db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
+            if (tx is not null) await tx.RollbackAsync(ct);
             var collision = await db.Alimentaciones.AsNoTracking().FirstOrDefaultAsync(a => a.IdAlimentacion == id, ct);
             if (collision is not null)
             {
                 var userId = RanchAccessService.GetUserId(User);
                 var collisionRanch = await access.RanchOfAlimentacionAsync(collision.IdAlimentacion, ct);
                 if (userId is { } uid && collisionRanch is { } ranchId && ranchId != Guid.Empty &&
-                    await access.CanAccessAsync(uid, ranchId, ct))
+                    await access.CanWriteAsync(uid, ranchId, ct))
                 {
                     return collision.EliminadoEn is null && MatchesAlimentacion(collision, dto)
                         ? Ok(ToResponseDto(collision))
                         : this.ConflictProblem("Ya existe un registro de alimentación con el identificador proporcionado y contenido diferente o eliminado.");
                 }
 
-                return this.ConflictProblem("Conflicto con un recurso existente.");
+                return this.IdentifierUnavailable();
             }
 
             return this.ConflictProblem("No se pudo registrar la alimentación; verifica las referencias.");
@@ -152,6 +168,13 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
 
         if (dto.EliminadoEn.HasValue)
             return this.ValidationError("Para eliminar un registro de alimentación utiliza el endpoint DELETE.", nameof(dto.EliminadoEn));
+
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockFeedingTargetsAsync(db, ct, (item.IdLote, item.IdAnimal), (dto.IdLote, dto.IdAnimal));
+        if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Alimentacion, id, ct))
+            return this.ForbiddenProblem("No tiene autorización para modificar alimentación en este rancho.");
 
         var currentRanch = await access.RanchOfAlimentacionAsync(id, ct);
         Guid? targetRanch = dto.IdAnimal.HasValue
@@ -189,9 +212,11 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
         try
         {
             await db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
+            if (tx is not null) await tx.RollbackAsync(ct);
             return this.ConflictProblem("No se pudo actualizar la alimentación; verifica las referencias.");
         }
 
@@ -203,17 +228,32 @@ public sealed class AlimentacionController(FarmDbContext db, FarmDomainValidatio
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    public async Task<IActionResult> Delete(Guid id, [FromServices] RanchAccessService access, CancellationToken ct)
     {
         var item = await db.Alimentaciones.FindAsync([id], ct);
         if (item is null) return this.NotFoundProblem("El registro de alimentación solicitado no existe.");
+
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+            : null;
+        await AnimalTraceability.LockFeedingTargetsAsync(db, ct, (item.IdLote, item.IdAnimal), default);
+        if (!await access.CanWriteResourceAsync(RanchAccessService.GetUserId(User), RanchResource.Alimentacion, id, ct))
+            return this.ForbiddenProblem("No tiene autorización para dar de baja alimentación en este rancho.");
 
         if (item.EliminadoEn is null)
         {
             item.EliminadoEn = DateTime.UtcNow;
             item.VersionRegistro++;
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return this.ConflictProblem("La alimentación cambió. Consulta la versión vigente antes de darla de baja.");
+            }
         }
+        if (tx is not null) await tx.CommitAsync(ct);
 
         return NoContent();
     }

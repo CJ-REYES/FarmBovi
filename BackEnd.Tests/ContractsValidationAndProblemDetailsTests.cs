@@ -303,11 +303,11 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RanchScope_BloqueaIdorEnPostIdempotentes_Con403ProblemDetails()
+    public async Task RanchScope_BloqueaIdorEnPostIdempotentes_ConConflictoGenerico()
     {
         var attacker = Client(_adminB);
 
-        // Alimentacion ajena con id existente de Rancho A -> 403 ProblemDetails
+        // Alimentacion ajena con id existente de Rancho A -> 409 sin metadatos previos
         var r1 = await attacker.PostAsJsonAsync("/api/alimentacion", new
         {
             idAlimentacion = _alimentacionA,
@@ -319,9 +319,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             frecuencia = "Diaria",
             inicio = "2026-05-05T10:00:00Z"
         });
-        using (await AssertProblemAsync(r1, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r1, HttpStatusCode.Conflict)) { }
 
-        // Recordatorio ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // Recordatorio ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r2 = await attacker.PostAsJsonAsync("/api/recordatorios", new
         {
             idRecordatorio = _recordatorioA,
@@ -331,9 +331,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             fechaProgramada = "2026-06-05T10:00:00Z",
             estado = "Pendiente"
         });
-        using (await AssertProblemAsync(r2, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r2, HttpStatusCode.Conflict)) { }
 
-        // Movimiento ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // Movimiento ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r3 = await attacker.PostAsJsonAsync("/api/movimientos-animales", new
         {
             idMovimiento = _movimientoA,
@@ -341,9 +341,9 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             tipo = "Alta",
             fecha = "2026-05-05T10:00:00Z"
         });
-        using (await AssertProblemAsync(r3, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r3, HttpStatusCode.Conflict)) { }
 
-        // UsuarioRancho ajeno con id existente de Rancho A -> 403 ProblemDetails
+        // UsuarioRancho ajeno con id existente de Rancho A -> 409 sin metadatos previos
         var r4 = await attacker.PostAsJsonAsync("/api/usuario-ranchos", new
         {
             idUsuarioRancho = _usuarioRanchoA,
@@ -352,7 +352,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
             rol = "Admin",
             estado = "Activo"
         });
-        using (await AssertProblemAsync(r4, HttpStatusCode.Forbidden)) { }
+        using (await AssertProblemAsync(r4, HttpStatusCode.Conflict)) { }
     }
 
     [Fact]
@@ -495,15 +495,26 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
         var animalAfterTransfer = await client.GetFromJsonAsync<AnimalResponseDto>($"/api/animales/{_animalA}");
         Assert.Equal(_loteA1, animalAfterTransfer!.IdLote);
 
-        // Editar un movimiento histórico vía PUT NO debe sobrescribir el lote actual del animal
-        var updateRes = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
+        // Un registro documental se puede corregir sin convertirlo en una transición aplicada.
+        var rewritesAssignment = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
         {
             idAnimal = _animalA,
             idLoteOrigen = _loteA1,
             idLoteDestino = _loteA2,
             tipo = "CambioInterno",
             fecha = "2026-05-10T12:00:00Z",
-            motivo = "Corrección histórica de motivo"
+            motivo = "Intento de cambiar la asignación"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, rewritesAssignment.StatusCode);
+
+        var updateRes = await client.PutAsJsonAsync($"/api/movimientos-animales/{movId}", new
+        {
+            idAnimal = _animalA,
+            idLoteOrigen = _loteA1,
+            tipo = "Traslado",
+            fecha = "2026-05-10T12:00:00Z",
+            destinoExterno = "Feria ganadera regional",
+            motivo = "Corrección de la observación"
         });
         Assert.Equal(HttpStatusCode.NoContent, updateRes.StatusCode);
 

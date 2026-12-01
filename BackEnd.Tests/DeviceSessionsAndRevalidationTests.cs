@@ -380,7 +380,7 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
     }
 
     [Fact]
-    public async Task DesactivarCuentaORevocarPermisosDeRancho_InvalidaSesionesDelUsuarioAfectado()
+    public async Task RevocarMembresiaLimitaElRanchoYPreservaLaSesionGlobal()
     {
         var adminSession = await LoginDeviceAsync(AdminEmail, InitialPassword, "farmbovi-admin-1", "Admin PC", "linux");
         var workerSession = await LoginDeviceAsync(WorkerEmail, InitialPassword, "farmbovi-worker-1", "Móvil Operador", "android");
@@ -392,39 +392,31 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync("/api/auth/session")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 
-        // 1. Admin revoca membresía del operador en Rancho A -> invalida sus sesiones inmediatamente
-        var delMemberRes = await adminClient.DeleteAsync($"/api/usuario-ranchos/{_workerMembershipId}");
+        // La baja se aplica en el servidor con el mismo JWT del operador.
+        var delMemberRes = await adminClient.ConditionalAsync(HttpMethod.Delete, $"/api/usuario-ranchos/{_workerMembershipId}", 1);
         Assert.Equal(HttpStatusCode.NoContent, delMemberRes.StatusCode);
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await workerClient.GetAsync("/api/auth/session")).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 
-        // 2. El operador inicia sesión de nuevo, luego el admin desactiva la cuenta completa -> revoca sesiones
-        // Re-asignar temporalmente para que el admin pueda gestionarlo y luego desactivar cuenta
-        var restoreRes = await adminClient.PostAsJsonAsync("/api/usuario-ranchos", new UsuarioRanchoCreateDto
-        {
-            IdUsuario = _workerId,
-            IdRancho = _ranchAId,
-            Rol = "Operador",
-            Estado = "Activo"
-        });
-        Assert.Equal(HttpStatusCode.Created, restoreRes.StatusCode);
+        // Reincorporar a un usuario histórico devuelve acceso al rancho en su sesión vigente.
+        var invitation = await adminClient.IssueInvitationAsync(_ranchAId, _workerId, "Operador");
+        using var restoreRes = await workerClient.AcceptInvitationAsync(invitation);
+        Assert.Equal(HttpStatusCode.OK, restoreRes.StatusCode);
 
-        var workerSession2 = await LoginDeviceAsync(WorkerEmail, InitialPassword, "farmbovi-worker-1", "Móvil Operador", "android");
-        using var workerClient2 = CreateClient(workerSession2.Token);
-        Assert.Equal(HttpStatusCode.OK, (await workerClient2.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync($"/api/sync/cambios?entidad=lots&idRancho={_ranchAId}")).StatusCode);
 
         var deactivateRes = await adminClient.PutAsJsonAsync($"/api/usuarios/{_workerId}", new UsuarioRequest(
             Nombre: "Operador Campo",
             Correo: WorkerEmail,
             Contrasena: null,
             Estado: "Inactivo"));
-        Assert.Equal(HttpStatusCode.NoContent, deactivateRes.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, deactivateRes.StatusCode);
 
-        Assert.Equal(HttpStatusCode.Unauthorized, (await workerClient2.GetAsync("/api/auth/session")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await workerClient.GetAsync("/api/auth/session")).StatusCode);
         using var anon = CreateClient();
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsJsonAsync("/api/auth/refresh", new RefreshSessionRequest(
-            RefreshToken: workerSession2.RefreshToken!))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await anon.PostAsJsonAsync("/api/auth/refresh", new RefreshSessionRequest(
+            RefreshToken: workerSession.RefreshToken!, IdDispositivo: "farmbovi-worker-1"))).StatusCode);
     }
 
     [Fact]

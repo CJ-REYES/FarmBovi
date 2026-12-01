@@ -120,7 +120,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
     const ops = await OutboxRepository.getByEntity('cattle', result.animal.id);
     expect(ops).toHaveLength(1);
     expect(ops[0].tipoOperacion).toBe('CREATE');
-    expect(ops[0].estado).toBe('pendiente');
+    expect(ops[0].estado).toBe('pending');
     expect(ops[0].payload).toMatchObject({
       idAnimal: result.animal.id,
       idRancho: RANCH_ID,
@@ -143,6 +143,31 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
     await expect(
       CattleService.create(makeInput({ arete: 'MX-778', idLote: OTHER_LOT_ID }))
     ).rejects.toThrow(CattleValidationError);
+  });
+
+  it('rechaza en la misma transacción dos altas concurrentes con el mismo arete', async () => {
+    const attempts = await Promise.allSettled([
+      CattleService.create(makeInput({ arete: ' 000MX-777 ' })),
+      CattleService.create(makeInput({ arete: '000mx-777' }))
+    ]);
+
+    const rejected = attempts.find((attempt) => attempt.status === 'rejected');
+    expect(rejected?.reason).toMatchObject({ fieldErrors: { arete: expect.stringContaining('no está disponible') } });
+    expect(await db.cattle.count()).toBe(1);
+    expect(await db.outbox.count()).toBe(1);
+  });
+
+  it('reserva globalmente el arete de un expediente dado de baja y conserva ceros iniciales', async () => {
+    const otherRanch = '99999999-9999-4999-8999-999999999999';
+    const ranch = (await db.ranches.get(RANCH_ID))!;
+    await db.ranches.put({ ...ranch, id: otherRanch, ranchId: otherRanch, remoteId: otherRanch });
+    const original = (await CattleService.create(makeInput({ arete: '000321' }))).animal;
+    await db.cattle.update(original.id, { serverVersion: 2, deletedAt: '2026-11-29T20:00:00Z', syncStatus: 'synced' });
+
+    await expect(CattleService.create(makeInput({ idRancho: otherRanch, idLote: null, arete: ' 000321 ' })))
+      .rejects.toMatchObject({ fieldErrors: { arete: expect.any(String) } });
+    const distinct = await CattleService.create(makeInput({ idRancho: otherRanch, idLote: null, arete: '321' }));
+    expect(distinct.animal.arete).toBe('321');
   });
 
   it('sincroniza un animal creado offline con POST /api/sync/operaciones respetando el contrato real sin duplicarlo', async () => {
@@ -401,7 +426,7 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
       idRancho: RANCH_ID,
       payload: { idAnimal: orphanId, arete: 'ORF-01' }
     });
-    await db.outbox.update(createOp.idOperacion, { estado: 'fallido', ultimoError: 'Arete duplicado' });
+    await db.outbox.update(createOp.idOperacion, { estado: 'failed', ultimoError: 'Arete duplicado' });
 
     await OutboxRepository.enqueue({
       entidad: 'cattle',

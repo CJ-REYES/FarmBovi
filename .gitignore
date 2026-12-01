@@ -2,6 +2,10 @@
 **/node_modules/
 **/dist/
 **/coverage/
+**/e2e-results/
+**/playwright-report/
+**/test-results/
+**/TestResults/
 **/.vite/
 **/dev-dist/
 *.tsbuildinfo
@@ -56,3 +60,6 @@ Thumbs.db
 .agents/
 .codex/
 .aws/
+
+# Private demo workspace
+**/.ganabivi-demo/

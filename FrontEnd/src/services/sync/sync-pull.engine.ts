@@ -1,8 +1,9 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { ApiError } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
-import { db } from '../../lib/database/db';
+import { DatabaseManager, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
+import { resolveEntitySyncStatusFromRemainingOps } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type {
   BaseLocalEntity,
@@ -10,9 +11,11 @@ import type {
   LocalOutboxQueue,
   LocalSyncCheckpoint,
   LocalSyncConflict,
-  SyncEntityName
+  SyncEntityName,
+  SyncErrorCategory
 } from '../../lib/database/schema';
 import type { SyncPullResponseDto, SyncRemoteChangeItemDto } from '../../types/sync-contracts';
+import { classifySyncError, computeBackoffWithJitterMs } from './sync-error-classifier';
 import { SyncHttpClient } from './sync-http.client';
 import { getSyncEntityTable, mapRemoteChangeToLocalEntity } from './sync-pull.mapper';
 
@@ -21,7 +24,9 @@ export type PullEntityStatus =
   | 'already_running'
   | 'offline'
   | 'auth_required'
+  | 'forbidden'
   | 'endpoint_not_configured'
+  | 'session_changed'
   | 'pagination_stalled'
   | 'transaction_failed';
 
@@ -32,12 +37,14 @@ export interface PullEntitySummary {
   pagesProcessed: number;
   appliedCount: number;
   deletedCount: number;
+  reconciledCount?: number;
   conflictCount: number;
   skippedPendingCount: number;
   retriesPerformed?: number;
   previousCursor: string | null;
   currentCursor: string | null;
   httpStatus?: number;
+  errorCategory?: SyncErrorCategory;
   errorMessage?: string;
 }
 
@@ -47,6 +54,7 @@ export interface PullOptions {
   maxPagesPerPass?: number;
   maxRetriesPerPage?: number;
   retryDelayMs?: number;
+  isSessionStillValid?: () => boolean;
 }
 
 /**
@@ -54,12 +62,15 @@ export interface PullOptions {
  * (`GET /api/sync/cambios`). Evita solicitudes 400 contra entidades aún no modeladas en Backend.
  */
 export const PULL_ENTITY_ORDER: readonly SyncEntityName[] = [
+  'ranches',
   'lots',
+  'pastures',
   'cattle',
   'genealogy',
   'reproductionRecords',
   'weighings',
   'healthRecords',
+  'treatments',
   'feedingRecords',
   'movements',
   'alerts'
@@ -75,10 +86,8 @@ function toRecordObject(value: unknown): Record<string, unknown> {
 }
 
 function isTransientPullError(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    return err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500;
-  }
-  return err instanceof Error && /network|fetch|timeout|conexión/i.test(err.message);
+  const policy = classifySyncError(err, { phase: 'pull' });
+  return policy.retryable;
 }
 
 function waitMs(ms: number): Promise<void> {
@@ -91,6 +100,7 @@ function waitMs(ms: number): Promise<void> {
 interface BatchApplyMetrics {
   appliedCount: number;
   deletedCount: number;
+  reconciledCount: number;
   conflictCount: number;
   skippedPendingCount: number;
   committedCheckpoint: LocalSyncCheckpoint;
@@ -125,21 +135,39 @@ export const SyncPullEngine = {
     ];
 
     // Se incluyen tablas padre para resolver referencias remoteId -> UUID local en modo lectura
+    if (params.entidad !== 'ranches') {
+      tables.push(db.ranches as unknown as Table<unknown, string>);
+    }
     if (params.entidad !== 'cattle') {
       tables.push(db.cattle as unknown as Table<unknown, string>);
     }
     if (params.entidad !== 'lots') {
       tables.push(db.lots as unknown as Table<unknown, string>);
     }
+    if (params.entidad === 'cattle' || params.entidad === 'movements') {
+      tables.push(db.pastures as unknown as Table<unknown, string>);
+    }
+    if (params.entidad !== 'healthRecords') {
+      tables.push(db.healthRecords as unknown as Table<unknown, string>);
+    }
+    if (params.entidad !== 'treatments') {
+      tables.push(db.treatments as unknown as Table<unknown, string>);
+    }
 
     return await db.transaction('rw', tables, async () => {
       let appliedCount = 0;
       let deletedCount = 0;
+      let reconciledCount = 0;
       let conflictCount = 0;
       let skippedPendingCount = 0;
 
       for (const change of params.response.cambios) {
         const existing = await this.findExistingLocalRecord(entityTable, change, params.entidad);
+        if (change.retiradoDelRancho &&
+            (!existing || existing.ranchId !== params.ranchId ||
+             Number(existing.serverVersion) > Number(change.versionServidor))) {
+          continue;
+        }
         const pendingOps = existing
           ? await this.findUnconfirmedOutboxOps(params.entidad, existing.id)
           : [];
@@ -154,6 +182,25 @@ export const SyncPullEngine = {
 
         const isRemoteDelete = change.eliminado === true || change.operacion === 'DELETE';
 
+        if (change.retiradoDelRancho && existing) {
+          if (hasPendingLocalChanges) {
+            for (const operation of pendingOps) {
+              await db.outbox.update(operation.idOperacion, {
+                estado: 'failed',
+                categoriaError: 'FORBIDDEN',
+                ultimoError: 'El expediente cambió de rancho. El cambio local se conserva en la cola.',
+                requiereIntervencion: true,
+                proximoIntento: null
+              });
+            }
+            await entityTable.update(existing.id, { scopeRemoved: true, syncStatus: 'error' });
+          } else {
+            await entityTable.delete(existing.id);
+          }
+          deletedCount++;
+          continue;
+        }
+
         if (hasPendingLocalChanges && existing) {
           const outcome = await this.handlePendingLocalCollision({
             entidad: params.entidad,
@@ -164,7 +211,14 @@ export const SyncPullEngine = {
             isRemoteDelete
           });
 
-          if (outcome === 'conflict_recorded') {
+          if (outcome === 'reconciled_by_operation_id') {
+            reconciledCount++;
+            if (isRemoteDelete) {
+              deletedCount++;
+            } else {
+              appliedCount++;
+            }
+          } else if (outcome === 'conflict_recorded') {
             conflictCount++;
           } else if (outcome === 'convergent_delete_confirmed') {
             deletedCount++;
@@ -188,18 +242,7 @@ export const SyncPullEngine = {
         }
 
         if (isRemoteDelete) {
-          if (existing) {
-            const tombstonePatch: Partial<BaseLocalEntity> = {
-              remoteId: change.remoteId,
-              deletedAt: existing.deletedAt || change.actualizadoEnServidor,
-              updatedAt: change.actualizadoEnServidor,
-              serverVersion: change.versionServidor,
-              syncStatus: 'synced'
-            };
-            await entityTable.update(
-              existing.id,
-              tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
-            );
+          if (await this.applyRemoteDelete(params.entidad, entityTable, change, existing)) {
             deletedCount++;
           }
           continue;
@@ -229,11 +272,36 @@ export const SyncPullEngine = {
       return {
         appliedCount,
         deletedCount,
+        reconciledCount,
         conflictCount,
         skippedPendingCount,
         committedCheckpoint: nextCheckpoint
       };
     });
+  },
+
+  async applyRemoteDelete(
+    entidad: SyncEntityName,
+    entityTable: Table<BaseLocalEntity, string>,
+    change: SyncRemoteChangeItemDto<Record<string, unknown>>,
+    existing?: BaseLocalEntity
+  ): Promise<boolean> {
+    if (entidad === 'movements' && change.datos && !change.retiradoDelRancho) {
+      const movement = await mapRemoteChangeToLocalEntity(entidad, change, existing);
+      await entityTable.put({ ...movement, deletedAt: change.actualizadoEnServidor });
+      return true;
+    }
+
+    if (!existing) return false;
+    const tombstonePatch: Partial<BaseLocalEntity> = {
+      remoteId: change.remoteId,
+      deletedAt: existing.deletedAt || change.actualizadoEnServidor,
+      updatedAt: change.actualizadoEnServidor,
+      serverVersion: change.versionServidor,
+      syncStatus: 'synced'
+    };
+    await entityTable.update(existing.id, tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>);
+    return true;
   },
 
   async findExistingLocalRecord(
@@ -276,15 +344,17 @@ export const SyncPullEngine = {
     const ops = await db.outbox
       .where('idEntidad')
       .equals(idEntidad)
-      .filter((op) => op.entidad === entidad && op.estado !== 'confirmado')
+      .filter((op) => op.entidad === entidad && op.estado !== 'confirmed')
       .toArray();
     return ops.sort((a, b) => a.fechaCreacion.localeCompare(b.fechaCreacion));
   },
 
   /**
-   * Protege registros con mutaciones locales pendientes:
-   * - Nunca sobrescribe los datos locales del usuario.
-   * - Si la versión o eliminación remota difiere de la base local, registra un conflicto persistente.
+   * Protege registros con mutaciones locales pendientes y reconcilia cambios propios:
+   * 1. Si `change.idOperacion` coincide con una operación local en Outbox, confirma esa operación
+   *    sin generar conflicto falso y sin sobrescribir modificaciones locales posteriores no confirmadas.
+   * 2. Nunca sobrescribe modificaciones locales pendientes de otro origen.
+   * 3. Si la versión o eliminación remota proviene de otro dispositivo y diverge, registra conflicto.
    */
   async handlePendingLocalCollision(params: {
     entidad: SyncEntityName;
@@ -293,28 +363,102 @@ export const SyncPullEngine = {
     pendingOps: LocalOutboxQueue[];
     change: SyncRemoteChangeItemDto<Record<string, unknown>>;
     isRemoteDelete: boolean;
-  }): Promise<'conflict_recorded' | 'convergent_delete_confirmed' | 'preserved_pending'> {
+  }): Promise<
+    | 'reconciled_by_operation_id'
+    | 'conflict_recorded'
+    | 'convergent_delete_confirmed'
+    | 'preserved_pending'
+  > {
     const { entidad, entityTable, existing, pendingOps, change, isRemoteDelete } = params;
     const headOp = pendingOps[0];
 
-    // Caso convergente: ambos dispositivos eliminaron el mismo registro
-    if (isRemoteDelete && (existing.deletedAt || headOp?.tipoOperacion === 'DELETE')) {
-      const tombstonePatch: Partial<BaseLocalEntity> = {
-        remoteId: change.remoteId,
-        deletedAt: existing.deletedAt || change.actualizadoEnServidor,
-        updatedAt: change.actualizadoEnServidor,
-        serverVersion: change.versionServidor,
-        syncStatus: 'synced'
-      };
-      await entityTable.update(
-        existing.id,
-        tombstonePatch as unknown as UpdateSpec<BaseLocalEntity>
+    // 1. Correlación exacta por `idOperacion`: este cambio remoto corresponde a nuestra propia operación local
+    const matchedLocalOp = change.idOperacion
+      ? pendingOps.find((op) => op.idOperacion === change.idOperacion)
+      : undefined;
+
+    if (matchedLocalOp) {
+      const now = new Date().toISOString();
+      await db.outbox.update(matchedLocalOp.idOperacion, {
+        estado: 'confirmed',
+        ultimoError: null,
+        proximoIntento: null,
+        ultimaReconciliacionEn: now
+      });
+
+      // Cerrar cualquier conflicto obsoleto vinculado a esa misma operación
+      const linkedConflicts = await db.syncConflicts
+        .where('idOperacion')
+        .equals(matchedLocalOp.idOperacion)
+        .toArray();
+      for (const c of linkedConflicts) {
+        if (c.estadoResolucion === 'pendiente') {
+          await db.syncConflicts.update(c.idConflicto, {
+            estadoResolucion: 'resuelto_servidor',
+            fechaResolucion: now,
+            notasResolucion: 'Reconciliado vía Pull: idOperacion confirmado por el servidor.'
+          });
+        }
+      }
+
+      const remainingOps = pendingOps.filter(
+        (op) => op.idOperacion !== matchedLocalOp.idOperacion
       );
+
+      // Encadenar versionBase en operaciones locales posteriores pendientes sobre el mismo registro
+      for (const sibling of remainingOps) {
+        const matchesChain =
+          (matchedLocalOp.versionBase === null && sibling.versionBase === null) ||
+          (matchedLocalOp.versionBase !== null &&
+            sibling.versionBase !== null &&
+            String(sibling.versionBase) === String(matchedLocalOp.versionBase));
+        if (
+          matchesChain &&
+          (sibling.estado === 'pending' ||
+            sibling.estado === 'retryable' ||
+            sibling.estado === 'unknown_result')
+        ) {
+          await db.outbox.update(sibling.idOperacion, {
+            versionBase: change.versionServidor
+          });
+        }
+      }
+
+      if (remainingOps.length === 0) {
+        if (isRemoteDelete) {
+          await this.applyRemoteDelete(entidad, entityTable, change, existing);
+        } else {
+          const mappedRecord = await mapRemoteChangeToLocalEntity(entidad, change, existing);
+          await entityTable.put({
+            ...mappedRecord,
+            syncStatus: 'synced'
+          });
+        }
+      } else {
+        // Hay modificaciones locales posteriores aún no enviadas: NO sobrescribir sus campos;
+        // actualizar únicamente metadatos de versión y remoteId.
+        const metadataPatch: Partial<BaseLocalEntity> = {
+          remoteId: change.remoteId,
+          serverVersion: change.versionServidor,
+          syncStatus: resolveEntitySyncStatusFromRemainingOps(remainingOps)
+        };
+        await entityTable.update(
+          existing.id,
+          metadataPatch as unknown as UpdateSpec<BaseLocalEntity>
+        );
+      }
+
+      return 'reconciled_by_operation_id';
+    }
+
+    // 2. Caso convergente: ambos dispositivos eliminaron el mismo registro
+    if (isRemoteDelete && (existing.deletedAt || headOp?.tipoOperacion === 'DELETE')) {
+      await this.applyRemoteDelete(entidad, entityTable, change, existing);
 
       for (const op of pendingOps) {
         if (op.tipoOperacion === 'DELETE') {
           await db.outbox.update(op.idOperacion, {
-            estado: 'confirmado',
+            estado: 'confirmed',
             ultimoError: null,
             proximoIntento: null
           });
@@ -348,7 +492,7 @@ export const SyncPullEngine = {
       return 'preserved_pending';
     }
 
-    // Divergencia real: conservar ambas versiones (local intacta + remota en syncConflicts)
+    // 3. Divergencia real (otro dispositivo modificó el registro): conservar ambas versiones
     const now = new Date().toISOString();
     const conflictType: ConflictType = isRemoteDelete
       ? 'DELETED_ON_SERVER'
@@ -375,7 +519,7 @@ export const SyncPullEngine = {
       tipoOperacion: existing.deletedAt ? 'DELETE' : 'UPDATE',
       versionBase: baseVersion,
       payload: existing,
-      estado: 'conflicto',
+      estado: 'conflict',
       fechaCreacion: now,
       intentos: 0,
       ultimoError: conflictMessage,
@@ -384,7 +528,7 @@ export const SyncPullEngine = {
 
     if (headOp) {
       await db.outbox.update(headOp.idOperacion, {
-        estado: 'conflicto',
+        estado: 'conflict',
         ultimoError: conflictMessage,
         proximoIntento: null
       });
@@ -401,7 +545,7 @@ export const SyncPullEngine = {
       entidad,
       idEntidad: existing.id,
       remoteId: change.remoteId,
-      operacionLocal: { ...syntheticOperation, estado: 'conflicto', ultimoError: conflictMessage },
+      operacionLocal: { ...syntheticOperation, estado: 'conflict', ultimoError: conflictMessage },
       datosLocales: toRecordObject(headOp?.payload ?? existing),
       versionBase: baseVersion,
       estadoServidor: isRemoteDelete
@@ -427,7 +571,9 @@ export const SyncPullEngine = {
     entidad: SyncEntityName,
     options: PullOptions = {}
   ): Promise<PullEntitySummary> {
-    const initialCheckpoint = await CheckpointRepository.getByEntity(entidad);
+    const isDatabaseCurrent = DatabaseManager.captureContext();
+    const isCurrent = () => isDatabaseCurrent() && (options.isSessionStillValid?.() ?? true);
+    const initialCheckpoint = isCurrent() ? await CheckpointRepository.getByEntity(entidad) : undefined;
     const previousCursor = CheckpointRepository.extractCursorForRanch(
       initialCheckpoint,
       options.ranchId
@@ -440,6 +586,7 @@ export const SyncPullEngine = {
       pagesProcessed: 0,
       appliedCount: 0,
       deletedCount: 0,
+      reconciledCount: 0,
       conflictCount: 0,
       skippedPendingCount: 0,
       retriesPerformed: 0,
@@ -447,6 +594,8 @@ export const SyncPullEngine = {
       currentCursor: previousCursor
     };
 
+    const stopForAccountChange = () => ({ ...summary, status: 'session_changed' as const });
+    if (!isCurrent()) return stopForAccountChange();
     if (inFlightPullEntities.has(entidad)) {
       summary.status = 'already_running';
       return summary;
@@ -486,6 +635,7 @@ export const SyncPullEngine = {
         let attempt = 0;
 
         while (response === null) {
+          if (!isCurrent()) return stopForAccountChange();
           try {
             response = await SyncHttpClient.fetchChanges<Record<string, unknown>>({
               entidad,
@@ -494,8 +644,11 @@ export const SyncPullEngine = {
               ranchId: options.ranchId
             });
           } catch (fetchErr) {
+            if (!isCurrent()) return stopForAccountChange();
+            const policy = classifySyncError(fetchErr, { phase: 'pull' });
             const canRetry =
               attempt < maxRetriesPerPage &&
+              policy.retryable &&
               isTransientPullError(fetchErr) &&
               (typeof navigator === 'undefined' || navigator.onLine);
 
@@ -505,15 +658,19 @@ export const SyncPullEngine = {
 
             attempt++;
             summary.retriesPerformed = (summary.retriesPerformed ?? 0) + 1;
-            const retryAfter =
-              fetchErr instanceof ApiError && fetchErr.retryAfterMs && fetchErr.retryAfterMs > 0
-                ? Math.min(fetchErr.retryAfterMs, 5000)
-                : baseRetryDelayMs * Math.pow(2, attempt - 1);
-            await waitMs(retryAfter);
+            const retryDelayMs = computeBackoffWithJitterMs({
+              attempt: attempt - 1,
+              baseMs: baseRetryDelayMs,
+              maxMs: 5_000,
+              retryAfterMs: policy.retryAfterMs,
+              maxRetryAfterMs: 5_000
+            });
+            await waitMs(retryDelayMs);
           }
         }
 
         // 2. Aplicar cambios y actualizar checkpoint por rancho en la misma transacción Dexie
+        if (!isCurrent()) return stopForAccountChange();
         const batchMetrics = await this.applyBatchAtomically({
           entidad,
           ranchId: options.ranchId,
@@ -521,9 +678,11 @@ export const SyncPullEngine = {
           currentCheckpoint: activeCheckpoint
         });
 
+        if (!isCurrent()) return stopForAccountChange();
         summary.pagesProcessed++;
         summary.appliedCount += batchMetrics.appliedCount;
         summary.deletedCount += batchMetrics.deletedCount;
+        summary.reconciledCount = (summary.reconciledCount ?? 0) + batchMetrics.reconciledCount;
         summary.conflictCount += batchMetrics.conflictCount;
         summary.skippedPendingCount += batchMetrics.skippedPendingCount;
 
@@ -557,35 +716,57 @@ export const SyncPullEngine = {
 
       return summary;
     } catch (err) {
+      if (!isCurrent()) return stopForAccountChange();
       // Si la transacción o la red falló, activeCheckpoint conserva el último cursor comprometido
       const persistedAfterFailure = await CheckpointRepository.getByEntity(entidad);
+      if (!isCurrent()) return stopForAccountChange();
       summary.currentCursor =
         CheckpointRepository.extractCursorForRanch(persistedAfterFailure, options.ranchId) ??
         previousCursor;
 
+      const policy = classifySyncError(err, { phase: 'pull' });
       const message =
         err instanceof Error ? err.message : 'Error al procesar lote incremental.';
       summary.errorMessage = message;
+      summary.errorCategory = policy.category;
 
       if (err instanceof ApiError) {
         summary.httpStatus = err.status;
-        if (err.status === 401) {
+        if (policy.category === 'AUTH_EXPIRED' || err.status === 401) {
           summary.status = 'auth_required';
           await SyncMetadataRepository.recordError(entidad, {
             phase: 'pull',
             message:
               'Sesión expirada (401). Inicia sesión nuevamente para descargar cambios.',
             code: 401,
+            category: 'AUTH_EXPIRED',
             ranchId: options.ranchId
           });
           return summary;
         }
-        if (err.status === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        if (policy.category === 'FORBIDDEN' || err.status === 403) {
+          summary.status = 'forbidden';
+          await SyncMetadataRepository.recordError(entidad, {
+            phase: 'pull',
+            message:
+              message ||
+              'Permisos insuficientes sobre el rancho (403). Tus datos locales permanecen intactos.',
+            code: 403,
+            category: 'FORBIDDEN',
+            ranchId: options.ranchId
+          });
+          return summary;
+        }
+        if (
+          (policy.category === 'NETWORK_ERROR' && err.status === 0) ||
+          (typeof navigator !== 'undefined' && !navigator.onLine)
+        ) {
           summary.status = 'offline';
           await SyncMetadataRepository.recordError(entidad, {
             phase: 'pull',
             message: 'Conexión perdida durante la descarga incremental.',
             code: 0,
+            category: 'NETWORK_ERROR',
             ranchId: options.ranchId
           });
           return summary;
@@ -595,6 +776,7 @@ export const SyncPullEngine = {
           phase: 'pull',
           message,
           code: err.status,
+          category: policy.category,
           ranchId: options.ranchId
         });
         return summary;
@@ -606,6 +788,7 @@ export const SyncPullEngine = {
           phase: 'pull',
           message: 'Conexión perdida durante la descarga incremental.',
           code: 0,
+          category: 'NETWORK_ERROR',
           ranchId: options.ranchId
         });
         return summary;
@@ -615,6 +798,7 @@ export const SyncPullEngine = {
       await SyncMetadataRepository.recordError(entidad, {
         phase: 'pull',
         message,
+        category: policy.category,
         ranchId: options.ranchId
       });
       return summary;
@@ -627,13 +811,17 @@ export const SyncPullEngine = {
    * Ejecuta la descarga incremental en orden topológico (catálogos padre antes que hijos).
    */
   async pullAllEntities(options: PullOptions = {}): Promise<PullEntitySummary[]> {
+    const isDatabaseCurrent = DatabaseManager.captureContext();
     const results: PullEntitySummary[] = [];
     for (const entidad of PULL_ENTITY_ORDER) {
+      if (!isDatabaseCurrent()) break;
       const entityResult = await this.pullEntity(entidad, options);
       results.push(entityResult);
       if (
+        entityResult.status === 'session_changed' ||
         entityResult.status === 'offline' ||
         entityResult.status === 'auth_required' ||
+        entityResult.status === 'forbidden' ||
         entityResult.status === 'endpoint_not_configured' ||
         (entityResult.status === 'transaction_failed' &&
           (entityResult.httpStatus === 401 ||

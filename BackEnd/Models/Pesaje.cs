@@ -10,14 +10,23 @@ namespace FarmBovi.Api.Models;
 [Table("Pesaje")]
 public sealed class Pesaje
 {
+    public const string OrigenManual = "manual";
+    public const string OrigenBoviScale = "boviscale_ia";
+    public const string OrigenHistorico = "historico_sin_verificar";
+
+    public static bool TieneIndiciosHistoricosBoviScale(string? fuente, string? observaciones) =>
+        fuente?.TrimStart().StartsWith("BoviScale", StringComparison.OrdinalIgnoreCase) == true ||
+        observaciones?.TrimStart().StartsWith("Validado BoviScale IA", StringComparison.OrdinalIgnoreCase) == true;
+
     [Key]
     public Guid IdPesaje { get; set; } = Guid.NewGuid();
 
     [Required]
     public Guid IdAnimal { get; set; }
 
-    [Required]
-    public decimal PesoRealKg { get; set; }
+    public decimal? PesoRealKg { get; set; }
+    public decimal? PesoEstimadoKg { get; set; }
+    public decimal? PesoOrigenNoConfirmadoKg { get; set; }
 
     [Required]
     public DateTime Fecha { get; set; }
@@ -35,7 +44,7 @@ public sealed class Pesaje
 
     [Required]
     [MaxLength(30)]
-    public string OrigenPesaje { get; set; } = "manual";
+    public string OrigenPesaje { get; set; } = OrigenManual;
 
     /// <summary>
     /// Identificador único de solicitud para garantizar idempotencia en integraciones (ej. BoviScale IA).
@@ -64,6 +73,9 @@ public sealed class Pesaje
 
     [Required]
     public DateTime CreadoEn { get; set; } = DateTime.UtcNow;
+
+    [Required]
+    public DateTime ActualizadoEn { get; set; } = DateTime.UtcNow;
 
     [Required]
     public long VersionRegistro { get; set; } = 1;

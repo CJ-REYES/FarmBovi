@@ -127,9 +127,9 @@ describe('FE-03 — Flujo Offline-First completo (IndexedDB, Outbox, Recarga y R
             entidad: body.entidad,
             idRegistro: body.idRegistro,
             operacion: 'Crear',
-            versionResultante: 1,
+            version: 1,
             idCambio: crypto.randomUUID(),
-            aplicadoEn: new Date().toISOString(),
+            ocurrioEn: new Date().toISOString(),
             duplicadoIgnorado: false
           }),
           { status: 201, headers: { 'Content-Type': 'application/json' } }
@@ -223,7 +223,7 @@ describe('FE-03 — Flujo Offline-First completo (IndexedDB, Outbox, Recarga y R
       );
       expect(op.idDispositivo).toBeTruthy();
       expect(op.idRancho).toBe(RANCH_ID);
-      expect(op.estado).toBe('pendiente');
+      expect(op.estado).toBe('pending');
       expect(op.fechaCreacion).toBeTruthy();
       expect(op.payload).toBeTruthy();
     }
@@ -383,13 +383,13 @@ describe('FE-03 — Flujo Offline-First completo (IndexedDB, Outbox, Recarga y R
     );
     expect(new Set(ops.map((op) => op.idOperacion)).size).toBe(ops.length);
 
-    // Simular cierre abrupto con una operación atascada en 'en_proceso' y confirmar recuperación
+    // Simular cierre abrupto con una operación atascada en 'processing' antes de enviarse y confirmar recuperación
     const treatmentOp = ops.find((op) => op.entidad === 'treatments')!;
-    await db.outbox.update(treatmentOp.idOperacion, { estado: 'en_proceso' });
+    await db.outbox.update(treatmentOp.idOperacion, { estado: 'processing' });
     const recoveredCount = await OutboxRepository.recoverInterruptedOperations(new Set());
     expect(recoveredCount).toBe(1);
     const recoveredOp = await OutboxRepository.getByOperationId(treatmentOp.idOperacion);
-    expect(recoveredOp?.estado).toBe('pendiente');
+    expect(recoveredOp?.estado).toBe('pending');
 
     // Regresión BUG #1: confirmar una operación de `treatments` debe actualizar `db.treatments.syncStatus`
     await OutboxRepository.markConfirmed({

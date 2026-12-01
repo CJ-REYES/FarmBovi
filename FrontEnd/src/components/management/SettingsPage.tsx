@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Settings,
+  ShieldCheck,
   X
 } from 'lucide-react';
 import { useSharedCattle } from '../../hooks/useCattle';
@@ -20,9 +21,11 @@ import type { LocalRanch } from '../../lib/database/schema';
 import { RanchService } from '../../services/ranch.service';
 import OfflineUnlockSetupCard from '../auth/OfflineUnlockSetupCard';
 import PwaInstallCard from '../pwa/PwaInstallCard';
+import PermissionsAndCapabilitiesPanel from '../settings/PermissionsAndCapabilitiesPanel';
+import RecordSyncBadge from '../shared/RecordSyncBadge';
 import SyncStatusPanel from '../shared/SyncStatusPanel';
 
-type SettingsTab = 'rancho' | 'sincronizacion' | 'pwa' | 'seguridad-offline';
+type SettingsTab = 'rancho' | 'sincronizacion' | 'pwa' | 'seguridad-offline' | 'permisos';
 
 export default function SettingsPage() {
   const [searchParams] = useSearchParams();
@@ -35,6 +38,7 @@ export default function SettingsPage() {
     if (param === 'sincronizacion') return 'sincronizacion';
     if (param === 'pwa' || param === 'instalar') return 'pwa';
     if (param === 'seguridad-offline' || param === 'offline') return 'seguridad-offline';
+    if (param === 'permisos' || param === 'dispositivo') return 'permisos';
     return 'rancho';
   });
 
@@ -164,6 +168,17 @@ export default function SettingsPage() {
             }`}
           >
             <Lock size={16} /> Acceso Offline (Passkey / PIN)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('permisos')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${
+              activeTab === 'permisos'
+                ? 'bg-surface-secondary text-brand-primary'
+                : 'text-brand-slate hover:bg-surface-secondary/50'
+            }`}
+          >
+            <ShieldCheck size={16} /> Permisos y Dispositivo
           </button>
           <button
             type="button"
@@ -350,9 +365,7 @@ export default function SettingsPage() {
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-status-success/15 text-status-success">
                               {r.estado || 'Activo'}
                             </span>
-                            <span className="text-[10px] font-semibold text-brand-slate/55">
-                              {r.syncStatus === 'synced' ? 'Sincronizado' : 'Pendiente sync'}
-                            </span>
+                            <RecordSyncBadge syncStatus={r.syncStatus} />
                           </div>
                         </div>
                         <button
@@ -373,6 +386,8 @@ export default function SettingsPage() {
             <SyncStatusPanel />
           ) : activeTab === 'seguridad-offline' ? (
             <OfflineUnlockSetupCard />
+          ) : activeTab === 'permisos' ? (
+            <PermissionsAndCapabilitiesPanel />
           ) : (
             <div className="space-y-4">
               <PwaInstallCard variant="card" />

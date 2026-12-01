@@ -61,6 +61,11 @@ Todos los endpoints bajo `/api/sync` requieren `Authorization: Bearer <JWT>`:
   - `VersionRegistro` está configurado con `.IsConcurrencyToken()` en `FarmDbContext`.
   - En conflictos de versión, la transacción hace rollback sin escribir en `CambioServidor`, reconstruye los cambios ocurridos desde `versionBase` consultando el historial de `CambioServidor` (`Antes` vs estado actual) y devuelve `versionServidor`, `camposModificados` (con soporte para objetos JSON anidados y arreglos) y `estadoServidor` completo.
 
+- **Consulta individual para reconciliación (`GET /api/sync/operaciones/{idOperacion}`):**
+  - Valida JWT, formato GUID no vacío y membresía activa en el rancho propietario (`403` si pertenece a otro rancho).
+  - Devuelve `200 OK` con `EstadoOperacionSyncResponse` (`estado: "applied"`, `aplicada: true`, `entidad`, `idRegistro`, `operacion`, `version`, `idCambio`, `idRancho`, `idDispositivo`, `aplicadoEn`, `eliminado`, `datos`, `consultadoEn`).
+  - Si la operación nunca fue confirmada en `RegistroSyncServidor`, devuelve `404 Not Found` con cuerpo estructurado (`estado: "not_found"`, `aplicada: false`, `idOperacion`, `consultadoEn`) para habilitar reenvío seguro sin duplicados.
+
 ## 3. Actualizaciones Parciales (Lista Blanca)
 
 `ApplyPartialUpdate()` utiliza una lista blanca explícita (`AllowedUpdateProperties`) por entidad (`Animal`, `Lote`, `Rancho`, `EventoSanitario`, `Tratamiento`, `Recordatorio`, `Alimentacion`, `MovimientoAnimal`), bloqueando la modificación de claves primarias, `IdRancho`, `IdAutor`, `CreadoEn`, `VersionRegistro` y `EliminadoEn`.
