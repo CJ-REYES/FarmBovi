@@ -97,7 +97,7 @@ function mapEstimationApiError(err: unknown): {
     const status = err.status;
     if (err.errorCode === 'BOVISCALE_PROVIDER_NOT_CONFIGURED') {
       return {
-        message: 'BoviScale no está configurado en el servidor. El administrador debe revisar la configuración del proveedor.',
+        message: 'El administrador debe revisar la configuración del proveedor BoviScale antes de reintentar.',
         httpStatus: status,
         retryable: false
       };
