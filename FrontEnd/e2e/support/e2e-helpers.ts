@@ -204,6 +204,7 @@ export async function readUserIndexedDb(
   alerts: Array<Record<string, unknown>>;
   outbox: Array<Record<string, unknown>>;
   syncConflicts: Array<Record<string, unknown>>;
+  syncCheckpoints: Array<Record<string, unknown>>;
 }> {
   const safeId = userId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   const candidateNames = [`FarmBoviLocalDB_${safeId}`, 'FarmBoviLocalDB'];
@@ -235,19 +236,20 @@ export async function readUserIndexedDb(
 
     const db = await openDb();
     try {
-      const [cattle, lots, media, weighings, alerts, outbox, syncConflicts] = await Promise.all([
+      const [cattle, lots, media, weighings, alerts, outbox, syncConflicts, syncCheckpoints] = await Promise.all([
         readStore(db, 'cattle'),
         readStore(db, 'lots'),
         readStore(db, 'media'),
         readStore(db, 'weighings'),
         readStore(db, 'alerts'),
         readStore(db, 'outbox'),
-        readStore(db, 'syncConflicts')
+        readStore(db, 'syncConflicts'),
+        readStore(db, 'syncCheckpoints')
       ]);
       const storedMedia = media.map(({ blobData, ...row }) => ({
         ...row, blobBytes: blobData instanceof Blob ? blobData.size : null
       }));
-      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, outbox, syncConflicts };
+      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, outbox, syncConflicts, syncCheckpoints };
     } finally {
       db.close();
     }

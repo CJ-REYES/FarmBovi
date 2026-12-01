@@ -101,6 +101,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       expect(pendingPhoto).toMatchObject({ _ganabiviEncrypted: { version: 1 } });
       const pendingUpload = beforePhotoUpdate.outbox.find((row) => row.idEntidad === pendingPhoto?.id);
       expect(pendingUpload).toMatchObject({ entidad: 'media' });
+      expect(beforePhotoUpdate.syncCheckpoints.length).toBeGreaterThan(0);
 
       // Cerrar toast transitorio de reconexión si sigue visible
       const closeReconnectedBtn = page.getByRole('button', { name: /Cerrar aviso de reconexión/i });
@@ -165,6 +166,10 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       // Verificar que el registro sobrevivió en IndexedDB tras la actualización + recarga del SW y existe en MariaDB
       const postUpdateSnap = await readUserIndexedDb(page, account.idUsuario);
       expect(postUpdateSnap.cattle.some((c) => c.id === animalId)).toBe(true);
+      expect(postUpdateSnap.dbName).toBe(beforePhotoUpdate.dbName);
+      expect(postUpdateSnap.syncCheckpoints.map(({ entidad }) => entidad)).toEqual(
+        expect.arrayContaining(beforePhotoUpdate.syncCheckpoints.map(({ entidad }) => entidad))
+      );
       expect(postUpdateSnap.media.find((row) => row.id === pendingPhoto?.id)).toMatchObject({
         _ganabiviEncrypted: pendingPhoto?._ganabiviEncrypted
       });
