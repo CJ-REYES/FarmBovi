@@ -61,8 +61,9 @@ CONFIG
 
 "$nginx_bin" -p "$work_dir/" -c "$work_dir/nginx.conf" -t
 
-# Un upstream desechable registra los bytes y permite comprobar los encabezados de proxy.
-node --input-type=module - "$upstream_port" <<'JS' &
+# Sin API real, un upstream desechable devuelve los encabezados recibidos y el tamaño.
+if [[ -z ${GANABIVI_TEST_API_PROBE:-} ]]; then
+    node --input-type=module - "$upstream_port" <<'JS' &
 import { createServer } from 'node:http';
 createServer((request, response) => {
   let size = 0;
@@ -74,7 +75,8 @@ createServer((request, response) => {
   });
 }).listen(Number(process.argv[2]), '127.0.0.1');
 JS
-upstream_pid=$!
+    upstream_pid=$!
+fi
 curl --silent --fail --max-time 5 --retry 5 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$upstream_port/health" >/dev/null
 "$nginx_bin" -p "$work_dir/" -c "$work_dir/nginx.conf" -g 'daemon off;' &
 nginx_pid=$!
@@ -139,6 +141,15 @@ for route in /assets/no-existe.js /uploads/foto.jpg /private/foto.jpg /App_Data/
     check_security_headers
     assert_header Cache-Control 'no-store'
 done
+
+if [[ -n ${GANABIVI_TEST_API_PROBE:-} ]]; then
+    request 200 "$base_url/health"
+    check_security_headers
+    assert_header Cache-Control 'no-store'
+    bash "$GANABIVI_TEST_API_PROBE" --nginx-probe "$base_url" "$work_dir/cert.pem"
+    printf 'Verificación HTTPS con la API de GanaBivi aprobada.\n'
+    exit 0
+fi
 
 request 200 "$base_url/health" -H 'X-Forwarded-For: 198.51.100.12'
 check_security_headers

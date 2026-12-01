@@ -84,6 +84,24 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         timeout: 20_000
       });
 
+      // Conservar un adjunto cifrado y su operación sin confirmar durante el reemplazo del SW.
+      const photoRoute = '**/api/media/archivos';
+      const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      await page.route(photoRoute, async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        await route.fulfill({ status: 503, headers: { 'Retry-After': '2' }, json: { title: 'Servicio temporalmente no disponible' } });
+      });
+      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(areteSw);
+      await page.locator('#boviscale-file-input').setInputFiles({ name: 'actualizacion.png', mimeType: 'image/png', buffer: photo });
+      await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
+      await expect(page.getByRole('button', { name: 'Eliminar fotografía actualizacion.png' })).toBeVisible();
+      const beforePhotoUpdate = await readUserIndexedDb(page, account.idUsuario);
+      const pendingPhoto = beforePhotoUpdate.media.find((row) => row.cattleId === animalId);
+      expect(pendingPhoto).toMatchObject({ _ganabiviEncrypted: { version: 1 } });
+      const pendingUpload = beforePhotoUpdate.outbox.find((row) => row.idEntidad === pendingPhoto?.id);
+      expect(pendingUpload).toMatchObject({ entidad: 'media' });
+
       // Cerrar toast transitorio de reconexión si sigue visible
       const closeReconnectedBtn = page.getByRole('button', { name: /Cerrar aviso de reconexión/i });
       if (await closeReconnectedBtn.isVisible()) {
@@ -147,6 +165,21 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       // Verificar que el registro sobrevivió en IndexedDB tras la actualización + recarga del SW y existe en MariaDB
       const postUpdateSnap = await readUserIndexedDb(page, account.idUsuario);
       expect(postUpdateSnap.cattle.some((c) => c.id === animalId)).toBe(true);
+      expect(postUpdateSnap.media.find((row) => row.id === pendingPhoto?.id)).toMatchObject({
+        _ganabiviEncrypted: pendingPhoto?._ganabiviEncrypted
+      });
+      expect(postUpdateSnap.outbox.find((row) => row.idOperacion === pendingUpload?.idOperacion)).toMatchObject({
+        entidad: 'media',
+        idEntidad: pendingPhoto?.id
+      });
+      await page.unroute(photoRoute);
+      await triggerManualSyncUi(page);
+      await waitForZeroPendingOutbox(page, account.idUsuario);
+      const storedPhoto = await request.get(`${E2E_API_URL}/api/media/archivos/${pendingPhoto?.id}/contenido`, {
+        headers: { Authorization: `Bearer ${account.token}` }
+      });
+      expect(storedPhoto.status()).toBe(200);
+      expect(await storedPhoto.body()).toEqual(photo);
       await page.getByRole('link', { name: 'Bovinos' }).click();
       await expect(page.getByText(areteSw)).toBeVisible();
       const serverAnimals = await fetchServerAnimals(request, account.token);
