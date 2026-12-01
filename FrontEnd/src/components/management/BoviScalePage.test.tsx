@@ -301,6 +301,12 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (url.includes('/api/media/archivos') && init?.method === 'POST') {
         const fd = init.body as FormData;
         const idArchivo = String(fd.get('idArchivo'));
@@ -424,6 +430,12 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     let estimateAttempt = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (url.includes('/api/media/archivos') && init?.method === 'POST') {
         const fd = init.body as FormData;
         const idArchivo = String(fd.get('idArchivo'));
@@ -553,6 +565,12 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     const now = new Date().toISOString();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/boviscale/capabilities')) {
+        return new Response(JSON.stringify({ requestTimeoutMs: 75000, maxPhotoBytes: 8 * 1024 * 1024 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (url.includes('/api/media/archivos') && init?.method === 'POST') {
         const fd = init.body as FormData;
         const idArchivo = String(fd.get('idArchivo'));

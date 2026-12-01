@@ -53,14 +53,24 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         await SeedDomainAsync(_factory);
     }
 
-    private WebApplicationFactory<Program> ConfigureFactory(FarmBoviApiFactory factory) =>
+    private WebApplicationFactory<Program> ConfigureFactory(
+        FarmBoviApiFactory factory,
+        bool useBoviScaleIaContract = false) =>
         factory.WithWebHostBuilder(builder =>
         {
-            builder.UseSetting("BoviScale:BaseUrl", InternalPythonUrl);
-            builder.UseSetting("BoviScale:AnalyzeEndpoint", "/api/v1/estimate-weight");
-            builder.UseSetting("BoviScale:ApiKeyHeaderName", "X-Api-Key");
+            builder.UseSetting(
+                "BoviScale:BaseUrl",
+                useBoviScaleIaContract ? "https://boviscale-ia-test.local" : InternalPythonUrl);
+            builder.UseSetting(
+                "BoviScale:AnalyzeEndpoint",
+                useBoviScaleIaContract ? "/api/predict" : "/api/v1/estimate-weight");
+            builder.UseSetting(
+                "BoviScale:ApiKeyHeaderName",
+                useBoviScaleIaContract ? "Authorization" : "X-Api-Key");
+            builder.UseSetting("BoviScale:ApiKeyScheme", useBoviScaleIaContract ? "Bearer" : string.Empty);
+            builder.UseSetting("BoviScale:ApiContract", useBoviScaleIaContract ? "boviscale-ia" : "legacy");
             builder.UseSetting("BoviScale:ApiKey", InternalPythonApiKey);
-            builder.UseSetting("BoviScale:TimeoutSeconds", "2");
+            builder.UseSetting("BoviScale:TimeoutSeconds", useBoviScaleIaContract ? "60" : "2");
             builder.UseSetting("BoviScale:MinValidWeightKg", "15");
             builder.UseSetting("BoviScale:MaxValidWeightKg", "2000");
             builder.UseSetting("BoviScale:AllowedWeightUnit", "kg");
@@ -187,6 +197,31 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         return u;
     }
 
+    [Fact]
+    public async Task CapacidadesDeCliente_ExponeLimitesSegunPerfilSinSecretos()
+    {
+        using var legacyClient = Client(_userA);
+        using var legacyResponse = await legacyClient.GetAsync("/api/boviscale/capabilities");
+        Assert.True(legacyResponse.StatusCode == HttpStatusCode.OK,
+            $"{legacyResponse.StatusCode}: {await legacyResponse.Content.ReadAsStringAsync()}");
+        var legacy = await legacyResponse.Content.ReadFromJsonAsync<BoviScaleClientCapabilitiesDto>();
+        Assert.Equal(40_000, legacy!.RequestTimeoutMs);
+        Assert.Null(legacy.MaxPhotoBytes);
+
+        using var iaBaseFactory = new FarmBoviApiFactory();
+        using var iaFactory = ConfigureFactory(iaBaseFactory, useBoviScaleIaContract: true);
+        await SeedDomainAsync(iaFactory);
+        using var iaClient = Client(_userA, iaFactory);
+        using var iaResponse = await iaClient.GetAsync("/api/boviscale/capabilities");
+        Assert.Equal(HttpStatusCode.OK, iaResponse.StatusCode);
+        var ia = await iaResponse.Content.ReadFromJsonAsync<BoviScaleClientCapabilitiesDto>();
+        Assert.Equal(75_000, ia!.RequestTimeoutMs);
+        Assert.Equal(BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes, ia.MaxPhotoBytes);
+        var responseBody = await iaResponse.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(InternalPythonApiKey, responseBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(InternalPythonUrl, responseBody, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static HttpResponseMessage JsonResponse(HttpStatusCode status, object payload) =>
         new(status)
         {
@@ -207,7 +242,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         {
             capturedReq = req;
             capturedBody = await req.Content!.ReadAsStringAsync();
-            return JsonResponse(HttpStatusCode.OK, new
+            var response = JsonResponse(HttpStatusCode.OK, new
             {
                 request_id = requestId,
                 animal_id = _animalA1,
@@ -219,6 +254,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
                 processing_time_ms = 1140,
                 notes = "Postura lateral correcta"
             });
+            response.Headers.Add("X-BoviScale-Model-Version", "cabecera-ajena-al-contrato-legado");
+            return response;
         };
 
         var clientA = Client(_userA);
@@ -285,6 +322,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             Assert.Equal(_animalA1, saved.IdAnimal);
             Assert.Equal(_mediaA1, saved.IdArchivoMultimedia);
             Assert.Equal(482.5m, saved.PesoEstimadoKg);
+            Assert.Equal("boviscale-v1.2.0", saved.VersionModelo);
             Assert.Null(saved.PesoRealKg);
             Assert.Null(saved.PesoOrigenNoConfirmadoKg);
             Assert.Equal("boviscale_ia", saved.OrigenPesaje);
@@ -315,6 +353,172 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.DoesNotContain(InternalPythonApiKey, allLogs);
     }
 
+    [Theory]
+    [InlineData("field-bandas-v1", "otra-version", "field-bandas-v1")]
+    [InlineData(null, null, null)]
+    public async Task BoviScaleIa_FotoPrivadaJsonRespuestaExpedientePullYReintentoTrasRespuestaPerdidaSonIdempotentes(
+        string? headerVersion, string? bodyVersion, string? expectedVersion)
+    {
+        using var iaBaseFactory = new FarmBoviApiFactory();
+        using var iaFactory = ConfigureFactory(iaBaseFactory, useBoviScaleIaContract: true);
+        await SeedDomainAsync(iaFactory);
+        _pythonHandler.Reset();
+
+        var requestId = Guid.NewGuid();
+        var providerCalls = 0;
+        string? bodySentToProvider = null;
+        HttpRequestMessage? providerRequest = null;
+        _pythonHandler.Handler = async (request, ct) =>
+        {
+            providerCalls++;
+            providerRequest = request;
+            bodySentToProvider = await request.Content!.ReadAsStringAsync(ct);
+            var payload = new Dictionary<string, object> { ["estimated_weight_kg"] = 476.3m };
+            if (bodyVersion is not null)
+                payload["model_version"] = bodyVersion;
+            var response = JsonResponse(HttpStatusCode.OK, payload);
+            if (headerVersion is not null)
+                response.Headers.Add("X-BoviScale-Model-Version", headerVersion);
+            return response;
+        };
+
+        using var client = Client(_userA, iaFactory);
+        var requestBody = new
+        {
+            idSolicitud = requestId,
+            idAnimal = _animalA1,
+            idRancho = _ranchA,
+            idArchivo = _mediaA1
+        };
+
+        // El archivo existe solo en el almacenamiento privado; el backend lo valida y lo lee.
+        using (var firstResponse = await client.PostAsJsonAsync("/api/boviscale/estimaciones", requestBody))
+            Assert.Equal(HttpStatusCode.Created, firstResponse.StatusCode);
+
+        Assert.NotNull(providerRequest);
+        Assert.Equal("https://boviscale-ia-test.local/api/predict", providerRequest!.RequestUri!.ToString());
+        Assert.Equal("Bearer", providerRequest.Headers.Authorization!.Scheme);
+        Assert.Equal(InternalPythonApiKey, providerRequest.Headers.Authorization.Parameter);
+        Assert.Equal(requestId.ToString(), providerRequest.Headers.GetValues("X-Idempotency-Key").Single());
+        Assert.Equal("application/json", providerRequest.Content!.Headers.ContentType!.MediaType);
+
+        using (var json = JsonDocument.Parse(bodySentToProvider!))
+        {
+            var root = json.RootElement;
+            Assert.Single(root.EnumerateObject());
+            Assert.Equal(JsonValueKind.Array, root.GetProperty("images").ValueKind);
+            Assert.Single(root.GetProperty("images").EnumerateArray());
+            Assert.Equal(Convert.ToBase64String(ValidPngBytes), root.GetProperty("images")[0].GetString());
+        }
+
+        // El consumidor descarta la primera respuesta como si se hubiera perdido y repite el mismo UUID.
+        using var retryResponse = await client.PostAsJsonAsync("/api/boviscale/estimaciones", requestBody);
+        Assert.Equal(HttpStatusCode.OK, retryResponse.StatusCode);
+        var dto = (await retryResponse.Content.ReadFromJsonAsync<EstimacionPesoBoviScaleResponseDto>())!;
+        Assert.True(dto.DuplicadoIgnorado);
+        Assert.Equal(476.3m, dto.PesoEstimadoKg);
+        Assert.Equal(expectedVersion, dto.VersionModelo);
+        Assert.Equal(1, providerCalls);
+
+        await using (var scope = iaFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+            var saved = await db.Pesajes.AsNoTracking().SingleAsync(p => p.IdSolicitud == requestId);
+            Assert.Equal(dto.IdPesaje, saved.IdPesaje);
+            Assert.Equal(476.3m, saved.PesoEstimadoKg);
+            Assert.Equal(expectedVersion, saved.VersionModelo);
+            Assert.Null(saved.PesoRealKg);
+            Assert.Null(saved.PesoOrigenNoConfirmadoKg);
+            Assert.Equal("boviscale_ia", saved.OrigenPesaje);
+        }
+
+        using var record = await client.GetAsync($"/api/boviscale/estimaciones/{requestId}");
+        Assert.Equal(HttpStatusCode.OK, record.StatusCode);
+        var pullResponse = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/sync/cambios?entidad=weighings&idRancho={_ranchA}");
+        var pulled = pullResponse.GetProperty("cambios").EnumerateArray()
+            .Single(change => change.GetProperty("remoteId").GetGuid() == dto.IdPesaje)
+            .GetProperty("datos");
+        Assert.Equal(476.3m, pulled.GetProperty("pesoEstimadoKg").GetDecimal());
+        var pulledVersion = pulled.TryGetProperty("versionModelo", out var version) ? version.GetString() : null;
+        Assert.Equal(expectedVersion, pulledVersion);
+        Assert.Equal(JsonValueKind.Null, pulled.GetProperty("pesoRealKg").ValueKind);
+        Assert.False(pulled.TryGetProperty("peso", out _));
+
+        // Un 413 del proveedor se devuelve sin clasificarlo como caída reintentable.
+        _pythonHandler.Reset();
+        _pythonHandler.Handler = (_, _) => Task.FromResult(
+            JsonResponse(HttpStatusCode.RequestEntityTooLarge, new { error = "payload too large" }));
+        var oversizedRequestId = Guid.NewGuid();
+        using var oversizedResponse = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = oversizedRequestId,
+            idAnimal = _animalA1,
+            idRancho = _ranchA,
+            idArchivo = _mediaA1
+        });
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversizedResponse.StatusCode);
+        await using var verificationScope = iaFactory.Services.CreateAsyncScope();
+        var verificationDb = verificationScope.ServiceProvider.GetRequiredService<FarmDbContext>();
+        Assert.False(await verificationDb.Pesajes.AsNoTracking().AnyAsync(p => p.IdSolicitud == oversizedRequestId));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task BoviScaleIa_ProveedorRechazaCredencial_DevuelveCodigoNoReintentableYSinPesaje(HttpStatusCode status)
+    {
+        using var iaBaseFactory = new FarmBoviApiFactory();
+        using var iaFactory = ConfigureFactory(iaBaseFactory, useBoviScaleIaContract: true);
+        await SeedDomainAsync(iaFactory);
+        _pythonHandler.Reset();
+        _pythonHandler.Handler = (_, _) => Task.FromResult(
+            JsonResponse(status, new { error = "unauthorized" }));
+
+        var requestId = Guid.NewGuid();
+        using var client = Client(_userA, iaFactory);
+        using var response = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = requestId,
+            idAnimal = _animalA1,
+            idRancho = _ranchA,
+            idArchivo = _mediaA1
+        });
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("BOVISCALE_UPSTREAM_AUTH_FAILED", problem.GetProperty("errorCode").GetString());
+        Assert.Equal("Falló la autenticación del proveedor BoviScale.", problem.GetProperty("title").GetString());
+        await using var scope = iaFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+        Assert.False(await db.Pesajes.AsNoTracking().AnyAsync(p => p.IdSolicitud == requestId));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("clave-corta")]
+    public async Task BoviScaleIa_CredencialLocalInvalida_DevuelveCodigoConfiguracionSinEnviarFoto(string credential)
+    {
+        using var iaBaseFactory = new FarmBoviApiFactory();
+        using var iaFactory = ConfigureFactory(iaBaseFactory, useBoviScaleIaContract: true);
+        await SeedDomainAsync(iaFactory);
+        iaFactory.Services.GetRequiredService<IOptions<BoviScalePythonOptions>>().Value.ApiKey = credential;
+        var requestId = Guid.NewGuid();
+        using var client = Client(_userA, iaFactory);
+        using var response = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = requestId, idAnimal = _animalA1, idArchivo = _mediaA1
+        });
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("BOVISCALE_PROVIDER_NOT_CONFIGURED", problem.GetProperty("errorCode").GetString());
+        Assert.Equal(0, _pythonHandler.CallCount);
+        await using var scope = iaFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<FarmDbContext>();
+        Assert.False(await db.Pesajes.AnyAsync(p => p.IdSolicitud == requestId));
+    }
+
     [Fact]
     public async Task ErrorDeConexionConPython_Retorna503YNoRegistraPesaje()
     {
@@ -332,6 +536,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
         var body = await res.Content.ReadAsStringAsync();
         Assert.DoesNotContain(InternalPythonUrl, body, StringComparison.OrdinalIgnoreCase);
+        using var problem = JsonDocument.Parse(body);
+        Assert.False(problem.RootElement.TryGetProperty("errorCode", out _));
 
         await AssertNoPesajeRecordedAsync(requestId);
     }
@@ -847,6 +1053,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         // Intento 1: fallo 503 -> no persiste pesaje
         var res1 = await clientA.PostAsJsonAsync("/api/boviscale/estimaciones", payload);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, res1.StatusCode);
+        var transientFailure = await res1.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(transientFailure.TryGetProperty("errorCode", out _));
         await AssertNoPesajeRecordedAsync(requestId);
 
         // Intento 2: reintento con el mismo IdSolicitud -> 201 Created y 1 pesaje registrado

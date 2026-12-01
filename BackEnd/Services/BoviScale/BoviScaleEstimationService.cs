@@ -85,7 +85,8 @@ public sealed record BoviScaleServiceOutcome(
     string? ErrorTitle = null,
     string? ErrorDetail = null,
     string? ValidationField = null,
-    int? RetryAfterSeconds = null)
+    int? RetryAfterSeconds = null,
+    string? ErrorCode = null)
 {
     public bool IsSuccess => StatusCode is >= 200 and < 300;
 }
@@ -247,8 +248,15 @@ public sealed class BoviScaleEstimationService(
                 nameof(request.IdArchivo));
         }
 
-        if (media.MimeType is not ("image/jpeg" or "image/png" or "image/webp"))
+        if (!BoviScalePythonOptions.SupportsBoviScaleIaMimeType(media.MimeType))
             return ValidationFail("Selecciona una fotografía en formato JPEG, PNG o WebP.", nameof(request.IdArchivo));
+
+        var opts = optionsAccessor.Value;
+        if (opts.UsesBoviScaleIaContract &&
+            media.TamanoBytes > BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes)
+        {
+            return PhotoTooLarge();
+        }
 
         // 5. Leer binario privado desde IMediaStorageProvider y codificar según formato acordado
         var mediaStreamResult = await mediaStorage.OpenReadAsync(media.RutaArchivo, media.MimeType, ct);
@@ -276,10 +284,16 @@ public sealed class BoviScaleEstimationService(
                     "El archivo fotográfico almacenado está vacío y no puede analizarse.",
                     nameof(request.IdArchivo));
             }
+
+            if (opts.UsesBoviScaleIaContract &&
+                actualImageBytes > BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes)
+            {
+                return PhotoTooLarge();
+            }
+
             encodedImageBase64 = Convert.ToBase64String(bytes);
         }
 
-        var opts = optionsAccessor.Value;
         var pythonRequest = new PythonEstimateWeightRequestDto(
             RequestId: request.IdSolicitud,
             RanchId: animal.IdRancho,
@@ -504,7 +518,8 @@ public sealed class BoviScaleEstimationService(
             PythonEstimationErrorKind.NotConfigured => new BoviScaleServiceOutcome(
                 StatusCodes.Status503ServiceUnavailable,
                 ErrorTitle: "Servicio BoviScale no configurado.",
-                ErrorDetail: failure.ErrorMessage),
+                ErrorDetail: failure.ErrorMessage,
+                ErrorCode: "BOVISCALE_PROVIDER_NOT_CONFIGURED"),
 
             PythonEstimationErrorKind.ConnectionError or PythonEstimationErrorKind.UpstreamUnavailable => new BoviScaleServiceOutcome(
                 StatusCodes.Status503ServiceUnavailable,
@@ -516,11 +531,22 @@ public sealed class BoviScaleEstimationService(
                 ErrorTitle: "Tiempo de espera agotado.",
                 ErrorDetail: failure.ErrorMessage),
 
+            PythonEstimationErrorKind.UpstreamAuthError => new BoviScaleServiceOutcome(
+                StatusCodes.Status502BadGateway,
+                ErrorTitle: "Falló la autenticación del proveedor BoviScale.",
+                ErrorDetail: "La credencial configurada para el proveedor fue rechazada. Revisa la configuración antes de volver a solicitar el análisis.",
+                ErrorCode: "BOVISCALE_UPSTREAM_AUTH_FAILED"),
+
             PythonEstimationErrorKind.RateLimited => new BoviScaleServiceOutcome(
                 StatusCodes.Status429TooManyRequests,
                 ErrorTitle: "Límite de solicitudes alcanzado.",
                 ErrorDetail: failure.ErrorMessage,
                 RetryAfterSeconds: failure.RetryAfterSeconds),
+
+            PythonEstimationErrorKind.PhotoTooLarge => new BoviScaleServiceOutcome(
+                StatusCodes.Status413PayloadTooLarge,
+                ErrorTitle: "La fotografía excede el límite del proveedor.",
+                ErrorDetail: failure.ErrorMessage ?? "La fotografía supera el límite del proveedor configurado."),
 
             PythonEstimationErrorKind.ModelRejected => new BoviScaleServiceOutcome(
                 StatusCodes.Status422UnprocessableEntity,
@@ -532,6 +558,11 @@ public sealed class BoviScaleEstimationService(
                 ErrorTitle: "Respuesta inválida del servicio de estimación.",
                 ErrorDetail: failure.ErrorMessage)
         };
+
+    private static BoviScaleServiceOutcome PhotoTooLarge() => new(
+        StatusCodes.Status413PayloadTooLarge,
+        ErrorTitle: "La fotografía excede el límite del proveedor.",
+        ErrorDetail: "BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen más pequeña.");
 
     private static BoviScaleServiceOutcome ValidationFail(string detail, string field) =>
         new(StatusCodes.Status400BadRequest,

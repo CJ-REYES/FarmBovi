@@ -13,7 +13,8 @@ public enum PythonEstimationErrorKind
     ModelRejected,
     UpstreamUnavailable,
     InvalidResponse,
-    InvalidWeight
+    InvalidWeight,
+    PhotoTooLarge
 }
 
 public sealed record PythonEstimationSuccess(

@@ -39,11 +39,13 @@ test('sin proveedor de estimación conserva la foto y permite registrar un pesaj
   await page.getByRole('button', { name: /^Estimar Peso$/i }).click();
   const outcome = await requestResult;
   expect(outcome.status()).toBe(503);
+  expect(await outcome.json()).toMatchObject({ errorCode: 'BOVISCALE_PROVIDER_NOT_CONFIGURED' });
   const { idArchivo, idSolicitud } = outcome.request().postDataJSON();
   expect(idArchivo).toMatch(/^[0-9a-f-]{36}$/);
   expect(idSolicitud).toMatch(/^[0-9a-f-]{36}$/);
   await expect(page.getByTestId('boviscale-estimation-status').getByRole('alert'))
-    .toContainText(/BoviScale no está configurado en el servidor/i);
+    .toContainText('El administrador debe revisar la configuración del proveedor BoviScale antes de reintentar.');
+  await expect(page.getByRole('button', { name: /Reintentar estimación/i })).toHaveCount(0);
   await expect(page.getByTestId('boviscale-estimation-result')).toHaveCount(0);
   expect(queryIsolatedE2EDatabase(`SELECT COUNT(*) FROM Pesaje WHERE IdSolicitud='${idSolicitud}'`)).toBe('0');
 

@@ -68,6 +68,13 @@ public sealed record EstimacionPesoBoviScaleResponseDto(
     bool DuplicadoIgnorado,
     int? TiempoProcesamientoMs);
 
+/// <summary>
+/// Límites públicos de cliente para el perfil de BoviScale activo. No contiene secretos.
+/// </summary>
+public sealed record BoviScaleClientCapabilitiesDto(
+    int RequestTimeoutMs,
+    long? MaxPhotoBytes);
+
 // ---- Contrato JSON específico entre .NET 10 y la API Python de BoviScale ----
 
 public sealed record PythonAnimalContextDto(
@@ -110,6 +117,7 @@ public sealed record PythonEstimateWeightResponseDto(
     [property: JsonPropertyName("animal_id")] Guid? AnimalId,
     [property: JsonPropertyName("status")] string? Status,
     [property: JsonPropertyName("estimated_weight")] decimal? EstimatedWeight,
+    [property: JsonPropertyName("estimated_weight_kg")] decimal? EstimatedWeightKg,
     [property: JsonPropertyName("weight_unit")] string? WeightUnit,
     [property: JsonPropertyName("confidence")] decimal? Confidence,
     [property: JsonPropertyName("weight_range_kg")] PythonWeightRangeDto? WeightRangeKg,

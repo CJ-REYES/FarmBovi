@@ -4,6 +4,7 @@ using FarmBovi.Api.Services.BoviScale;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 namespace FarmBovi.Api.Controllers;
 
@@ -15,8 +16,23 @@ namespace FarmBovi.Api.Controllers;
 [Route("api/boviscale")]
 [EnableRateLimiting(ApiRateLimits.BoviScale)]
 [Authorize]
-public sealed class BoviScaleController(BoviScaleEstimationService estimationService) : ControllerBase
+public sealed class BoviScaleController(
+    BoviScaleEstimationService estimationService,
+    IOptions<BoviScalePythonOptions> optionsAccessor) : ControllerBase
 {
+    /// <summary>
+    /// Devuelve los límites seguros que el cliente necesita para respetar el perfil de proveedor activo.
+    /// </summary>
+    [HttpGet("capabilities")]
+    [ProducesResponseType(typeof(BoviScaleClientCapabilitiesDto), StatusCodes.Status200OK)]
+    public ActionResult<BoviScaleClientCapabilitiesDto> GetClientCapabilities()
+    {
+        var options = optionsAccessor.Value;
+        return Ok(new BoviScaleClientCapabilitiesDto(
+            RequestTimeoutMs: options.ClientRequestTimeoutMs,
+            MaxPhotoBytes: options.UsesBoviScaleIaContract ? BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes : null));
+    }
+
     /// <summary>
     /// Solicita la estimación de peso de un bovino a partir de una fotografía almacenada,
     /// invocando la API Python externa y registrando el pesaje resultante de forma idempotente.
@@ -29,6 +45,7 @@ public sealed class BoviScaleController(BoviScaleEstimationService estimationSer
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status413PayloadTooLarge)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status502BadGateway)]
@@ -96,9 +113,15 @@ public sealed class BoviScaleController(BoviScaleEstimationService estimationSer
                 outcome.ValidationField ?? string.Empty);
         }
 
-        return Problem(
+        var problem = Problem(
             statusCode: outcome.StatusCode,
             title: outcome.ErrorTitle ?? "Error en el procesamiento de estimación.",
             detail: outcome.ErrorDetail);
+        if (outcome.ErrorCode is not null && problem.Value is ProblemDetails details)
+        {
+            details.Extensions["errorCode"] = outcome.ErrorCode;
+        }
+
+        return problem;
     }
 }

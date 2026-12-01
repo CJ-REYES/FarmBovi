@@ -95,6 +95,20 @@ function mapEstimationApiError(err: unknown): {
 } {
   if (err instanceof ApiError) {
     const status = err.status;
+    if (err.errorCode === 'BOVISCALE_PROVIDER_NOT_CONFIGURED') {
+      return {
+        message: 'El administrador debe revisar la configuración del proveedor BoviScale antes de reintentar.',
+        httpStatus: status,
+        retryable: false
+      };
+    }
+    if (err.errorCode === 'BOVISCALE_UPSTREAM_AUTH_FAILED') {
+      return {
+        message: 'La credencial del servicio BoviScale fue rechazada. El administrador debe corregir la configuración antes de volver a solicitar el análisis.',
+        httpStatus: status,
+        retryable: false
+      };
+    }
     if (status === 401) {
       return {
         message: 'Tu sesión JWT expiró. Inicia sesión nuevamente para solicitar la estimación.',
@@ -126,6 +140,15 @@ function mapEstimationApiError(err: unknown): {
           err.message ||
           'El modelo de estimación no pudo procesar la fotografía. Captura una imagen más clara del bovino.',
         httpStatus: 422,
+        retryable: false
+      };
+    }
+    if (status === 413) {
+      return {
+        message:
+          err.message ||
+          'La fotografía supera el límite de tamaño del proveedor configurado. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
+        httpStatus: 413,
         retryable: false
       };
     }
@@ -355,6 +378,7 @@ export const BoviScaleAnalysisService = {
           retryable: false
         };
       }
+
     }
 
     if (inFlightRequestIds.has(idSolicitud)) {
@@ -394,6 +418,7 @@ export const BoviScaleAnalysisService = {
       } else if (input.blob) {
         const saved = await PhotoCaptureService.savePhoto({
           blob: input.blob,
+          deferUpload: true,
           cattleId,
           tipo: input.tipo ?? 'BoviScaleVision',
           nombreArchivo: input.nombreArchivo,
@@ -475,15 +500,27 @@ export const BoviScaleAnalysisService = {
         };
       }
 
-      await MediaRepository.markJobAnalyzing(idSolicitud);
+      const clientCapabilities = await boviScaleApi.getClientCapabilities();
       if (!isCurrent()) throw new LocalDatabaseLockedError();
-
-      // 3. Asegurar que la fotografía esté subida al backend .NET
       let currentMedia = await MediaRepository.getById(resolvedMediaId);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
       if (!currentMedia || currentMedia.deletedAt) {
         throw new ApiError('La fotografía fue retirada antes de solicitar la estimación.', 404);
       }
+      const photoSizeBytes = Math.max(
+        input.blob?.size ?? 0,
+        currentMedia.tamanoBytes,
+        currentMedia.blobData?.size ?? 0
+      );
+      if (clientCapabilities.maxPhotoBytes !== null && photoSizeBytes > clientCapabilities.maxPhotoBytes) {
+        const limitMiB = clientCapabilities.maxPhotoBytes / (1024 * 1024);
+        throw new ApiError(`El proveedor configurado acepta fotografías de hasta ${limitMiB} MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.`, 413);
+      }
+
+      await MediaRepository.markJobAnalyzing(idSolicitud);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+
+      // 3. Asegurar que la fotografía esté subida al backend .NET
       if (currentMedia.estadoArchivo !== 'subido') {
         const uploadOutcome = await MediaSyncEngine.syncSingleMedia(currentMedia.id);
         if (!isCurrent()) throw new LocalDatabaseLockedError();
@@ -528,7 +565,7 @@ export const BoviScaleAnalysisService = {
       onStepChange?.('solicitud_enviada');
       onStepChange?.('procesando_estimacion');
 
-      const responseDto = await boviScaleApi.requestEstimation(payload);
+      const responseDto = await boviScaleApi.requestEstimation(payload, clientCapabilities.requestTimeoutMs);
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (!isValidBackendEstimationResponse(responseDto, payload)) {

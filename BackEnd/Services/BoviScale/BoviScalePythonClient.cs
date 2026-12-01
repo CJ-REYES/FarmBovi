@@ -34,7 +34,9 @@ public sealed class BoviScalePythonClient(
         var opts = optionsAccessor.Value;
 
         if (!TryBuildTargetUri(opts, out var targetUri) || opts.EffectiveWeightUnit != "kg" ||
-            !opts.SupportsConfiguredImageTransport || request.Image.Format != "base64")
+            !opts.SupportsConfiguredApiContract ||
+            !opts.SupportsConfiguredImageTransport || request.Image.Format != "base64" ||
+            !opts.HasValidBoviScaleIaConfiguration)
         {
             logger.LogWarning(
                 "BoviScale Python no configurado correctamente. RequestId={RequestId} AnimalId={AnimalId} RanchId={RanchId}",
@@ -45,6 +47,23 @@ public sealed class BoviScalePythonClient(
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.NotConfigured,
                 "El servicio de estimación de peso BoviScale no está configurado en el servidor.");
+        }
+
+        if (opts.UsesBoviScaleIaContract &&
+            (request.ImageMetadata.SizeBytes > BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes ||
+             Base64EncodedLength(request.Image.Data) > Base64Limit(BoviScalePythonOptions.BoviScaleIaMaxPhotoBytes)))
+        {
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.PhotoTooLarge,
+                "BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen más pequeña.");
+        }
+
+        if (opts.UsesBoviScaleIaContract &&
+            !BoviScalePythonOptions.SupportsBoviScaleIaMimeType(request.Image.MimeType))
+        {
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.ModelRejected,
+                "BoviScale-IA acepta fotografías JPEG, PNG o WebP.");
         }
 
         var timeout = opts.EffectiveTimeout;
@@ -64,17 +83,36 @@ public sealed class BoviScalePythonClient(
         httpRequest.Headers.TryAddWithoutValidation("X-Request-Id", request.RequestId.ToString());
         httpRequest.Headers.TryAddWithoutValidation("X-Idempotency-Key", request.RequestId.ToString());
 
-        if (!string.IsNullOrWhiteSpace(opts.ApiKey) &&
-            (string.IsNullOrWhiteSpace(opts.ApiKeyHeaderName) ||
-             opts.ApiKey.AsSpan().ContainsAny('\r', '\n') ||
-             !httpRequest.Headers.TryAddWithoutValidation(opts.ApiKeyHeaderName.Trim(), opts.ApiKey)))
+        if (!string.IsNullOrWhiteSpace(opts.ApiKey))
         {
-            return PythonEstimationCallResult.Failure(
-                PythonEstimationErrorKind.NotConfigured,
-                "La autenticación del servicio BoviScale no está configurada correctamente.");
+            if (string.IsNullOrWhiteSpace(opts.ApiKeyHeaderName) ||
+                opts.ApiKey.AsSpan().ContainsAny('\r', '\n'))
+            {
+                return InvalidApiKeyConfiguration();
+            }
+
+            var headerValue = opts.ApiKey.Trim();
+            if (!string.IsNullOrWhiteSpace(opts.ApiKeyScheme))
+            {
+                try
+                {
+                    headerValue = new AuthenticationHeaderValue(
+                        opts.ApiKeyScheme.Trim(),
+                        headerValue).ToString();
+                }
+                catch (FormatException)
+                {
+                    return InvalidApiKeyConfiguration();
+                }
+            }
+
+            if (!httpRequest.Headers.TryAddWithoutValidation(opts.ApiKeyHeaderName.Trim(), headerValue))
+                return InvalidApiKeyConfiguration();
         }
 
-        var payloadJson = JsonSerializer.Serialize(request, JsonOptions);
+        var payloadJson = opts.UsesBoviScaleIaContract
+            ? JsonSerializer.Serialize(new BoviScaleIaPredictionRequest([request.Image.Data]), JsonOptions)
+            : JsonSerializer.Serialize(request, JsonOptions);
         httpRequest.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -119,7 +157,13 @@ public sealed class BoviScalePythonClient(
                     "No se pudo interpretar la respuesta del servicio de estimación.");
             }
 
-            return ValidateAndMapSuccessResponse(request, parsed, opts, sw.ElapsedMilliseconds);
+            var responseModelVersion = opts.UsesBoviScaleIaContract && response.Headers.TryGetValues(
+                "X-BoviScale-Model-Version",
+                out var versions)
+                ? versions.FirstOrDefault()
+                : null;
+            return ValidateAndMapSuccessResponse(
+                request, parsed, opts, sw.ElapsedMilliseconds, responseModelVersion);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -205,6 +249,13 @@ public sealed class BoviScalePythonClient(
                 retryAfterSeconds: retryAfterSeconds);
         }
 
+        if (status == HttpStatusCode.RequestEntityTooLarge)
+        {
+            return PythonEstimationCallResult.Failure(
+                PythonEstimationErrorKind.PhotoTooLarge,
+                "La fotografía supera el límite del proveedor configurado. Selecciona una imagen más pequeña.");
+        }
+
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             logger.LogError(
@@ -240,7 +291,8 @@ public sealed class BoviScalePythonClient(
         PythonEstimateWeightRequestDto request,
         PythonEstimateWeightResponseDto parsed,
         BoviScalePythonOptions opts,
-        long elapsedMs)
+        long elapsedMs,
+        string? responseModelVersion)
     {
         if ((parsed.RequestId.HasValue && parsed.RequestId.Value != request.RequestId) ||
             (parsed.AnimalId.HasValue && parsed.AnimalId.Value != request.AnimalId))
@@ -255,7 +307,11 @@ public sealed class BoviScalePythonClient(
         }
 
         var status = (parsed.Status ?? string.Empty).Trim().ToLowerInvariant();
-        if (status != "completed")
+        var estimatedWeight = opts.UsesBoviScaleIaContract
+            ? parsed.EstimatedWeightKg
+            : parsed.EstimatedWeight;
+        var isBoviScaleIaResponse = opts.UsesBoviScaleIaContract && estimatedWeight.HasValue;
+        if (status != "completed" && !(isBoviScaleIaResponse && string.IsNullOrEmpty(status)))
         {
             const string reason = "El servicio de estimación no completó el procesamiento.";
 
@@ -274,6 +330,8 @@ public sealed class BoviScalePythonClient(
 
         var expectedUnit = opts.EffectiveWeightUnit;
         var receivedUnit = (parsed.WeightUnit ?? string.Empty).Trim().ToLowerInvariant();
+        if (opts.UsesBoviScaleIaContract && string.IsNullOrEmpty(receivedUnit))
+            receivedUnit = expectedUnit;
         if (!string.Equals(receivedUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
         {
             logger.LogWarning(
@@ -286,14 +344,14 @@ public sealed class BoviScalePythonClient(
                 $"La unidad de peso devuelta no es válida. Se esperaba '{expectedUnit}'.");
         }
 
-        if (!parsed.EstimatedWeight.HasValue)
+        if (!estimatedWeight.HasValue)
         {
             return PythonEstimationCallResult.Failure(
                 PythonEstimationErrorKind.InvalidWeight,
                 "El servicio de estimación no devolvió un peso estimado.");
         }
 
-        var weight = parsed.EstimatedWeight.Value;
+        var weight = estimatedWeight.Value;
         var minWeight = opts.EffectiveMinWeightKg;
         var maxWeight = opts.EffectiveMaxWeightKg;
         if (weight <= 0 || weight < minWeight || weight > maxWeight)
@@ -343,14 +401,43 @@ public sealed class BoviScalePythonClient(
             weight,
             elapsedMs);
 
+        var headerModelVersion = NormalizeModelVersion(responseModelVersion);
+        var bodyModelVersion = NormalizeModelVersion(parsed.ModelVersion);
+        if (headerModelVersion is not null && bodyModelVersion is not null &&
+            !string.Equals(headerModelVersion, bodyModelVersion, StringComparison.Ordinal))
+        {
+            logger.LogWarning(
+                "El proveedor devolvió versiones de modelo contradictorias; se toma X-BoviScale-Model-Version como fuente autoritativa. RequestId={RequestId}",
+                request.RequestId);
+        }
+
         return PythonEstimationCallResult.Success(new PythonEstimationSuccess(
             EstimatedWeightKg: decimal.Round(weight, 3, MidpointRounding.AwayFromZero),
             WeightUnit: expectedUnit,
             Confidence: normalizedConfidence,
-            ModelVersion: string.IsNullOrWhiteSpace(parsed.ModelVersion) ? null : parsed.ModelVersion.Trim(),
+            ModelVersion: headerModelVersion ?? bodyModelVersion,
             Notes: string.IsNullOrWhiteSpace(parsed.Notes) ? null : parsed.Notes.Trim(),
             ProcessingTimeMs: parsed.ProcessingTimeMs));
     }
+
+    private static string? NormalizeModelVersion(string? version)
+    {
+        var normalized = version?.Trim();
+        return string.IsNullOrEmpty(normalized) ? null : normalized;
+    }
+
+    private static PythonEstimationCallResult InvalidApiKeyConfiguration() =>
+        PythonEstimationCallResult.Failure(
+            PythonEstimationErrorKind.NotConfigured,
+            "La autenticación del servicio BoviScale no está configurada correctamente.");
+
+    private static int Base64Limit(long byteLimit) => checked((int)(4 * ((byteLimit + 2) / 3)));
+
+    private static int Base64EncodedLength(string? encoded) =>
+        encoded is null ? int.MaxValue : encoded.Length;
+
+    private sealed record BoviScaleIaPredictionRequest(
+        [property: System.Text.Json.Serialization.JsonPropertyName("images")] string[] Images);
 
     private static bool TryBuildTargetUri(BoviScalePythonOptions opts, out Uri targetUri)
     {
