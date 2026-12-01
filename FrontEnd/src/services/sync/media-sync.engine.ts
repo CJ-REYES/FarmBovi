@@ -205,7 +205,7 @@ async function uploadLocalMediaItem(
     return 'duplicate_skipped';
   }
 
-  // Evitar subir duplicado exacto por (cattleId, checksumSha256) si ya existe una copia confirmada
+  // Reutilizar una foto confirmada únicamente cuando coincida su documentación.
   if (item.cattleId && item.checksumSha256) {
     const alreadySyncedSibling = await db.media
       .where('cattleId')
@@ -216,6 +216,12 @@ async function uploadLocalMediaItem(
           !m.deletedAt &&
           m.checksumSha256 === item.checksumSha256 &&
           m.tipo === item.tipo &&
+          m.ranchId === resolvedRanchId &&
+          (m.vistaCaptura ?? null) === (item.vistaCaptura ?? null) &&
+          (m.condicionesCaptura ?? null) === (item.condicionesCaptura ?? null) &&
+          (m.origenFechaCaptura ?? 'registro') === (item.origenFechaCaptura ?? 'registro') &&
+          (item.origenFechaCaptura !== 'captura' ||
+            Date.parse(m.fechaCaptura ?? '') === Date.parse(item.fechaCaptura ?? '')) &&
           m.entidadRelacionada === item.entidadRelacionada &&
           m.idEntidadRelacionada === item.idEntidadRelacionada &&
           m.estadoArchivo === 'subido' &&

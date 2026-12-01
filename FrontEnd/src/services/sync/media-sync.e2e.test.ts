@@ -735,6 +735,34 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     expect(uploadCalls).toBe(1);
   });
 
+  it('preserva el registro de una fotografía con los mismos bytes y otra documentación', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'DOC-FOTO');
+    const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(async (form) => makeServerDto({
+      idArchivo: String(form.get('idArchivo')),
+      idRancho: RANCH_A,
+      idAnimal: ANIMAL_A,
+      vistaCaptura: String(form.get('vistaCaptura')),
+      origenFechaCaptura: 'registro'
+    }));
+    const capture = {
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
+      tipo: 'FotoPerfil' as const,
+      ranchId: RANCH_A,
+      cattleId: ANIMAL_A
+    };
+    const first = await MediaRepository.saveCapture({ ...capture, vistaCaptura: 'Frontal' });
+    expect((await MediaSyncEngine.syncPendingMedia({ skipPull: true })).uploadedCount).toBe(1);
+
+    const second = await MediaRepository.saveCapture({ ...capture, vistaCaptura: 'Lateral' });
+    expect(second.duplicated).toBeFalsy();
+    expect((await MediaSyncEngine.syncPendingMedia({ skipPull: true })).uploadedCount).toBe(1);
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(upload.mock.calls[1][0].get('vistaCaptura')).toBe('Lateral');
+    expect(await db.media.get(first.media.id)).toMatchObject({ remoteId: first.media.id, vistaCaptura: 'Frontal' });
+    expect(await db.media.get(second.media.id)).toMatchObject({ remoteId: second.media.id, vistaCaptura: 'Lateral' });
+  });
+
   it('5. Cambio de dispositivo: sincroniza solo metadatos sin descargar binarios innecesarios y visualiza bajo demanda con autorización', async () => {
     seedSession({ userId: USER_A, ranchIds: [RANCH_A], token: 'jwt-device-2' });
     await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MX-DEV2');
