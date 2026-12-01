@@ -483,15 +483,23 @@ jobs:
           fail-on-severity: high
 
       - name: Audit Frontend npm dependencies (fail on Moderate/High/Critical)
+        # Ejecutar la auditoría incluso cuando falle otro control obligatorio.
+        if: ${{ !cancelled() }}
         working-directory: FrontEnd
         run: |
           mkdir -p ../artifacts/reports
           npm audit --audit-level=moderate --json > ../artifacts/reports/npm-audit-report.json
 
       - name: Restore & audit Backend NuGet dependencies (fail on High/Critical)
+        # Ejecutar la auditoría incluso cuando falle otro control obligatorio.
+        if: ${{ !cancelled() }}
         run: |
           dotnet restore FarmBovi.sln --locked-mode
           node scripts/ci/check-dotnet-vulnerabilities.mjs --report artifacts/reports/dotnet-vulnerabilities-report.json
+
+      - name: Verify published demonstration dataset
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tools/GanaBivi.Demo/GanaBivi.Demo.csproj -c Release --no-restore -- verify-dataset --dataset demo/datasets/v1
 
       - name: Publish Security & Dependency Audit summary report
         if: always()

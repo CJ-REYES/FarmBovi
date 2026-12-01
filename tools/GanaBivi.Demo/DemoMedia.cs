@@ -93,7 +93,7 @@ internal sealed class DemoMedia
             "Una imagen de demostración fue modificada. Se conservó el archivo.");
     }
 
-    private static string Key(Guid ranch, Guid animal, Guid photo) => $"{ranch:N}/{Category}/{animal:N}/{photo:N}.png";
+    internal static string Key(Guid ranch, Guid animal, Guid photo) => $"{ranch:N}/{Category}/{animal:N}/{photo:N}.png";
 
     private static void CheckDirectory(string path)
     {
@@ -117,7 +117,7 @@ internal sealed class DemoMedia
         }
     }
 
-    private static byte[] ReadFixture()
+    internal static byte[] ReadFixture()
     {
         using var stream = typeof(DemoMedia).Assembly.GetManifestResourceStream("GanaBivi.Demo.fixture-demo.png")!;
         using var buffer = new MemoryStream();

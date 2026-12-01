@@ -9,9 +9,9 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using MySql.Data.MySqlClient;
 
-internal sealed class DemoDatabase(MySqlConnection session, FarmDbContext db)
+internal sealed class DemoDatabase(MySqlConnection session, FarmDbContext db, bool presentation = false)
 {
-    private const string ManifestTable = "__GanaBiviDemo";
+    private string ManifestTable => presentation ? "__GanaBiviPresentation" : "__GanaBiviDemo";
     private const string MigrationTable = "__EFMigrationsHistory";
     private static readonly HashSet<string> SessionTables = new(StringComparer.Ordinal)
     {
@@ -46,12 +46,12 @@ internal sealed class DemoDatabase(MySqlConnection session, FarmDbContext db)
             "El esquema ya tiene una operación de demostración en curso.");
     }
 
-    internal async Task<(string Configuration, string Digest)?> ReadManifest(CancellationToken ct)
+    internal async Task<(string Configuration, string Digest)?> ReadManifest(CancellationToken ct, IDbContextTransaction? transaction = null)
     {
-        var tables = await ExistingTables(ct);
+        var tables = await ExistingTables(ct, transaction);
         if (!tables.Contains(ManifestTable))
             return null;
-        var rows = await Rows($"SELECT Configuration, Digest FROM `{ManifestTable}`", ct);
+        var rows = await Rows($"SELECT Configuration, Digest FROM `{ManifestTable}`", ct, transaction);
         DemoConfig.Require(rows.Count <= 1, "El manifiesto de demostración es incompatible.");
         return rows.Count == 0 ? null : ((string)rows[0][0], (string)rows[0][1]);
     }
@@ -71,13 +71,21 @@ internal sealed class DemoDatabase(MySqlConnection session, FarmDbContext db)
             CREATE TABLE IF NOT EXISTS `{ManifestTable}` (
                 Id TINYINT NOT NULL PRIMARY KEY CHECK (Id = 1),
                 Configuration CHAR(64) CHARACTER SET ascii NOT NULL,
-                Digest CHAR(64) CHARACTER SET ascii NOT NULL
+                Digest CHAR(64) CHARACTER SET ascii NOT NULL{(presentation ? ", DatasetVersion INT NOT NULL, SourceSha CHAR(40) CHARACTER SET ascii NOT NULL" : "")}
             ) ENGINE=InnoDB
             """, ct);
 
     internal Task WriteManifest(string config, string digest, CancellationToken ct, IDbContextTransaction transaction) =>
         Execute($"INSERT INTO `{ManifestTable}` (Id, Configuration, Digest) VALUES (1, @config, @digest)",
             ct, transaction, [("@config", config), ("@digest", digest)]);
+
+    internal Task WritePresentationManifest(string config, string digest, DatasetManifest dataset,
+        CancellationToken ct, IDbContextTransaction transaction) =>
+        Execute($"""
+            INSERT INTO `{ManifestTable}` (Id, Configuration, Digest, DatasetVersion, SourceSha)
+            VALUES (1, @config, @digest, @version, @source)
+            """, ct, transaction, [("@config", config), ("@digest", digest),
+                ("@version", dataset.FormatVersion.ToString(CultureInfo.InvariantCulture)), ("@source", dataset.SourceSha)]);
 
     internal async Task<(string Digest, Dictionary<string, int> Counts)> Fingerprint(CancellationToken ct,
         IDbContextTransaction? transaction = null)
