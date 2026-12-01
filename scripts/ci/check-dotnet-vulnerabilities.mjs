@@ -27,7 +27,7 @@ if (inputPath) {
 } else {
   rawJson = execFileSync(
     'dotnet',
-    ['list', 'FarmBovi.sln', 'package', '--vulnerable', '--include-transitive', '--format', 'json'],
+    ['package', 'list', '--project', 'FarmBovi.sln', '--vulnerable', '--include-transitive', '--format', 'json', '--no-restore'],
     {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -37,10 +37,13 @@ if (inputPath) {
 }
 
 const parsed = JSON.parse(rawJson);
+if (!Array.isArray(parsed.projects) || parsed.projects.length === 0) {
+  throw new Error('El informe NuGet no contiene proyectos auditados.');
+}
 const problems = Array.isArray(parsed.problems) ? parsed.problems : [];
 const vulnerabilities = [];
 
-for (const project of parsed.projects || []) {
+for (const project of parsed.projects) {
   const projectName = path.basename(project.path || 'unknown');
   for (const framework of project.frameworks || []) {
     const tfm = framework.framework || 'unknown';
@@ -70,7 +73,8 @@ const blocking = vulnerabilities.filter((v) =>
   failSeverities.has(String(v.severity).toLowerCase())
 );
 const fatalProblems = problems.filter(
-  (p) => String(p.level || '').toLowerCase() === 'error'
+  (p) => String(p.level || '').toLowerCase() === 'error' ||
+    /\bNU190[05]\b/i.test(`${p.code || ''} ${p.text || ''}`)
 );
 
 const report = {

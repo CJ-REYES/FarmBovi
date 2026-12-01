@@ -37,14 +37,21 @@ test('ci.yml se dispara en develop/main y PRs y nunca usa continue-on-error ni |
   assert.match(yaml, /for connection in "\$MIGRATION_MARIADB" "\$MIGRATION_MYSQL"/,
     'Debe aplicar el mismo comando en ambos motores');
   assert.doesNotMatch(yaml, /dotnet ef migrations script --idempotent/, 'CI no debe publicar el SQL incompatible');
-  assert.match(yaml, /npm audit --audit-level=high/, 'Debe ejecutar auditoría de dependencias npm');
+  assert.match(yaml, /npm audit --audit-level=moderate/, 'Debe bloquear avisos moderados de dependencias npm');
+  assert.match(yaml, /playwright install --with-deps chromium webkit/);
+  assert.match(yaml, /PLAYWRIGHT_WEBKIT:\s*"1"/);
 });
 
 test('los rulesets de main y develop coinciden exactamente con los job names de ci.yml', () => {
   const yaml = fs.readFileSync(CI_WORKFLOW_PATH, 'utf8');
-  const jobNames = new Set(
-    [...yaml.matchAll(/^ {4}name:\s*(.+)$/gm)].map((m) => m[1].trim().replace(/^["']|["']$/g, ''))
+  const jobNames = new Map(
+    [...yaml.matchAll(/^ {2}([\w-]+):\n {4}name: (.+)$/gm)].map(([, id, name]) => [id, name.trim()])
   );
+  const aggregate = yaml.split('\n  ci-quality-gate:\n')[1];
+  const dependencies = aggregate.match(/\n    needs:\n((?: {6}- [\w-]+\n)+)/)[1];
+  const required = ['ci-quality-gate', ...Array.from(dependencies.matchAll(/- ([\w-]+)/g), ([, id]) => id)];
+  assert.equal(required.length, jobNames.size, 'La puerta debe depender de todos los jobs obligatorios');
+  assert.ok(required.every((id) => jobNames.has(id)));
 
   for (const rulesetPath of [MAIN_RULESET_PATH, DEV_RULESET_PATH]) {
     const ruleset = JSON.parse(fs.readFileSync(rulesetPath, 'utf8'));
@@ -56,15 +63,33 @@ test('los rulesets de main y develop coinciden exactamente con los job names de 
     assert.equal(statusRule.parameters.strict_required_status_checks_policy, true);
 
     const contexts = statusRule.parameters.required_status_checks.map((c) => c.context);
-    assert.ok(contexts.includes('CI Quality Gate'), 'Debe exigir CI Quality Gate');
-    assert.ok(contexts.length >= 7, 'Debe exigir todos los jobs obligatorios');
+    assert.deepEqual(contexts.sort(), required.map((id) => jobNames.get(id)).sort());
+  }
+});
 
-    for (const ctx of contexts) {
-      assert.ok(
-        jobNames.has(ctx),
-        `Status check '${ctx}' en ${path.basename(rulesetPath)} no coincide con ningún job name en ci.yml`
-      );
+test('la puerta agregada rechaza fallos, omisiones y cancelaciones de cualquier control obligatorio', () => {
+  const yaml = fs.readFileSync(CI_WORKFLOW_PATH, 'utf8');
+  const aggregate = yaml.split('\n  ci-quality-gate:\n')[1];
+  assert.match(aggregate, /\n    if: always\(\)/);
+  const statuses = [...aggregate.matchAll(/^ {10}(RES_[A-Z]+):/gm)].map(([, name]) => name);
+  assert.equal(statuses.length, 7);
+  const gate = aggregate.split('\n        run: |\n')[1].replace(/^ {10}/gm, '');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'farmbovi-ci-gate-'));
+  try {
+    const env = {
+      ...process.env, GITHUB_STEP_SUMMARY: path.join(directory, 'summary'),
+      ...Object.fromEntries(statuses.map((name) => [name, 'success']))
+    };
+    execFileSync('bash', ['-e', '-c', gate], { env, stdio: 'pipe' });
+    for (const name of statuses) {
+      for (const status of ['failure', 'skipped', 'cancelled', '']) {
+        assert.throws(() => execFileSync('bash', ['-e', '-c', gate], {
+          env: { ...env, [name]: status }, stdio: 'pipe'
+        }), { status: 1 });
+      }
     }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -114,6 +139,14 @@ test('check-dotnet-vulnerabilities.mjs pasa sin CVEs y falla ante severidad High
         { cwd: REPO_ROOT, stdio: 'pipe' }
       );
     }, 'Debe fallar con exit code != 0 ante vulnerabilidad High');
+    fs.writeFileSync(vulnJson, JSON.stringify({
+      projects: [{ path: 'BackEnd/FarmBovi.Api.csproj' }],
+      problems: [{ level: 'warning', code: 'NU1900', text: 'Unable to load vulnerability data' }]
+    }));
+    assert.throws(() => {
+      execFileSync('node', ['scripts/ci/check-dotnet-vulnerabilities.mjs', '--input', vulnJson],
+        { cwd: REPO_ROOT, stdio: 'pipe' });
+    }, 'Debe fallar cuando la fuente no entrega datos de vulnerabilidades');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

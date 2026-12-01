@@ -32,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -113,6 +115,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
@@ -204,6 +208,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
@@ -287,6 +293,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
@@ -365,6 +373,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v6
@@ -436,6 +446,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -465,11 +477,11 @@ jobs:
         with:
           fail-on-severity: high
 
-      - name: Audit Frontend npm dependencies (fail on High/Critical)
+      - name: Audit Frontend npm dependencies (fail on Moderate/High/Critical)
         working-directory: FrontEnd
         run: |
           mkdir -p ../artifacts/reports
-          npm audit --audit-level=high --json > ../artifacts/reports/npm-audit-report.json
+          npm audit --audit-level=moderate --json > ../artifacts/reports/npm-audit-report.json
 
       - name: Restore & audit Backend NuGet dependencies (fail on High/Critical)
         run: |
@@ -501,12 +513,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: FrontEnd/package-lock.json
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Restore and publish the Backend candidate
@@ -517,17 +531,18 @@ jobs:
         with:
           name: frontend-pwa-dist
           path: FrontEnd/dist
-      - name: Install dependencies and Chromium
+      - name: Install dependencies and browser engines
         working-directory: FrontEnd
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: Run browser scenarios against .NET and isolated MariaDB
         working-directory: FrontEnd
         env:
           E2E_BACKEND_DLL: ${{ github.workspace }}/artifacts/e2e-backend/FarmBovi.Api.dll
+          PLAYWRIGHT_WEBKIT: "1"
         run: npm run test:e2e
       - uses: actions/upload-artifact@v4
         if: always()

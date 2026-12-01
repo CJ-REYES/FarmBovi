@@ -6,7 +6,7 @@ El pipeline de integración continua de **CJ-REYES/FarmBovi** (`.github/workflow
 
 ### Reglas inviolables del pipeline
 - **Cero comandos que ignoren errores**: está prohibido el uso de `|| true`, `|| exit 0` o `continue-on-error: true` en cualquiera de los quality gates.
-- **Sin degradación de fallos a advertencias**: cualquier error de compilación, advertencia de C# (`-warnaserror`), advertencia de ESLint (`--max-warnings=0`), prueba fallida, prueba de BD real omitida (`FARMBOVI_REQUIRE_REAL_DB=true`), cambio de modelo EF Core sin migración, CVE `High`/`Critical` o secreto detectado bloquea el merge.
+- Un error de compilación, una advertencia de C# o ESLint, una prueba fallida, la falta de BD real, un cambio de modelo EF Core sin migración, una auditoría obligatoria fallida o un secreto detectado bloquean la puerta de calidad.
 - **Principio de mínimo privilegio**: el workflow declara `permissions: contents: read` a nivel global y nunca expone secretos ni credenciales de producción en logs ni artefactos.
 
 ---
@@ -75,14 +75,14 @@ flowchart LR
 
 ### Pruebas de navegador de la PWA (`playwright-pwa`)
 
-Playwright usa el `frontend-pwa-dist` del mismo workflow, el binario .NET publicado en Release, un MariaDB desechable y Chromium. Aplica las migraciones del candidato al arrancar y prueba el Service Worker, el funcionamiento offline, la sincronización y la interfaz móvil emulada. `Playwright PWA & Offline Integration` forma parte de `CI Quality Gate` y figura en ambos rulesets locales.
+Playwright usa el `frontend-pwa-dist` del mismo workflow, el binario .NET publicado en Release y un MariaDB desechable. Chromium ejecuta la suite completa y WebKit ejecuta los recorridos responsive marcados. El entorno aplica las migraciones del candidato al arrancar. `Playwright PWA & Offline Integration` forma parte de `CI Quality Gate` y figura en ambos rulesets locales. Para repetir el segundo motor localmente, instala Chromium y WebKit con Playwright y ejecuta `PLAYWRIGHT_WEBKIT=1 npm run test:e2e` en `FrontEnd`.
 
 ### 3.6 `Dependency & Secret Security Audit` (`dependency-and-secret-audit`)
 - **Auto-verificación del pipeline**: `node --test scripts/ci/ci-quality-gates.test.mjs` verifica que `ci.yml` nunca incluya `continue-on-error: true` ni `|| true` y que los status checks de los rulesets coincidan exactamente con los job names del workflow.
 - **Escaneo de secretos**: `node scripts/ci/check-secrets.mjs` analiza todos los archivos rastreados en Git buscando claves privadas, tokens cloud/GitHub/Stripe/Slack/Google, archivos `.env`/`appsettings.Production.json`/`*.pem`/`*.key` rastreados, contraseñas hardcodeadas en `BackEnd/appsettings.json` y exclusión de `appsettings.Development.json` en publicación.
 - **GitHub Dependency Review (en PRs)**: `actions/dependency-review-action@v4` con `fail-on-severity: high`.
-- **Auditoría npm**: `npm audit --audit-level=high --json > ../artifacts/reports/npm-audit-report.json` (falla ante cualquier vulnerabilidad `High` o `Critical`).
-- **Auditoría NuGet**: `node scripts/ci/check-dotnet-vulnerabilities.mjs` ejecuta `dotnet list FarmBovi.sln package --vulnerable --include-transitive --format json` y falla con código de salida `1` ante cualquier vulnerabilidad `High` o `Critical` (supliendo el comportamiento de `dotnet list` que por defecto devuelve código `0`).
+- **Auditoría npm.** `npm audit --audit-level=moderate --json` bloquea avisos moderados y superiores, así como errores de consulta. El override de `glob@14.0.7` se aplica solo a `workbox-build`. Workbox 7.4.1 sigue usando `globSync` con `cwd`, `follow` e `ignore`. El lockfile resuelve `minimatch@11.0.10`. Revisa el override cuando Workbox publique una versión que incluya la corrección compatible. [Seguimiento de Workbox](https://github.com/GoogleChrome/workbox/issues/3599)
+- **Auditoría NuGet.** Tras restaurar en modo bloqueado, `node scripts/ci/check-dotnet-vulnerabilities.mjs` audita dependencias directas y transitivas. Falla si la fuente de avisos da error o el informe carece de proyectos, y bloquea vulnerabilidades `High` o `Critical`.
 - **Actualizaciones proactivas**: `.github/dependabot.yml` monitorea semanalmente `npm`, `nuget` y `github-actions`.
 
 ### 3.7 `CI Quality Gate` (`ci-quality-gate`)
