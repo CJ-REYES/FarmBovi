@@ -122,7 +122,16 @@ public sealed class AlimentacionController(FarmDbContext db, RanchAccessService 
         var existing = await db.Alimentaciones.AsNoTracking()
             .FirstOrDefaultAsync(a => a.IdAlimentacion == item.IdAlimentacion, ct);
         if (existing is not null)
+        {
+            var (_, existingError) = await ResolveAndValidateTargetRanchAsync(
+                userId.Value,
+                existing.IdAnimal,
+                existing.IdLote,
+                ct);
+            if (existingError is not null) return existingError;
+
             return Ok(existing);
+        }
 
         item.IdAutor = userId.Value;
         item.Alimento = item.Alimento.Trim();

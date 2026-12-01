@@ -1,4 +1,5 @@
 using FarmBovi.Api.Data;
+using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -47,10 +48,18 @@ public sealed class RanchosController(FarmDbContext db, RanchAccessService acces
     }
 
     [HttpPost]
-    public async Task<ActionResult<Rancho>> Create(Rancho item, CancellationToken ct)
+    public async Task<ActionResult<Rancho>> Create(RanchoCreateDto input, CancellationToken ct)
     {
         var userId = RanchAccessService.GetUserId(User);
         if (userId is null) return Unauthorized();
+
+        var item = new Rancho
+        {
+            IdRancho = input.IdRancho ?? Guid.Empty,
+            Nombre = input.Nombre,
+            UbicacionGeneral = input.UbicacionGeneral,
+            Estado = input.Estado
+        };
 
         if (string.IsNullOrWhiteSpace(item.Nombre) ||
             string.IsNullOrWhiteSpace(item.UbicacionGeneral) ||

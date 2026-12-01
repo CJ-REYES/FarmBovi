@@ -16,7 +16,6 @@ public sealed class RanchoCreateDto
     [Required, NotWhiteSpace, MaxLength(20)]
     public string Estado { get; set; } = string.Empty;
 
-    [NotEmptyGuid(AllowNull = true)]
     public int? IdAutor { get; set; }
 }
 
@@ -31,7 +30,6 @@ public sealed class RanchoUpdateDto
     [Required, NotWhiteSpace, MaxLength(20)]
     public string Estado { get; set; } = string.Empty;
 
-    [NotEmptyGuid(AllowNull = true)]
     public int? IdAutor { get; set; }
 
     [ValidDateRange(AllowNull = true)]

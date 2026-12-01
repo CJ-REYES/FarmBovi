@@ -41,8 +41,7 @@ namespace FarmBovi.Api.Migrations
             migrationBuilder.Sql(@"
                 UPDATE `usuario` u
                 INNER JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = u.`Id`
-                SET u.`CreadoEn` = m.`LegacyCreadoEn`
-                WHERE m.`LegacyCreadoEn` IS NOT NULL;
+                SET u.`CreadoEn` = COALESCE(m.`LegacyCreadoEn`, UTC_TIMESTAMP(6));
             ");
 
             migrationBuilder.AlterColumn<decimal>(
@@ -115,46 +114,6 @@ namespace FarmBovi.Api.Migrations
                 nullable: false,
                 defaultValue: "");
 
-            migrationBuilder.CreateTable(
-                name: "EventoReproductivo",
-                columns: table => new
-                {
-                    IdEventoReproductivo = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdAnimal = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdSemental = table.Column<Guid>(type: "char(36)", nullable: true),
-                    Tipo = table.Column<string>(type: "varchar(60)", maxLength: 60, nullable: false),
-                    Fecha = table.Column<DateTime>(type: "datetime(6)", nullable: false),
-                    Resultado = table.Column<string>(type: "varchar(120)", maxLength: 120, nullable: true),
-                    Observaciones = table.Column<string>(type: "varchar(1000)", maxLength: 1000, nullable: true),
-                    IdAutor = table.Column<int>(type: "int", nullable: false),
-                    CreadoEn = table.Column<DateTime>(type: "datetime(6)", nullable: false),
-                    VersionRegistro = table.Column<long>(type: "bigint", nullable: false),
-                    EliminadoEn = table.Column<DateTime>(type: "datetime(6)", nullable: true)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_EventoReproductivo", x => x.IdEventoReproductivo);
-                    table.ForeignKey(
-                        name: "FK_EventoReproductivo_Animal_IdAnimal",
-                        column: x => x.IdAnimal,
-                        principalTable: "Animal",
-                        principalColumn: "IdAnimal",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_EventoReproductivo_Animal_IdSemental",
-                        column: x => x.IdSemental,
-                        principalTable: "Animal",
-                        principalColumn: "IdAnimal",
-                        onDelete: ReferentialAction.Restrict);
-                    table.ForeignKey(
-                        name: "FK_EventoReproductivo_usuario_IdAutor",
-                        column: x => x.IdAutor,
-                        principalTable: "usuario",
-                        principalColumn: "Id",
-                        onDelete: ReferentialAction.Restrict);
-                })
-                .Annotation("MySQL:Charset", "utf8mb4");
-
             migrationBuilder.CreateIndex(
                 name: "IX_Pesaje_IdArchivoMultimedia",
                 table: "Pesaje",
@@ -192,21 +151,6 @@ namespace FarmBovi.Api.Migrations
                 principalColumn: "Id",
                 onDelete: ReferentialAction.Restrict);
 
-            migrationBuilder.CreateIndex(
-                name: "IX_EventoReproductivo_IdAnimal",
-                table: "EventoReproductivo",
-                column: "IdAnimal");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_EventoReproductivo_IdAutor",
-                table: "EventoReproductivo",
-                column: "IdAutor");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_EventoReproductivo_IdSemental",
-                table: "EventoReproductivo",
-                column: "IdSemental");
-
             migrationBuilder.AddForeignKey(
                 name: "FK_Pesaje_ArchivoMultimedia_IdArchivoMultimedia",
                 table: "Pesaje",
@@ -242,9 +186,6 @@ namespace FarmBovi.Api.Migrations
             migrationBuilder.DropIndex(
                 name: "IX_Reproduccion_IdAutor",
                 table: "Reproduccion");
-
-            migrationBuilder.DropTable(
-                name: "EventoReproductivo");
 
             migrationBuilder.DropIndex(
                 name: "IX_Pesaje_IdArchivoMultimedia",

@@ -71,6 +71,9 @@ public sealed class UsuarioRanchosController(FarmDbContext db, RanchAccessServic
         if (!await access.CanAccessAsync(userId.Value, item.IdRancho, ct))
             return Forbid();
 
+        if (item.IdUsuario != userId.Value && !await access.IsAdminAsync(userId.Value, item.IdRancho, ct))
+            return Forbid();
+
         return Ok(item);
     }
 

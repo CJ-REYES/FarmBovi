@@ -50,6 +50,14 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         "desconocido", "desconocida", "unknown", "nd", "n/a", "indefinido", "indeterminado", "sin especificar"
     };
 
+    public Task<GenealogiaOperationResult<bool>> ValidarParentescoAsync(
+        Guid idAnimal,
+        Guid? idPadre,
+        Guid? idMadre,
+        int userId,
+        CancellationToken ct) =>
+        ValidateParentescoAsync(idAnimal, idPadre, idMadre, userId, ct);
+
     public async Task<GenealogiaOperationResult<GenealogiaRegistroDto>> RegistrarAsync(
         RegistrarGenealogiaRequest request,
         int userId,

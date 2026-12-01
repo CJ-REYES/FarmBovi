@@ -161,6 +161,218 @@ public sealed class MovimientoAnimalController(
         return CreatedAtAction(nameof(Get), new { id = item.IdMovimiento }, ToResponseDto(item));
     }
 
+    [HttpPost("traslado-rancho/animal")]
+    [ProducesResponseType(typeof(TrasladoRanchoResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<TrasladoRanchoResultDto>> TrasladarAnimalEntreRanchos(
+        TrasladoAnimalRanchoDto dto,
+        CancellationToken ct)
+    {
+        var userId = RanchAccessService.GetUserId(User);
+        if (userId is null) return Unauthorized();
+
+        var animal = await db.Animales.FirstOrDefaultAsync(
+            a => a.IdAnimal == dto.IdAnimal && a.EliminadoEn == null,
+            ct);
+        if (animal is null) return this.NotFoundProblem("El animal solicitado no existe o está eliminado.");
+
+        var origen = await db.Ranchos.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.IdRancho == animal.IdRancho && r.EliminadoEn == null, ct);
+        if (origen is null) return this.NotFoundProblem("El rancho de origen no existe o está eliminado.");
+
+        if (!await access.IsAdminAsync(userId.Value, origen.IdRancho, ct) ||
+            !await access.IsAdminAsync(userId.Value, dto.IdRanchoDestino, ct))
+            return Forbid();
+
+        var destino = await db.Ranchos.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.IdRancho == dto.IdRanchoDestino && r.EliminadoEn == null, ct);
+        if (destino is null) return this.NotFoundProblem("El rancho de destino no existe o está eliminado.");
+
+        Lote? loteDestino = null;
+        if (dto.IdLoteDestino is { } loteId)
+        {
+            loteDestino = await db.Lotes.AsNoTracking()
+                .FirstOrDefaultAsync(l => l.IdLote == loteId && l.EliminadoEn == null, ct);
+            if (loteDestino is null)
+                return this.ValidationError("El lote de destino no existe o está eliminado.", nameof(dto.IdLoteDestino));
+            if (loteDestino.IdRancho != destino.IdRancho)
+                return this.ValidationError("El lote de destino debe pertenecer al rancho de destino.", nameof(dto.IdLoteDestino));
+        }
+
+        var duplicateArete = await db.Animales.AsNoTracking().AnyAsync(
+            a => a.IdRancho == destino.IdRancho && a.EliminadoEn == null &&
+                 a.IdAnimal != animal.IdAnimal && a.Arete.ToLower() == animal.Arete.ToLower(),
+            ct);
+        if (duplicateArete)
+            return this.ConflictProblem($"Ya existe el arete '{animal.Arete}' en el rancho de destino.");
+
+        var oldRanchId = animal.IdRancho;
+        var oldLotId = animal.IdLote;
+        var ahora = dto.Fecha.HasValue ? ApiProblemResults.EnsureUtc(dto.Fecha.Value) : DateTime.UtcNow;
+        var movement = new MovimientoAnimal
+        {
+            IdMovimiento = Guid.NewGuid(),
+            IdAnimal = animal.IdAnimal,
+            IdLoteOrigen = oldLotId,
+            IdLoteDestino = dto.IdLoteDestino,
+            Tipo = "Traslado",
+            Fecha = ahora,
+            OrigenExterno = $"Rancho: {origen.Nombre}",
+            DestinoExterno = $"Rancho: {destino.Nombre}",
+            Motivo = dto.Motivo?.Trim(),
+            IdAutor = userId.Value,
+            CreadoEn = DateTime.UtcNow,
+            VersionRegistro = 1
+        };
+
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        animal.IdRancho = destino.IdRancho;
+        animal.IdLote = dto.IdLoteDestino;
+        animal.VersionRegistro++;
+        db.MovimientosAnimales.Add(movement);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            if (tx is not null) await tx.RollbackAsync(ct);
+            return this.ConflictProblem("No se pudo trasladar el animal por un conflicto de datos.");
+        }
+
+        return Ok(new TrasladoRanchoResultDto(
+            "Animal",
+            oldRanchId,
+            origen.Nombre,
+            destino.IdRancho,
+            destino.Nombre,
+            1,
+            null,
+            [ToAnimalResponseDto(animal)],
+            [ToResponseDto(movement)],
+            $"El animal {animal.Arete} fue trasladado al rancho {destino.Nombre}."));
+    }
+
+    [HttpPost("traslado-rancho/lote")]
+    [ProducesResponseType(typeof(TrasladoRanchoResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<TrasladoRanchoResultDto>> TrasladarLoteEntreRanchos(
+        TrasladoLoteRanchoDto dto,
+        CancellationToken ct)
+    {
+        var userId = RanchAccessService.GetUserId(User);
+        if (userId is null) return Unauthorized();
+
+        var lote = await db.Lotes.FirstOrDefaultAsync(l => l.IdLote == dto.IdLote && l.EliminadoEn == null, ct);
+        if (lote is null) return this.NotFoundProblem("El lote solicitado no existe o está eliminado.");
+
+        var origen = await db.Ranchos.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.IdRancho == lote.IdRancho && r.EliminadoEn == null, ct);
+        if (origen is null) return this.NotFoundProblem("El rancho de origen no existe o está eliminado.");
+
+        if (!await access.IsAdminAsync(userId.Value, origen.IdRancho, ct) ||
+            !await access.IsAdminAsync(userId.Value, dto.IdRanchoDestino, ct))
+            return Forbid();
+
+        var destino = await db.Ranchos.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.IdRancho == dto.IdRanchoDestino && r.EliminadoEn == null, ct);
+        if (destino is null) return this.NotFoundProblem("El rancho de destino no existe o está eliminado.");
+
+        var moveWholeLot = string.Equals(dto.ModoLote.Trim(), "MoverLoteCompleto", StringComparison.OrdinalIgnoreCase);
+        var targetLotId = moveWholeLot ? lote.IdLote : dto.IdLoteDestino;
+        Lote? targetLot = null;
+        if (!moveWholeLot && targetLotId is { } targetId)
+        {
+            targetLot = await db.Lotes.AsNoTracking()
+                .FirstOrDefaultAsync(l => l.IdLote == targetId && l.EliminadoEn == null, ct);
+            if (targetLot is null)
+                return this.ValidationError("El lote de destino no existe o está eliminado.", nameof(dto.IdLoteDestino));
+            if (targetLot.IdRancho != destino.IdRancho)
+                return this.ValidationError("El lote de destino debe pertenecer al rancho de destino.", nameof(dto.IdLoteDestino));
+        }
+
+        if (moveWholeLot && await db.Lotes.AsNoTracking().AnyAsync(
+                l => l.IdRancho == destino.IdRancho && l.EliminadoEn == null && l.IdLote != lote.IdLote &&
+                     l.Nombre.ToLower() == lote.Nombre.ToLower(), ct))
+            return this.ConflictProblem($"Ya existe un lote llamado '{lote.Nombre}' en el rancho de destino.");
+
+        var animals = await db.Animales
+            .Where(a => a.IdRancho == origen.IdRancho && a.IdLote == lote.IdLote && a.EliminadoEn == null)
+            .ToListAsync(ct);
+        var animalIds = animals.Select(a => a.IdAnimal).ToHashSet();
+        var animalTags = animals.Select(a => a.Arete.ToLower()).ToHashSet();
+        var duplicateTag = await db.Animales.AsNoTracking().AnyAsync(
+            a => a.IdRancho == destino.IdRancho && a.EliminadoEn == null &&
+                 !animalIds.Contains(a.IdAnimal) && animalTags.Contains(a.Arete.ToLower()),
+            ct);
+        if (duplicateTag)
+            return this.ConflictProblem("Uno o más aretes ya existen en el rancho de destino.");
+
+        var ahora = dto.Fecha.HasValue ? ApiProblemResults.EnsureUtc(dto.Fecha.Value) : DateTime.UtcNow;
+        var movements = animals.Select(animal => new MovimientoAnimal
+        {
+            IdMovimiento = Guid.NewGuid(),
+            IdAnimal = animal.IdAnimal,
+            IdLoteOrigen = animal.IdLote,
+            IdLoteDestino = targetLotId,
+            Tipo = "Traslado",
+            Fecha = ahora,
+            OrigenExterno = $"Rancho: {origen.Nombre}",
+            DestinoExterno = $"Rancho: {destino.Nombre}",
+            Motivo = dto.Motivo?.Trim(),
+            IdAutor = userId.Value,
+            CreadoEn = DateTime.UtcNow,
+            VersionRegistro = 1
+        }).ToList();
+
+        await using var tx = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (moveWholeLot)
+        {
+            lote.IdRancho = destino.IdRancho;
+            lote.VersionRegistro++;
+        }
+        foreach (var animal in animals)
+        {
+            animal.IdRancho = destino.IdRancho;
+            animal.IdLote = targetLotId;
+            animal.VersionRegistro++;
+        }
+        db.MovimientosAnimales.AddRange(movements);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            if (tx is not null) await tx.RollbackAsync(ct);
+            return this.ConflictProblem("No se pudo trasladar el lote por un conflicto de datos.");
+        }
+
+        return Ok(new TrasladoRanchoResultDto(
+            moveWholeLot ? "LoteCompleto" : "AnimalesDelLote",
+            origen.IdRancho,
+            origen.Nombre,
+            destino.IdRancho,
+            destino.Nombre,
+            animals.Count,
+            moveWholeLot ? ToLoteResponseDto(lote) : null,
+            animals.Select(ToAnimalResponseDto).ToList(),
+            movements.Select(ToResponseDto).ToList(),
+            moveWholeLot
+                ? $"El lote {lote.Nombre} y sus animales fueron trasladados al rancho {destino.Nombre}."
+                : $"Los animales del lote {lote.Nombre} fueron trasladados al rancho {destino.Nombre}."));
+    }
+
     [HttpPut("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
@@ -265,5 +477,38 @@ public sealed class MovimientoAnimalController(
         CreadoEn = m.CreadoEn,
         VersionRegistro = m.VersionRegistro,
         EliminadoEn = m.EliminadoEn
+    };
+
+    private static AnimalResponseDto ToAnimalResponseDto(Animal a) => new()
+    {
+        IdAnimal = a.IdAnimal,
+        IdRancho = a.IdRancho,
+        IdLote = a.IdLote,
+        Arete = a.Arete,
+        Raza = a.Raza,
+        Sexo = a.Sexo,
+        FechaNacimiento = a.FechaNacimiento,
+        FechaIngreso = a.FechaIngreso,
+        Procedencia = a.Procedencia,
+        Estado = a.Estado,
+        FechaSalida = a.FechaSalida,
+        Observaciones = a.Observaciones,
+        IdAutor = a.IdAutor,
+        CreadoEn = a.CreadoEn,
+        VersionRegistro = a.VersionRegistro,
+        EliminadoEn = a.EliminadoEn
+    };
+
+    private static LoteResponseDto ToLoteResponseDto(Lote l) => new()
+    {
+        IdLote = l.IdLote,
+        IdRancho = l.IdRancho,
+        Nombre = l.Nombre,
+        Ubicacion = l.Ubicacion,
+        Estado = l.Estado,
+        IdAutor = l.IdAutor,
+        CreadoEn = l.CreadoEn,
+        VersionRegistro = l.VersionRegistro,
+        EliminadoEn = l.EliminadoEn
     };
 }
