@@ -132,23 +132,18 @@
 }
 
 .app-pwa-notices {
-  position: fixed;
-  inset-inline: var(--safe-area-left) var(--safe-area-right);
-  bottom: calc(var(--safe-area-bottom) + 1rem);
+  margin-bottom: 0.75rem;
 }
 
-/* En pantallas táctiles y estrechas, los avisos comparten el scroll y no
-   quedan encima de los campos o de las acciones del formulario. */
+.app-pwa-notices:empty {
+  display: none;
+}
+
+/* Los avisos comparten el scroll con el contenido para dejar libres sus acciones. */
 @media (width < 64rem), (any-pointer: coarse) {
   .app-pwa-notices {
-    position: static;
     max-width: none;
-    margin-bottom: 0.75rem;
     padding-inline: 0;
-  }
-
-  .app-pwa-notices:empty {
-    display: none;
   }
 }
 

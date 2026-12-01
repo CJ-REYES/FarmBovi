@@ -89,18 +89,19 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
       await page.route(photoRoute, async (route) => {
         if (route.request().method() !== 'POST') return route.continue();
-        await route.fulfill({ status: 503, headers: { 'Retry-After': '2' }, json: { title: 'Servicio temporalmente no disponible' } });
+        await route.fulfill({ status: 503, headers: { 'Retry-After': '120' }, json: { title: 'Servicio temporalmente no disponible' } });
       });
       await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
       await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(areteSw);
       await page.locator('#boviscale-file-input').setInputFiles({ name: 'actualizacion.png', mimeType: 'image/png', buffer: photo });
       await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
       await expect(page.getByRole('button', { name: 'Eliminar fotografía actualizacion.png' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Reintentar subida de actualizacion.png' })).toBeVisible();
       const beforePhotoUpdate = await readUserIndexedDb(page, account.idUsuario);
       const pendingPhoto = beforePhotoUpdate.media.find((row) => row.cattleId === animalId);
       expect(pendingPhoto).toMatchObject({ _ganabiviEncrypted: { version: 1 } });
       const pendingUpload = beforePhotoUpdate.outbox.find((row) => row.idEntidad === pendingPhoto?.id);
-      expect(pendingUpload).toMatchObject({ entidad: 'media' });
+      expect(pendingUpload).toMatchObject({ entidad: 'media', estado: 'retryable' });
       expect(beforePhotoUpdate.syncCheckpoints.length).toBeGreaterThan(0);
 
       // Cerrar toast transitorio de reconexión si sigue visible
@@ -138,15 +139,12 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       // Aceptar cualquier diálogo de confirmación si hubiese campos con texto
       page.on('dialog', (d) => void d.accept());
 
-      // Aplicar actualización real desde el banner flotante de actualización y esperar la recarga limpia por controllerchange
-      const bannerUpdateBtn = page.getByRole('button', { name: 'Actualizar', exact: true });
-      const reloadPromise = page.waitForEvent('load', { timeout: 20_000 });
-      if (await bannerUpdateBtn.isVisible()) {
-        await bannerUpdateBtn.click();
-      } else {
-        await applyBtn.click();
-      }
-      await reloadPromise;
+      // Aplicar desde la configuración mientras la foto espera su reintento.
+      await expect(page.locator('[data-sync-state="syncing"]').first()).toHaveCount(0);
+      await Promise.all([
+        page.waitForEvent('load', { timeout: 20_000 }),
+        applyBtn.click()
+      ]);
       await expect(page.getByRole('heading', { name: /Configuración del Sistema/i })).toBeVisible({
         timeout: 20_000
       });
@@ -178,7 +176,8 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         idEntidad: pendingPhoto?.id
       });
       await page.unroute(photoRoute);
-      await triggerManualSyncUi(page);
+      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await page.getByRole('button', { name: 'Reintentar subida de actualizacion.png' }).click();
       await waitForZeroPendingOutbox(page, account.idUsuario);
       const storedPhoto = await request.get(`${E2E_API_URL}/api/media/archivos/${pendingPhoto?.id}/contenido`, {
         headers: { Authorization: `Bearer ${account.token}` }
@@ -186,7 +185,8 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
       expect(storedPhoto.status()).toBe(200);
       expect(await storedPhoto.body()).toEqual(photo);
       await page.getByRole('link', { name: 'Bovinos' }).click();
-      await expect(page.getByText(areteSw)).toBeVisible();
+      await expect(page).toHaveURL(/\/cattle$/);
+      await expect(page.getByText(areteSw, { exact: true })).toBeVisible();
       const serverAnimals = await fetchServerAnimals(request, account.token);
       expect(serverAnimals.some((a) => a.arete === areteSw)).toBe(true);
     } finally {
