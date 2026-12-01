@@ -1,0 +1,36 @@
+[Unit]
+Description=GanaBivi, API del entorno de presentación
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ganabivi
+Group=ganabivi
+WorkingDirectory=/opt/ganabivi-presentacion/current/backend
+EnvironmentFile=/etc/ganabivi/presentacion.env
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=DOTNET_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
+ExecStartPre=/usr/bin/test -d /var/lib/ganabivi-presentacion/media
+ExecStartPre=/usr/bin/test -d /var/lib/ganabivi-presentacion/keys
+ExecStart=/usr/bin/dotnet /opt/ganabivi-presentacion/current/backend/FarmBovi.Api.dll
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+StateDirectory=ganabivi-presentacion
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/ganabivi-presentacion
+
+[Install]
+WantedBy=multi-user.target

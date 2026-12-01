@@ -1,124 +1,104 @@
 # API y base de datos
 
-La API usa ASP.NET Core .NET 10 con controladores, Entity Framework Core 10 y SQLite. Para comenzar no necesitas SQL Server ni otra instalación de base de datos.
+La API ASP.NET Core .NET 10 usa Entity Framework Core 10 con el proveedor oficial `MySql.EntityFrameworkCore` 10.0.12. La cadena de conexión se lee de `ConnectionStrings:GanaBivi` y puede sobrescribirse mediante `ConnectionStrings__GanaBivi`.
 
-## Endpoints
+## Preparar MySQL
 
-Base local: `http://localhost:5080`.
+Crea la base antes de iniciar la API (la cuenta de conexión necesita permisos para crear y modificar tablas):
 
-| Método | Ruta | Respuesta correcta |
+```sql
+CREATE DATABASE farmbovi CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+Configura la conexión con variable de entorno para no guardar credenciales reales en Git:
+
+```powershell
+$env:ConnectionStrings__GanaBivi = 'Server=localhost;Port=3306;Database=farmbovi;User ID=farmbovi;Password=CAMBIA_ESTA_CLAVE;'
+dotnet run --project BackEnd
+```
+
+En desarrollo local la API aplica las migraciones al arrancar. Para instalaciones y actualizaciones usa el [procedimiento oficial de despliegue](#migraciones-de-despliegue).
+
+## Migraciones de despliegue
+
+El ejecutable publicado de GanaBivi aplica las migraciones con EF Core. Ejecuta el mismo artefacto que se va a desplegar, con el runtime .NET 10 y `ConnectionStrings__GanaBivi` inyectada desde el entorno autorizado. La base debe existir, aunque esté vacía. La cuenta de migración necesita acceso al catálogo, lectura de bovinos y reservas, escritura en el historial EF y permisos DDL, incluida la creación de triggers. Ensaya con la política de binlog y el usuario que quedará como definidor de los triggers.
+
+1. Activa el modo de mantenimiento. Detén la API y los procesos que escriban en la base. El bloqueo de EF coordina migradores y los procesos de negocio requieren su propia suspensión. Toma un respaldo completo, incluidos triggers e historial de EF, y comprueba que se pueda restaurar.
+2. Ejecuta el preflight con una cuenta de solo lectura que pueda consultar `Animal` y `AreteReservado`. Para cubrir bases nuevas y versiones en las que alguna tabla aún no existe, usa `SELECT` sobre el esquema de destino. El código `0` indica que se completó la comprobación, `2` indica colisiones y `1` indica un fallo, incluidos los casos de permisos insuficientes o configuración ausente. Las bajas lógicas se incluyen. Para una revisión autorizada, añade `--details` y guarda el resultado en un lugar restringido. Solo se añaden grupos e identificadores técnicos `IdAnimal`.
+3. Con la cuenta de migración, aplica el comando oficial. Repite el comando para confirmar que el esquema y el historial convergieron. Mantén el estado de mantenimiento si un comando falla.
+4. Después de la verificación, inicia la API nueva y confirma `/health`. El comando ya valida el índice único global, la tabla de reservas, los triggers de alta y edición y su correspondencia con el historial.
+
+```sh
+dotnet artifacts/publish/FarmBovi.Api.dll --preflight-ear-tags
+dotnet artifacts/publish/FarmBovi.Api.dll --migrate-database
+dotnet artifacts/publish/FarmBovi.Api.dll --migrate-database
+```
+
+El preflight compara los aretes con `TRIM` y `utf8mb4_unicode_ci`, tal como hace el índice global. El arete sigue siendo texto, conserva sus ceros iniciales y admite hasta 50 caracteres Unicode. Solo se recortan espacios U+0020 en los extremos. IndexedDB reconoce coincidencias locales exactas o con diferencia de mayúsculas ASCII. El servidor decide las equivalencias de colación y devuelve `409 EAR_TAG_UNAVAILABLE` sin identificar registros ajenos. Si se detectan colisiones entre bovinos o con reservas, detén la actualización hasta que el propietario resuelva y verifique los datos. El comando repite el preflight antes de aplicar cambios.
+
+Si una ejecución se interrumpe y deja el índice global o una tabla `AreteReservado` sin su registro de migración, vuelve a ejecutar el mismo migrador durante el mantenimiento. Comprueba las definiciones reales y crea únicamente los triggers faltantes. Solo actualiza el historial después de verificar el resultado. Las reservas existentes se conservan. Un objeto incompatible o un historial registrado con objetos faltantes detiene el comando. En ese caso, conserva el respaldo y el esquema para diagnóstico y ensaya la recuperación en una copia antes de reintentar. MySQL y MariaDB pueden confirmar DDL de manera implícita. El respaldo es el punto de recuperación para volver a la versión previa.
+
+La verificación operativa usa registros sintéticos en una transacción InnoDB que se revierte tanto en caso de éxito como de error. La cuenta de migración necesita ejecutar esa prueba sobre `Usuario`, `Rancho`, `Animal` y `AreteReservado`. Conserva los permisos de lectura y de bloqueo que necesitan los definidores de ambos triggers. Ante un fallo de la prueba, mantén la aplicación en mantenimiento hasta corregir los permisos y verificar de nuevo.
+
+CI aplica este procedimiento en MySQL 8.0 y MariaDB 11 y ejercita la recuperación en bases desechables. El paquete 12.1 se validó localmente con MySQL 8.0.46 y MariaDB 11.8.10. El antiguo SQL idempotente envolvía `CREATE TRIGGER` en un bloque condicional que MariaDB rechazaba. Los datos reales requieren un preflight autorizado del entorno antes de aplicar la migración.
+
+## Controladores CRUD y autorización
+
+La API aplica una política global JWT (`FallbackPolicy`). El contrato enumera las excepciones públicas de autenticación, la sonda de estado y los avatares públicos. [Contrato oficial v1](15-contrato-oficial-api-v1.md)
+
+Además del token JWT válido, los controladores de dominio aplican aislamiento por rancho mediante `RanchAccessService` y `[RanchScope]`. Los permisos se evalúan sobre la membresía activa (`UsuarioRancho` activo y sin `FechaBaja`) y el rol del usuario. Administrar un rancho (`PUT`/`DELETE` de `/api/ranchos`) o sus membresías requiere rol `Admin`, `Administrador` o `Propietario` en ese rancho. El alcance administrativo permite consultar miembros y gestionar sus membresías. Los cambios de perfil y contraseña y la revocación de sesiones globales corresponden a los flujos de autoservicio del titular.
+
+| Modelo | Ruta | Clave |
 | --- | --- | --- |
-| GET | `/api/cattle` | `200` con todos los bovinos, ordenados por arete |
-| GET | `/api/cattle/{id}` | `200` con un bovino; `404` si no existe |
-| POST | `/api/cattle` | `201` con el registro y cabecera `Location` |
-| PUT | `/api/cattle/{id}` | `200` con el registro actualizado; `404` si no existe |
-| DELETE | `/api/cattle/{id}` | `204` sin cuerpo; `404` si no existe |
-| GET | `/health` | `200 Healthy` si SQLite responde; `503` si falla |
+| Animal | `/api/animales` | `IdAnimal` |
+| Lote | `/api/lotes` | `IdLote` |
+| Potrero | `/api/sync/operaciones` y `/api/sync/cambios` con entidad `pastures` | `IdPotrero` |
+| Rancho | `/api/ranchos` | `IdRancho` |
+| Usuario | `/api/usuarios` | `IdUsuario` |
+| UsuarioRancho | `/api/usuario-ranchos` | `IdUsuarioRancho` |
+| Alimentación | `/api/alimentacion` | `IdAlimentacion` |
+| Evento sanitario | `/api/eventos-sanitarios` | `IdEventoSanitario` |
+| Evento reproductivo | `/api/eventos-reproductivos` | `IdEventoReproductivo` |
+| Tratamiento | `/api/tratamientos` | `IdTratamiento` |
+| Movimiento animal | `/api/movimientos-animales` | `IdMovimiento` |
+| Recordatorio | `/api/recordatorios` | `IdRecordatorio` |
 
-Swagger está habilitado solo en `Development`: abre `http://localhost:5080/swagger`. Las peticiones de ejemplo están en `BackEnd/FarmBovi.Api.http`.
+Las respuestas habituales son `200` para consultas, `201` al crear, `204` al actualizar o eliminar, `401` sin JWT o con token inválido/vencido, `403` si el usuario no tiene permisos sobre el rancho o recurso, `404` si la clave no existe y `400` si la validación del request falla. Las contraseñas se reciben como `Contrasena`, se guardan con hash y nunca se devuelven en las respuestas. Para cambiar la propia contraseña en `PUT /api/usuarios/{id}` se requiere `ContrasenaActual`.
 
-La lista inicial devuelve todos los registros porque es un módulo de arranque. Para crecer incorpora filtros, paginación y autorización. El `DELETE` actual elimina físicamente el bovino; si después registras vacunas o movimientos relacionados, define un archivado y reglas para conservar el historial.
+## Inicio de sesión y sincronización Pull
 
-## Datos de entrada
+Configura `Jwt__SigningKey` con una clave aleatoria de al menos 32 bytes, además de `Jwt__Issuer` y `Jwt__Audience`. En despliegue, usa variables de entorno o el almacén de secretos. La API rechaza la clave pública de `appsettings.Development.json` y emite la cookie de sesión con `Secure` y `HttpOnly`. Cuando la PWA y la API servidas por HTTPS tengan orígenes distintos, enumera los orígenes de la PWA en `Cors__AllowedOrigins__0` y las entradas siguientes. La admisión automática de orígenes LAN pertenece al entorno Development.
 
-POST y PUT reciben el mismo cuerpo:
+Kestrel acepta `X-Forwarded-For` y `X-Forwarded-Proto` de un salto desde Nginx local en `127.0.0.1` o `::1`. Si el proxy vive en otro host, configura su IP con `ForwardedHeaders__KnownProxies__0` y agrega entradas numeradas cuando corresponda. El proxy debe fijar los encabezados de IP y esquema a partir de la conexión entrante. Verifica que el tráfico directo hacia Kestrel quede restringido. Los límites HTTP se aplican por instancia. Un despliegue con varias réplicas necesita controles coordinados en el proxy para aplicar un cupo común.
 
-```json
-{
-  "earTag": "MX-001",
-  "name": "Luna",
-  "breed": "Holstein",
-  "sex": "Hembra",
-  "birthDate": "2024-03-15"
-}
+`POST /api/auth/login` recibe `{ "correo": "...", "contrasena": "..." }` y devuelve un JWT y los ranchos activos asignados al usuario. `GET /api/sync/cambios` acepta el JWT mediante `Authorization: Bearer {token}` o la cookie de sesión. Usa `entidad`, `idRancho`, `cursorOpaco` y `limite` para consultar los cambios del rancho autorizado. La respuesta incluye `cambios`, `siguienteCursorOpaco` y `hayMasPaginas`. Reenvía el cursor opaco tal como se recibió. El límite predeterminado es 100.
+
+`POST /api/sync/operaciones` recibe altas, actualizaciones y eliminaciones idempotentes. Actualizar o eliminar requiere `versionBase`; un conflicto de versión devuelve `409`. Los endpoints de `api/usuarios` también requieren JWT. Consulta [el contrato completo de sincronización](08-contrato-sincronizacion.md) para las estructuras de Push/Pull y las reglas de migración.
+
+El arranque de la API exige `Jwt:SigningKey`. Los valores predeterminados de `Jwt:Issuer` y `Jwt:Audience` son `FarmBovi.Api` y `FarmBovi.Clients`. `CambioServidor` mantiene el historial compartido entre Pull, Push y auditoría. Configura también `LocalStorage__KeyRingPath` con el directorio privado y persistente para las claves de protección de sobres. [Ciclo de vida de claves IndexedDB](12-seguridad-autenticacion-offline.md#cifrado-de-indexeddb)
+
+Las relaciones entre animal, lote y rancho, y entre usuario y rancho, tienen claves foráneas. El arete es único en toda la plataforma y sigue reservado tras una baja lógica. El nombre del lote es único dentro del rancho. El correo y la asignación usuario-rancho también son únicos.
+
+La migración de potreros agrega ubicaciones físicas independientes de los grupos existentes. Las referencias `IdPotrero` empiezan vacías en los expedientes históricos y conservan el lote original. Los traslados registran sus ubicaciones de origen y destino cuando se conocen. El peso real y la estimación usan columnas separadas y una restricción que valida el origen. [BoviScale Vision y pesajes](09-boviscale.md)
+
+## Esquema y cambio desde SQLite
+
+La migración `InitialMySqlModels` crea las cinco tablas para MySQL. La migración previa creaba una tabla SQLite `Cattle` y no es compatible con este esquema. Cambiar el proveedor no copia los datos existentes: exporta y transforma los registros de SQLite por separado antes de usar información que necesites conservar.
+
+Para crear una migración después de modificar los modelos:
+
+```powershell
+dotnet ef migrations add NombreDelCambio --project BackEnd --startup-project BackEnd
 ```
 
-| Campo | Regla |
-| --- | --- |
-| `earTag` | Obligatorio, de 1 a 40 letras ASCII, números o guiones; comienza con letra o número |
-| `name` | Opcional, hasta 80 caracteres; omitirlo conserva la cadena vacía del DTO |
-| `breed` | Obligatorio, hasta 80 caracteres |
-| `sex` | `Hembra` o `Macho`, respetando mayúsculas; si se omite usa `Hembra` |
-| `birthDate` | Opcional: `null` o fecha `YYYY-MM-DD`; no puede ser futura según la fecha UTC del servidor |
+Revisa la migración y pruébala con el [procedimiento oficial de despliegue](#migraciones-de-despliegue).
 
-El arete se normaliza a mayúsculas antes de guardarse. `mx-001` y `MX-001` representan el mismo identificador. El índice único de SQLite evita duplicados incluso si dos peticiones coinciden.
+## Pruebas
 
-Ejemplo de respuesta:
+Ejecuta las pruebas automatizadas con:
 
-```json
-{
-  "id": 1,
-  "earTag": "MX-001",
-  "name": "Luna",
-  "breed": "Holstein",
-  "sex": "Hembra",
-  "birthDate": "2024-03-15",
-  "createdAt": "2026-10-08T18:00:00Z"
-}
+```powershell
+dotnet test FarmBovi.sln
 ```
 
-`id` y `createdAt` los genera el servidor. La fecha de nacimiento usa `DateOnly`, sin hora ni zona horaria. La fecha de creación se devuelve en UTC. PUT reemplaza los campos editables; no es una actualización parcial.
-
-## Errores
-
-Los errores de entrada devuelven `400` con `ValidationProblemDetails`, incluyendo un diccionario `errors`. Un arete duplicado devuelve `409`:
-
-```json
-{
-  "title": "Arete duplicado",
-  "status": 409,
-  "detail": "Ya existe un bovino con este arete. Usa un identificador diferente."
-}
-```
-
-El navegador muestra los mensajes de validación y conflicto. Si ocurre un fallo interno, la API usa un error estándar y registra los detalles en el servidor.
-
-## SQLite local
-
-Ruta predeterminada: `BackEnd/App_Data/farmbovi.db`. La API la resuelve desde su carpeta de contenido para que `dotnet run --project BackEnd` funcione desde la raíz. La base y sus archivos auxiliares están excluidos de Git.
-
-Los registros sobreviven al reinicio de la API. La copia del navegador no sustituye esta persistencia. Para comenzar desde cero en desarrollo, detén la API y elimina la base local; en el siguiente inicio se reconstruye con las migraciones. Esto elimina permanentemente tus registros locales.
-
-SQLite es una elección de arranque para un proceso con disco persistente. Para múltiples réplicas o mayor concurrencia conviene elegir una base de servidor, como PostgreSQL o SQL Server, y generar migraciones adecuadas a ese proveedor.
-
-## Migraciones
-
-Una migración es código C# que describe un cambio de tablas. Se sube a Git para que otra computadora pueda crear el mismo esquema. La migración inicial está incluida; no necesitas generarla otra vez.
-
-El proyecto evita `EnsureCreated` porque esa técnica no evoluciona el esquema con migraciones. Durante desarrollo, `Program.cs` aplica `MigrateAsync` al iniciar. En producción debes aplicar las migraciones explícitamente.
-
-Para añadir una propiedad o entidad:
-
-1. Edita `Models` y la configuración de `FarmDbContext`.
-2. Ajusta los DTOs y la interfaz si cambió el contrato.
-3. Desde la raíz, ejecuta:
-
-```bash
-dotnet tool restore
-dotnet ef migrations add NombreDescriptivo --project BackEnd --startup-project BackEnd --output-dir Migrations
-dotnet ef database update --project BackEnd --startup-project BackEnd
-```
-
-4. Revisa `Up`, `Down` y el snapshot generado antes de subirlos a Git.
-
-Consulta las migraciones:
-
-```bash
-dotnet ef migrations list --project BackEnd --startup-project BackEnd
-```
-
-Para una base de producción, detén escrituras y respalda la base; luego aplica al archivo persistente previsto:
-
-```bash
-export ASPNETCORE_ENVIRONMENT=Production
-export ConnectionStrings__FarmBovi='Data Source=/ruta/persistente/farmbovi.db'
-dotnet ef database update --project BackEnd --startup-project BackEnd
-```
-
-La carpeta de destino debe existir. No mezcles migraciones de distintos proveedores. Microsoft documenta los procedimientos en [Aplicar migraciones de EF Core](https://learn.microsoft.com/en-us/ef/core/managing-schemas/migrations/applying).
-
-## Cambiar dependencias
-
-En este repositorio, los paquetes `Microsoft.EntityFrameworkCore.*` y la herramienta local `dotnet-ef` están en `10.0.14`. Mantén los paquetes de EF Core y `dotnet-ef` en la misma versión de parche `10.0.x`. Para actualizar el parche, modifica las referencias del proyecto y `.config/dotnet-tools.json`, ejecuta `dotnet restore --force-evaluate FarmBovi.sln` y sube `BackEnd/packages.lock.json`. CI usa `--locked-mode` para detectar cambios no reflejados en el lockfile.
-
-Cambiar de .NET 8 a .NET 10 no exige por sí solo una migración de esquema de SQLite. Genera una migración únicamente cuando cambie el modelo de datos y revisa su contenido antes de aplicarla.
+El verificador usa EF Core InMemory y comprueba las acciones CRUD; no sustituye una prueba de integración contra una instancia MySQL.

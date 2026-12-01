@@ -2,6 +2,10 @@
 **/node_modules/
 **/dist/
 **/coverage/
+**/e2e-results/
+**/playwright-report/
+**/test-results/
+**/TestResults/
 **/.vite/
 **/dev-dist/
 *.tsbuildinfo
@@ -14,6 +18,7 @@ yarn-error.log*
 **/obj/
 **/wwwroot/
 **/App_Data/
+BackEnd/public/imagenes/
 **/publish/
 artifacts/
 *.db
@@ -55,3 +60,7 @@ Thumbs.db
 .agents/
 .codex/
 .aws/
+
+# Private demo workspace
+**/.ganabivi-demo/
+**/.ganabivi-presentacion/

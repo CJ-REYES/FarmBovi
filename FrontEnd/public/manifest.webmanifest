@@ -1,0 +1,98 @@
+{
+  "id": "/",
+  "name": "GanaBivi",
+  "short_name": "GanaBivi",
+  "description": "Plataforma Agritech offline-first para el control y seguimiento ganadero desde cualquier dispositivo, incluso sin señal.",
+  "lang": "es-MX",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
+  "theme_color": "#143A2E",
+  "background_color": "#143A2E",
+  "prefer_related_applications": false,
+  "categories": [
+    "business",
+    "productivity",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/pwa-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Panel Principal",
+      "short_name": "Panel",
+      "description": "Abrir resumen operativo del rancho",
+      "url": "/dashboard",
+      "icons": [
+        {
+          "src": "/icons/pwa-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Registrar Bovino",
+      "short_name": "Nuevo Bovino",
+      "description": "Crear expediente individual de bovino offline",
+      "url": "/cattle/new",
+      "icons": [
+        {
+          "src": "/icons/pwa-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Instalar GanaBivi",
+      "short_name": "Instalar",
+      "description": "Guía de instalación PWA y verificación offline",
+      "url": "/install",
+      "icons": [
+        {
+          "src": "/icons/pwa-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

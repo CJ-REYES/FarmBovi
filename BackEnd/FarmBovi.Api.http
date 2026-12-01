@@ -1,37 +1,72 @@
-@baseUrl = http://localhost:5080
+@FarmBovi_Api_HostAddress = http://localhost:5080
+@Token = PEGA_AQUI_TU_TOKEN_JWT
+@IdRancho = 00000000-0000-0000-0000-000000000001
+@IdOperacion = 00000000-0000-0000-0000-000000000101
+@IdAnimal = 00000000-0000-0000-0000-000000000201
 
-### Database health
-GET {{baseUrl}}/health
+### Salud de la API y base de datos
+GET {{FarmBovi_Api_HostAddress}}/health
+Accept: application/json
 
-### List cattle
-GET {{baseUrl}}/api/cattle
-
-### Create a sample bovine (modifies the database)
-POST {{baseUrl}}/api/cattle
+### 1. Iniciar sesión para obtener JWT y ranchos asignados (Angel - PR #24)
+POST {{FarmBovi_Api_HostAddress}}/api/auth/login
 Content-Type: application/json
 
 {
-  "earTag": "MX-001",
-  "name": "Luna",
-  "breed": "Holstein",
-  "sex": "Hembra",
-  "birthDate": "2024-03-15"
+  "correo": "angel@example.com",
+  "contrasena": "Password123!"
 }
 
-### Read one (replace 1 with the ID returned by POST)
-GET {{baseUrl}}/api/cattle/1
-
-### Update one
-PUT {{baseUrl}}/api/cattle/1
+### 2. Enviar operación Push: Crear Animal (Roberto - PR #23)
+POST {{FarmBovi_Api_HostAddress}}/api/sync/operaciones
+Authorization: Bearer {{Token}}
 Content-Type: application/json
 
 {
-  "earTag": "MX-001",
-  "name": "Luna",
-  "breed": "Holstein",
-  "sex": "Hembra",
-  "birthDate": "2024-03-15"
+  "idOperacion": "{{IdOperacion}}",
+  "idRancho": "{{IdRancho}}",
+  "idDispositivo": "device-01",
+  "entidad": "Animal",
+  "idRegistro": "{{IdAnimal}}",
+  "operacion": "Crear",
+  "versionBase": null,
+  "datos": {
+    "arete": "MX-SYNC-001",
+    "raza": "Brangus",
+    "sexo": "Macho",
+    "procedencia": "Propio",
+    "estado": "Activo"
+  }
 }
 
-### Delete one permanently
-DELETE {{baseUrl}}/api/cattle/1
+### 3. Reintentar misma operación Push (Idempotencia -> 200 OK con duplicadoIgnorado: true)
+POST {{FarmBovi_Api_HostAddress}}/api/sync/operaciones
+Authorization: Bearer {{Token}}
+Content-Type: application/json
+
+{
+  "idOperacion": "{{IdOperacion}}",
+  "idRancho": "{{IdRancho}}",
+  "idDispositivo": "device-01",
+  "entidad": "Animal",
+  "idRegistro": "{{IdAnimal}}",
+  "operacion": "Crear",
+  "versionBase": null,
+  "datos": {
+    "arete": "MX-SYNC-001",
+    "raza": "Brangus",
+    "sexo": "Macho",
+    "procedencia": "Propio",
+    "estado": "Activo"
+  }
+}
+
+### 4. Descargar cambios del rancho por Pull con cursor (Angel - PR #24)
+GET {{FarmBovi_Api_HostAddress}}/api/sync/cambios?idRancho={{IdRancho}}&limite=100
+Authorization: Bearer {{Token}}
+Accept: application/json
+
+### 5. Consultar bitácora de auditoría del rancho (Roberto - PR #23)
+GET {{FarmBovi_Api_HostAddress}}/api/sync/auditoria?idRancho={{IdRancho}}&entidad=Animal&limite=50
+Authorization: Bearer {{Token}}
+Accept: application/json
