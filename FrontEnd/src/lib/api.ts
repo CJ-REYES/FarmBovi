@@ -1463,7 +1463,7 @@ export const boviScaleApi = {
         headers: {
           'X-Idempotency-Key': input.idSolicitud
         },
-        timeoutMs: 40000
+        timeoutMs: 75000
       }
     );
     return res.data;

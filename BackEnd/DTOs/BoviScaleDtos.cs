@@ -110,6 +110,7 @@ public sealed record PythonEstimateWeightResponseDto(
     [property: JsonPropertyName("animal_id")] Guid? AnimalId,
     [property: JsonPropertyName("status")] string? Status,
     [property: JsonPropertyName("estimated_weight")] decimal? EstimatedWeight,
+    [property: JsonPropertyName("estimated_weight_kg")] decimal? EstimatedWeightKg,
     [property: JsonPropertyName("weight_unit")] string? WeightUnit,
     [property: JsonPropertyName("confidence")] decimal? Confidence,
     [property: JsonPropertyName("weight_range_kg")] PythonWeightRangeDto? WeightRangeKg,

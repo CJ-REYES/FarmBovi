@@ -229,6 +229,16 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(oversized.step).toBe('error_procesamiento');
     expect(oversized.error).toMatch(/10 MB/i);
 
+    // BoviScale-IA admite 8 MiB; el rechazo previo evita subir una foto que el proveedor no aceptará.
+    const providerOversized = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      blob: { size: 9 * 1024 * 1024, type: 'image/jpeg' } as Blob
+    });
+    expect(providerOversized.ok).toBe(false);
+    expect(providerOversized.httpStatus).toBe(413);
+    expect(providerOversized.retryable).toBe(false);
+    expect(providerOversized.error).toMatch(/8 MiB/i);
+
     // Escenario 4: Animal inexistente
     const missingAnimal = await BoviScaleAnalysisService.requestWeightEstimation({
       cattleId: crypto.randomUUID(),
@@ -444,6 +454,24 @@ describe('BoviScaleAnalysisService — Integración con Backend .NET (/api/bovis
     expect(await db.media.get(mediaId)).toMatchObject({
       estadoArchivo: 'subido', intentosSubida: 0, deletedAt: null
     });
+
+    // 413 es definitivo para esta fotografía y no debe volver a la cola de reintentos.
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ detail: 'BoviScale-IA acepta fotografías de hasta 8 MiB.' }),
+        { status: 413, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const tooLarge = await BoviScaleAnalysisService.requestWeightEstimation({
+      cattleId: ANIMAL_ID,
+      existingMediaId: mediaId
+    });
+    expect(tooLarge.ok).toBe(false);
+    expect(tooLarge.httpStatus).toBe(413);
+    expect(tooLarge.retryable).toBe(false);
+    expect(tooLarge.error).toMatch(/8 MiB/i);
+    expect((await MediaRepository.getPendingAnalysisJobs()).some((job) =>
+      job.idTrabajo === tooLarge.idSolicitud)).toBe(false);
     await MediaRepository.cancelAnalysisJob(res422.idSolicitud);
     expect((await db.weighingAnalysisJobs.get(res422.idSolicitud))?.estado).toBe('cancelado');
     expect(await db.media.get(mediaId)).toMatchObject({

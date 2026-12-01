@@ -31,6 +31,7 @@ flowchart LR
     Trigger --> Mig["EF Core Migrations & DB Integrity"]
     Trigger --> Contracts["API & Sync Contract Validation"]
     Trigger --> Sec["Dependency & Secret Security Audit"]
+    Trigger --> Playwright["Playwright PWA & Offline Integration"]
 
     FE --> Gate["CI Quality Gate"]
     MySQL --> Gate
@@ -38,6 +39,7 @@ flowchart LR
     Mig --> Gate
     Contracts --> Gate
     Sec --> Gate
+    Playwright --> Gate
 ```
 
 ### 3.1 `Frontend Quality, Tests & PWA Build` (`frontend-quality-and-build`)
@@ -86,7 +88,7 @@ Playwright usa el `frontend-pwa-dist` del mismo workflow, el binario .NET public
 - **Actualizaciones proactivas**: `.github/dependabot.yml` monitorea semanalmente `npm`, `nuget` y `github-actions`.
 
 ### 3.7 `CI Quality Gate` (`ci-quality-gate`)
-- Job agregador con `if: always()` que depende de los 6 jobs anteriores.
+- Job agregador con `if: always()` que depende de los 7 jobs anteriores.
 - Verifica estrictamente que **todos y cada uno** hayan finalizado con `result == "success"` (rechaza `failure`, `cancelled` y `skipped`).
 - Publica la tabla consolidada en `$GITHUB_STEP_SUMMARY` y falla con exit code `1` si cualquier gate obligatorio falló.
 
@@ -112,7 +114,7 @@ Los rulesets declarativos están versionados en:
 | Resolución obligatoria de conversaciones | Sí | Sí |
 | Rama actualizada con base (`strict_required_status_checks_policy`) | Sí | Sí |
 | Actores con bypass (`bypass_actors`) | Ninguno (`[]`) | Ninguno (`[]`) |
-| Status checks obligatorios (7) | Todos (6 jobs + `CI Quality Gate`) | Todos (6 jobs + `CI Quality Gate`) |
+| Status checks obligatorios (8) | Todos (7 jobs + `CI Quality Gate`) | Todos (7 jobs + `CI Quality Gate`) |
 
 ### Aplicación automática mediante GitHub CLI
 

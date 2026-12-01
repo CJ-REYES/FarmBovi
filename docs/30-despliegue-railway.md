@@ -1,6 +1,6 @@
 # GanaBivi en Railway
 
-Usa [CJ-REYES/FarmBovi](https://github.com/CJ-REYES/FarmBovi) y el SHA aprobado de la rama `codex/ganabivi-railway`. La base de la rama es el commit `22dec2d1d4618b163dbcb8f1fa8f5c27edd0049e`, integrado en `main` por el PR #35. Para cambiar la fuente a `main`, espera la integración del PR de Railway y comprueba sus controles sobre el SHA exacto que vas a publicar.
+Usa [CJ-REYES/FarmBovi](https://github.com/CJ-REYES/FarmBovi) desde `main` y publica el SHA aprobado por Pull Request. `main` ya contiene la preparación persistente de Railway del PR #52 (`0359f8f`); el candidato BoviScale parte de esa versión y conserva su despliegue, sus volúmenes y sus controles. Antes de desplegar, confirma los ocho controles generales y el workflow `GanaBivi Railway` en el mismo candidato aprobado.
 
 ## 1. Crear el entorno y MySQL
 
@@ -71,7 +71,13 @@ Carga la [plantilla de variables](../deploy/ganabivi-railway.env.example) en el 
 | `GANABIVI_RAILWAY_PROVISION` | `import-v1` solo durante la primera carga autorizada |
 | `GANABIVI_RAILWAY_ADMIN_PASSWORD` | Contraseña administrativa temporal para la primera carga o una migración autorizada |
 | `GANABIVI_RAILWAY_CERTIFICATE_BASE64` | PKCS#12 codificado en una sola línea para su primera instalación |
-| `BoviScale__BaseUrl`, `BoviScale__ApiKey` | Vacías hasta habilitar el proveedor autorizado |
+| `BoviScale__BaseUrl` | `https://boviscale-api-production.up.railway.app` al habilitar el proveedor |
+| `BoviScale__AnalyzeEndpoint`, `BoviScale__ApiContract` | `/api/predict` y `boviscale-ia` |
+| `BoviScale__ApiKeyHeaderName`, `BoviScale__ApiKeyScheme` | `Authorization` y `Bearer` |
+| `BoviScale__ApiKey` | Token aleatorio privado de al menos 32 caracteres, solo como secreto Railway |
+| `BoviScale__TimeoutSeconds` | `60` segundos para el servicio de inferencia |
+| `BoviScale__MinValidWeightKg`, `BoviScale__MaxValidWeightKg` | Límites plausibles `15` y `2000` kg |
+| `BoviScale__AllowedWeightUnit`, `BoviScale__ImageTransportFormat` | `kg` y `base64` |
 
 Guarda los valores sensibles en el gestor del operador y en variables privadas o selladas de Railway. La compilación consume dependencias bloqueadas. Mantén los secretos de la API fuera de variables `VITE_`, del repositorio, de los logs y de la imagen. [Variables y referencias en Railway](https://docs.railway.com/variables)
 
@@ -153,6 +159,8 @@ SELECT DatasetVersion, SourceSha, Digest FROM __GanaBiviPresentation WHERE Id = 
 | Manifiesto o clave no recuperables | Recupera el par de volúmenes correcto y el certificado original, su contraseña y el anillo del mismo punto de restauración. |
 | Dominio responde 400 o falla el login | Revisa el dominio canónico, el único origen HTTPS, el puerto dinámico y que el tráfico llegue por el borde HTTP público de Railway. |
 | La primera carga no termina | Revisa tiempo, cuotas y logs de MySQL. Si se interrumpió, repite el aprovisionamiento con los mismos volúmenes. Si encuentra datos incompatibles o un historial parcial, mantén el despliegue detenido y revisa el respaldo y la fase de migración. |
-| BoviScale devuelve 503 | El pesaje manual y la aplicación siguen operativos. Cuando tengas acceso autorizado, configura `BoviScale__BaseUrl` y `BoviScale__ApiKey` en la API. Verifica `BoviScale__AnalyzeEndpoint` y `BoviScale__ApiKeyHeaderName` si el proveedor requiere valores distintos de los publicados. La integración consume la API REST JSON del proveedor y refleja su disponibilidad. |
+| BoviScale devuelve 503 o 502 | El pesaje manual y la aplicación siguen operativos. Revisa que el perfil use HTTPS, `boviscale-ia`, `/api/predict`, `Authorization: Bearer` y un token privado válido. El backend no envía fotografías si la configuración del perfil está incompleta o insegura. |
+| BoviScale devuelve 413 | La API admite JPEG, PNG y WebP de hasta 8 MiB y 50 megapíxeles por fotografía. El backend rechaza archivos más grandes antes de llamar al modelo y no reintenta un HTTP 413. |
+| BoviScale excede el tiempo de espera | El navegador permite 75 s; el backend da hasta 60 s a la inferencia. La red pública de Railway permite solicitudes activas de hasta 15 min, cierra tras 5 min sin transferencia y limita la carga del cuerpo a 5 min. Estos límites dejan margen al ciclo de inferencia; el tamaño de cada imagen lo limita la API de BoviScale. [Especificaciones de red pública de Railway](https://docs.railway.com/networking/public-networking/specs-and-limits) |
 
 El workflow `GanaBivi Railway` construye y prueba la imagen en Docker, con un MySQL separado, volúmenes y un borde TLS de ensayo. La aceptación en Railway debe realizarse sobre el entorno y el dominio reales.

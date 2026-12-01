@@ -8,6 +8,7 @@ namespace FarmBovi.Api.Services.BoviScale;
 public sealed class BoviScalePythonOptions
 {
     public const string SectionName = "BoviScale";
+    public const long BoviScaleIaMaxPhotoBytes = 8L * 1024 * 1024;
 
     /// <summary>URL base interna del servicio Python (ej. <c>http://boviscale-ml:8000</c>).</summary>
     public string BaseUrl { get; set; } = string.Empty;
@@ -18,11 +19,17 @@ public sealed class BoviScalePythonOptions
     /// <summary>Nombre del encabezado HTTP para autenticación servicio-a-servicio.</summary>
     public string ApiKeyHeaderName { get; set; } = "X-Api-Key";
 
+    /// <summary>Esquema opcional de autenticación, por ejemplo <c>Bearer</c>.</summary>
+    public string ApiKeyScheme { get; set; } = string.Empty;
+
+    /// <summary>Contrato del proveedor remoto: <c>legacy</c> o <c>boviscale-ia</c>.</summary>
+    public string ApiContract { get; set; } = "legacy";
+
     /// <summary>Secreto servicio-a-servicio (solo en User Secrets o variable de entorno).</summary>
     public string ApiKey { get; set; } = string.Empty;
 
     /// <summary>Tiempo máximo de espera por solicitud hacia Python en segundos.</summary>
-    public int TimeoutSeconds { get; set; } = 25;
+    public int TimeoutSeconds { get; set; } = 60;
 
     /// <summary>Límite inferior plausible del peso estimado en kilogramos (&gt; 0).</summary>
     public decimal MinValidWeightKg { get; set; } = 15m;
@@ -37,7 +44,10 @@ public sealed class BoviScalePythonOptions
     public string ImageTransportFormat { get; set; } = "base64";
 
     public TimeSpan EffectiveTimeout =>
-        TimeSpan.FromSeconds(Math.Clamp(TimeoutSeconds <= 0 ? 25 : TimeoutSeconds, 1, 120));
+        TimeSpan.FromSeconds(Math.Clamp(
+            TimeoutSeconds <= 0 ? 60 : TimeoutSeconds,
+            1,
+            UsesBoviScaleIaContract ? 60 : 120));
 
     public decimal EffectiveMinWeightKg => MinValidWeightKg > 0 ? MinValidWeightKg : 1m;
 
@@ -50,4 +60,63 @@ public sealed class BoviScalePythonOptions
     public bool SupportsConfiguredImageTransport =>
         string.IsNullOrWhiteSpace(ImageTransportFormat) ||
         string.Equals(ImageTransportFormat.Trim(), "base64", StringComparison.OrdinalIgnoreCase);
+
+    public bool UsesBoviScaleIaContract =>
+        string.Equals(ApiContract?.Trim(), "boviscale-ia", StringComparison.OrdinalIgnoreCase);
+
+    public bool SupportsConfiguredApiContract =>
+        UsesBoviScaleIaContract ||
+        string.Equals(ApiContract?.Trim(), "legacy", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// El perfil BoviScale-IA solo transmite fotografías a un origen HTTPS con la ruta,
+    /// autenticación y formatos que publica el proveedor. El perfil legado no cambia.
+    /// </summary>
+    public bool HasValidBoviScaleIaConfiguration
+    {
+        get
+        {
+            if (!UsesBoviScaleIaContract)
+                return true;
+
+            if (!Uri.TryCreate(BaseUrl?.Trim(), UriKind.Absolute, out var baseUri) ||
+                baseUri.Scheme != Uri.UriSchemeHttps ||
+                !string.Equals(baseUri.AbsolutePath, "/", StringComparison.Ordinal) ||
+                !string.IsNullOrEmpty(baseUri.UserInfo) ||
+                !string.IsNullOrEmpty(baseUri.Query) ||
+                !string.IsNullOrEmpty(baseUri.Fragment) ||
+                !string.Equals(AnalyzeEndpoint?.Trim(), "/api/predict", StringComparison.Ordinal) ||
+                !string.Equals(ApiKeyHeaderName?.Trim(), "Authorization", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(ApiKeyScheme?.Trim(), "Bearer", StringComparison.OrdinalIgnoreCase) ||
+                !IsValidProviderCredential(ApiKey) ||
+                EffectiveWeightUnit != "kg" ||
+                !string.Equals(ImageTransportFormat?.Trim(), "base64", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    public static bool SupportsBoviScaleIaMimeType(string? mimeType) =>
+        mimeType?.Trim().ToLowerInvariant() is "image/jpeg" or "image/png" or "image/webp";
+
+    private static bool IsValidProviderCredential(string? credential)
+    {
+        if (string.IsNullOrWhiteSpace(credential))
+            return false;
+
+        var value = credential.Trim();
+        if (value.Length < 32)
+            return false;
+
+        foreach (var character in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_'))
+                return false;
+        }
+
+        return true;
+    }
 }

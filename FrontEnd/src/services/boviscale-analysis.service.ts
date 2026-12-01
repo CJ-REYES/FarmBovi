@@ -57,6 +57,7 @@ export interface BoviScaleQueueSummary {
 const inFlightJobIds = new Set<string>();
 const inFlightRequestIds = new Set<string>();
 const MAX_ANALYSIS_ATTEMPTS = 12;
+const BOVISCALE_IA_MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 let queueProcessingLock = false;
 
 function isValidBackendEstimationResponse(
@@ -126,6 +127,15 @@ function mapEstimationApiError(err: unknown): {
           err.message ||
           'El modelo de estimación no pudo procesar la fotografía. Captura una imagen más clara del bovino.',
         httpStatus: 422,
+        retryable: false
+      };
+    }
+    if (status === 413) {
+      return {
+        message:
+          err.message ||
+          'La fotografía supera el límite de 8 MiB de BoviScale-IA. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
+        httpStatus: 413,
         retryable: false
       };
     }
@@ -355,6 +365,18 @@ export const BoviScaleAnalysisService = {
           retryable: false
         };
       }
+
+      if (input.blob.size > BOVISCALE_IA_MAX_PHOTO_BYTES) {
+        onStepChange?.('error_procesamiento');
+        return {
+          ok: false,
+          step: 'error_procesamiento',
+          idSolicitud,
+          error: 'BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
+          httpStatus: 413,
+          retryable: false
+        };
+      }
     }
 
     if (inFlightRequestIds.has(idSolicitud)) {
@@ -386,6 +408,19 @@ export const BoviScaleAnalysisService = {
             step: 'error_procesamiento',
             idSolicitud,
             error: 'La fotografía seleccionada ya no está disponible en el dispositivo.',
+            retryable: false
+          };
+        }
+        if (Math.max(existingMedia.tamanoBytes, existingMedia.blobData?.size ?? 0) > BOVISCALE_IA_MAX_PHOTO_BYTES) {
+          onStepChange?.('error_procesamiento');
+          return {
+            ok: false,
+            step: 'error_procesamiento',
+            idSolicitud,
+            mediaId: existingMedia.id,
+            photo: PhotoCaptureService.toStoredPhoto(existingMedia),
+            error: 'BoviScale-IA acepta fotografías de hasta 8 MiB. Selecciona una imagen JPEG, PNG o WebP más pequeña.',
+            httpStatus: 413,
             retryable: false
           };
         }
