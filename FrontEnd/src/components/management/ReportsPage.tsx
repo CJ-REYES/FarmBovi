@@ -38,6 +38,7 @@ import {
 } from '../../services/reports.export';
 import type { PdfReportType } from '../../services/reports.pdf';
 import { ReportsService } from '../../services/reports.service';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import {
   INITIAL_REPORT_FILTERS,
   REPORT_BACKEND_DEPENDENCIES,
@@ -80,6 +81,12 @@ export default function ReportsPage() {
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => SyncScheduler.subscribeToDataUpdates(
+    ['cattle', 'lots', 'pastures', 'weighings', 'healthRecords', 'treatments',
+      'feedingRecords', 'reproductionRecords', 'movements'],
+    () => setRefreshTick((tick) => tick + 1)
+  ), []);
 
   useEffect(() => {
     let active = true;

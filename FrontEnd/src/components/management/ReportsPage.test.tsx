@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { db } from '../../lib/database/db';
 import { ReportsService } from '../../services/reports.service';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import ReportsPage from './ReportsPage';
 
 const RANCH_ID = '11111111-1111-4111-8111-111111111111';
@@ -260,6 +261,31 @@ describe('ReportsPage — Indicadores reales, filtros, modo offline, estado vac�
       await screen.findByText(/Aún no hay registros para generar reportes/i)
     ).toBeInTheDocument();
     expect(screen.queryByTestId('kpi-total-animales')).not.toBeInTheDocument();
+  });
+
+  it('incorpora pesajes recibidos por Pull con el reporte abierto', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await seedOfflineIndexedDb();
+    const downloadedWeighings = await db.weighings.toArray();
+    await db.weighings.clear();
+
+    let notifyUpdate: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const subscribe = vi.spyOn(SyncScheduler, 'subscribeToDataUpdates')
+      .mockImplementation((_, notify) => {
+        notifyUpdate = notify;
+        return unsubscribe;
+      });
+
+    const { unmount } = render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    expect(await screen.findByTestId('kpi-total-pesajes')).toHaveTextContent('0');
+    expect(subscribe).toHaveBeenCalledWith(expect.arrayContaining(['weighings']), expect.any(Function));
+
+    await db.weighings.bulkPut(downloadedWeighings);
+    act(() => notifyUpdate?.());
+    await waitFor(() => expect(screen.getByTestId('kpi-total-pesajes')).toHaveTextContent('2'));
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it('calcula todos los indicadores offline desde IndexedDB, coincide con los totales reales y responde a los filtros y exportación', async () => {

@@ -161,16 +161,17 @@ async function inspectLocal(page, accountId, animalId) {
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
       const database = opening.result;
-      const transaction = database.transaction(['cattle', 'outbox', 'media'], 'readonly');
+      const transaction = database.transaction(['cattle', 'weighings', 'outbox', 'media'], 'readonly');
       const cattle = transaction.objectStore('cattle');
       const count = cattle.count();
+      const weighingCount = transaction.objectStore('weighings').count();
       const animal = cattle.get(animalId);
       const outbox = transaction.objectStore('outbox').index('idEntidad').getAll(animalId);
       const photos = transaction.objectStore('media').index('cattleId').getAll(animalId);
       transaction.oncomplete = () => {
         database.close();
         resolve({
-          cattle: count.result, encryptedAnimal: Boolean(animal.result?._ganabiviEncrypted),
+          cattle: count.result, weighings: weighingCount.result, encryptedAnimal: Boolean(animal.result?._ganabiviEncrypted),
           localStatus: animal.result?.syncStatus ?? null,
           operationStates: outbox.result.map((row) => row.estado),
           encryptedOperation: outbox.result.some((row) => row._ganabiviEncrypted && !row.payload),
@@ -207,6 +208,7 @@ async function measureVolume(browser, socket, count, clientNumber, fixturePhoto)
     await page.getByLabel(/Correo electrónico/i).fill(account.correo);
     await page.getByLabel(/Contraseña/i).first().fill(account.contrasena);
     const measured = {};
+    const loginStarted = performance.now();
     measured.dashboardMs = await timing(async () => {
       await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
       await page.waitForURL('**/dashboard', { timeout: 120_000 });
@@ -217,7 +219,8 @@ async function measureVolume(browser, socket, count, clientNumber, fixturePhoto)
       await expect(page.getByRole('link', { name: /Ver expediente de PERF-/ }).first()).toBeVisible({ timeout: 60_000 });
     });
     await expect.poll(() => inspectLocal(page, account.idUsuario, target.idAnimal), { timeout: 120_000 })
-      .toMatchObject({ cattle: count, encryptedAnimal: true });
+      .toMatchObject({ cattle: count, weighings: weighingCount, encryptedAnimal: true });
+    measured.cacheReadyAfterLoginMs = milliseconds(performance.now() - loginStarted);
 
     const search = page.getByPlaceholder('Buscar por arete, raza, procedencia o potrero…');
     measured.searchMs = await timing(async () => {
