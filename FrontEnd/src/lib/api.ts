@@ -54,6 +54,7 @@ import type {
   SessionInfoResponseDto,
   UpdateProfileRequestDto,
   UserConfig,
+  UsuarioRanchoDto,
   UsuarioResponseDto
 } from '../types/auth';
 
@@ -955,6 +956,11 @@ export const authApi = {
 };
 
 export const usuariosApi = {
+  async list(signal?: AbortSignal): Promise<UsuarioResponseDto[]> {
+    const res = await apiRequest<UsuarioResponseDto[]>(BACKEND_ROUTES.USUARIOS, { signal });
+    return res.data;
+  },
+
   async getMe(): Promise<UsuarioResponseDto> {
     const res = await apiRequest<UsuarioResponseDto>(`${BACKEND_ROUTES.USUARIOS}/me`, {
       method: 'GET'
@@ -1024,12 +1030,34 @@ export const usuariosApi = {
 };
 
 export const usuarioRanchosApi = {
-  async create(input: CreateUsuarioRanchoPayload): Promise<unknown> {
-    const res = await apiRequest<unknown>(BACKEND_ROUTES.USUARIO_RANCHOS, {
+  async list(signal?: AbortSignal): Promise<UsuarioRanchoDto[]> {
+    const res = await apiRequest<UsuarioRanchoDto[]>(BACKEND_ROUTES.USUARIO_RANCHOS, { signal });
+    return res.data;
+  },
+
+  async create(input: CreateUsuarioRanchoPayload): Promise<UsuarioRanchoDto> {
+    const res = await apiRequest<UsuarioRanchoDto>(BACKEND_ROUTES.USUARIO_RANCHOS, {
       method: 'POST',
       body: input
     });
     return res.data;
+  },
+
+  async update(id: string, input: Omit<CreateUsuarioRanchoPayload, 'idUsuarioRancho'>, version: number): Promise<void> {
+    await apiRequest(`${BACKEND_ROUTES.USUARIO_RANCHOS}/${id}`, {
+      method: 'PUT',
+      headers: { 'If-Match': `"${version}"` },
+      body: input,
+      allowEmptyResponse: true
+    });
+  },
+
+  async revoke(id: string, version: number): Promise<void> {
+    await apiRequest(`${BACKEND_ROUTES.USUARIO_RANCHOS}/${id}`, {
+      method: 'DELETE',
+      headers: { 'If-Match': `"${version}"` },
+      allowEmptyResponse: true
+    });
   }
 };
 

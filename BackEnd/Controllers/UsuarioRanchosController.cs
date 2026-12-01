@@ -2,8 +2,10 @@ using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
 using FarmBovi.Api.Services;
+using Microsoft.AspNetCore.Http.Headers;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Net.Http.Headers;
 
 namespace FarmBovi.Api.Controllers;
 
@@ -53,6 +55,7 @@ public sealed class UsuarioRanchosController(
         if (item.IdUsuario != userId.Value && !await access.IsAdminAsync(userId.Value, item.IdRancho, ct))
             return this.ResourceUnavailable();
 
+        if (Response is not null) Response.GetTypedHeaders().ETag = MembershipTag(item);
         return Ok(ToResponseDto(item));
     }
 
@@ -192,6 +195,7 @@ public sealed class UsuarioRanchosController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status412PreconditionFailed)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Update(
         [FromServices] RanchAccessService access,
@@ -217,6 +221,8 @@ public sealed class UsuarioRanchosController(
 
         if (dto.IdRancho != item.IdRancho)
             return this.ValidationError("No se permite cambiar el rancho de una asignación usuario-rancho.", nameof(dto.IdRancho));
+
+        if (CheckMembershipVersion(item) is { } versionError) return versionError;
 
         if (!RanchAccessService.IsValidRole(dto.Rol))
         {
@@ -267,10 +273,12 @@ public sealed class UsuarioRanchosController(
 
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status412PreconditionFailed)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Delete(
         [FromServices] RanchAccessService access,
@@ -289,6 +297,8 @@ public sealed class UsuarioRanchosController(
         if (item is null) return this.NotFoundProblem("La asignación usuario-rancho solicitada no existe.");
         if (!await access.IsAdminAsync(actorId.Value, item.IdRancho, ct))
             return this.ForbiddenProblem("Solo un administrador del rancho puede revocar membresías.");
+
+        if (CheckMembershipVersion(item) is { } versionError) return versionError;
 
         if (await RemovesLastAdminAsync(access, item, ct))
         {
@@ -319,6 +329,24 @@ public sealed class UsuarioRanchosController(
 
     private Task<UsuarioRancho?> FindMembershipAsync(Guid id, CancellationToken ct) =>
         db.UsuarioRanchos.AsNoTracking().FirstOrDefaultAsync(ur => ur.IdUsuarioRancho == id, ct);
+
+    private static EntityTagHeaderValue MembershipTag(UsuarioRancho membership) =>
+        new(FormattableString.Invariant($"\"{membership.VersionRegistro}\""));
+
+    private ActionResult? CheckMembershipVersion(UsuarioRancho membership)
+    {
+        var header = Request?.Headers.IfMatch ?? default;
+        if (header.Count == 0) return null;
+        if (!EntityTagHeaderValue.TryParseStrictList(header, out var tags) || tags.Count == 0)
+            return this.ValidationError("La cabecera If-Match debe contener etiquetas de entidad válidas.", "If-Match");
+
+        var current = MembershipTag(membership);
+        if (tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(current, useStrongComparison: true)))
+            return null;
+
+        return Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "La membresía cambió.",
+            detail: "Vuelve a consultar la membresía antes de guardar cambios.");
+    }
 
     private async Task ApplyMembershipChangeAsync(
         UsuarioRancho item, string role, string status, DateTime? fechaAlta, DateTime? fechaBaja, CancellationToken ct)
@@ -396,6 +424,7 @@ public sealed class UsuarioRanchosController(
         Rol = ur.Rol,
         Estado = ur.Estado,
         FechaAlta = ur.FechaAlta,
-        FechaBaja = ur.FechaBaja
+        FechaBaja = ur.FechaBaja,
+        VersionRegistro = ur.VersionRegistro
     };
 }

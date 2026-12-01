@@ -140,6 +140,28 @@ export interface CreateUsuarioRanchoPayload {
   estado: string;
 }
 
+export interface UsuarioRanchoDto {
+  idUsuarioRancho: string;
+  idUsuario: string;
+  idRancho: string;
+  rol: string;
+  estado: string;
+  fechaAlta: string;
+  fechaBaja: string | null;
+  versionRegistro: number;
+}
+
+const RANCH_ADMIN_ROLES = ['Admin', 'Administrador', 'Propietario'];
+
+export const RANCH_ROLES = [
+  ...RANCH_ADMIN_ROLES, 'Operador', 'Veterinario', 'Vaquero', 'Encargado',
+  'Consulta', 'Lectura', 'Visualizador', 'Auditor'
+];
+
+export function isRanchAdminRole(role?: string): boolean {
+  return RANCH_ADMIN_ROLES.some((admin) => admin.toLowerCase() === role?.trim().toLowerCase());
+}
+
 export type SessionAuthMode = 'bearer' | 'cookie' | 'offline-local';
 
 export interface AuthSession {

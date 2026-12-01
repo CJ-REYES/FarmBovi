@@ -180,6 +180,53 @@ public sealed class SecurityMembershipAndRbacTests : IAsyncLifetime
         return client;
     }
 
+    [Fact]
+    public async Task MembershipIfMatch_RejectsStaleRoleChangesAndRevocation_AndPreservesExistingClients()
+    {
+        using var client = Client(_adminA);
+        var path = $"/api/usuario-ranchos/{_membershipOperadorA}";
+        var visibleMemberships = await client.GetFromJsonAsync<UsuarioRanchoResponseDto[]>("/api/usuario-ranchos");
+        var listed = Assert.Single(visibleMemberships!, row => row.IdUsuarioRancho == _membershipOperadorA);
+        Assert.DoesNotContain(visibleMemberships!, row => row.IdRancho == _ranchB);
+        using var initialResponse = await client.GetAsync(path);
+        var originalTag = Assert.IsType<EntityTagHeaderValue>(initialResponse.Headers.ETag);
+        Assert.Equal($"\"{listed.VersionRegistro}\"", originalTag.Tag);
+
+        using var removal = await client.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.NoContent, removal.StatusCode);
+        var edit = new UsuarioRanchoUpdateDto
+        {
+            IdUsuario = _operadorA, IdRancho = _ranchA, Rol = "Veterinario", Estado = "Activo"
+        };
+        using var staleEdit = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(edit) };
+        staleEdit.Headers.IfMatch.Add(originalTag);
+        using var staleEditResponse = await client.SendAsync(staleEdit);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, staleEditResponse.StatusCode);
+
+        using var removedResponse = await client.GetAsync(path);
+        var removed = await removedResponse.Content.ReadFromJsonAsync<UsuarioRanchoResponseDto>();
+        Assert.Equal("Inactivo", removed!.Estado);
+        Assert.Equal("Operador", removed.Rol);
+        Assert.NotNull(removed.FechaBaja);
+        Assert.Equal(listed.VersionRegistro + 1, removed.VersionRegistro);
+
+        var removedTag = Assert.IsType<EntityTagHeaderValue>(removedResponse.Headers.ETag);
+        using var restore = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(edit) };
+        restore.Headers.IfMatch.Add(removedTag);
+        using var restoredResponse = await client.SendAsync(restore);
+        Assert.Equal(HttpStatusCode.NoContent, restoredResponse.StatusCode);
+
+        using var staleRevoke = new HttpRequestMessage(HttpMethod.Delete, path);
+        staleRevoke.Headers.IfMatch.Add(removedTag);
+        using var staleRevokeResponse = await client.SendAsync(staleRevoke);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, staleRevokeResponse.StatusCode);
+        var final = await client.GetFromJsonAsync<UsuarioRanchoResponseDto>(path);
+        Assert.Equal("Veterinario", final!.Rol);
+        Assert.Equal("Activo", final.Estado);
+        Assert.Null(final.FechaBaja);
+        Assert.Equal(removed.VersionRegistro + 1, final.VersionRegistro);
+    }
+
     private async Task<T> QueryDbAsync<T>(Func<FarmDbContext, Task<T>> query)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
