@@ -60,6 +60,8 @@ def main():
         assert animal['versionRegistro'] >= 2
         assert api(f'/api/media/archivos/{state["file"]}/contenido', token=token) == image
         assert api(f'/api/media/archivos/{state["baselineFile"]}/contenido', token=token) == image
+        api('/api/boviscale/estimaciones', 503, dict(idSolicitud=str(uuid.uuid4()), idAnimal=state['animal'],
+            idRancho=state['ranch'], idArchivo=state['file']), token)
         response = api('/api/auth/local-storage-key', data={'envelope': state['envelope']}, token=token)
         assert key_hash(response) == state['dataKeySha256']
         for entity, expected in [('weighings', state['weight']), ('movements', state['movement'])]:
@@ -76,6 +78,7 @@ def main():
                 raise RuntimeError(f'Pull de {entity} excedió el límite de páginas de QA.')
             assert seen == 1, entity
         print('Reinicio y nuevo despliegue: sesión, clave protegida, UUID, pesaje, movimiento y dos imágenes persistieron.')
+        print('BoviScale sin proveedor: disponibilidad 503 y pesaje manual conservado.')
         return
 
     credentials = json.loads((workspace / 'credentials.json').read_text())
@@ -84,7 +87,7 @@ def main():
     for index, credential in enumerate(credentials):
         login, headers = request('/api/auth/login', 200, dict(credential, idDispositivo=f'presentacion-qa-{index:02d}'))
         cookies = headers.get_all('Set-Cookie', [])
-        assert any('Secure' in cookie and 'HttpOnly' in cookie for cookie in cookies)
+        assert any('secure' in cookie.lower() and 'httponly' in cookie.lower() for cookie in cookies)
         ranches = login['ranchos']
         assert len(ranches) == 2 and all(ranch['rol'] == 'Admin' for ranch in ranches)
         inventory = api('/api/animales', token=login['token'])
@@ -95,7 +98,7 @@ def main():
             first = login, inventory
         elif index == 1:
             forbidden = first[1][0]['idAnimal']
-            api(f'/api/animales/{forbidden}', 403, token=login['token'])
+            api(f'/api/animales/{forbidden}', 404, token=login['token'])
 
     login, inventory = first
     token = login['token']
