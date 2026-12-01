@@ -42,6 +42,18 @@ test('ci.yml se dispara en develop/main y PRs y nunca usa continue-on-error ni |
   assert.match(yaml, /PLAYWRIGHT_WEBKIT:\s*"1"/);
 });
 
+test('el fallo de Dependency Review conserva las auditorías npm y NuGet como controles obligatorios', () => {
+  const yaml = fs.readFileSync(CI_WORKFLOW_PATH, 'utf8');
+  const audit = yaml.split('  dependency-and-secret-audit:\n')[1].split('  playwright-pwa:\n')[0];
+  assert.match(audit, /uses: actions\/dependency-review-action@/);
+  assert.match(audit, /fail-on-severity: high/);
+  for (const label of ['Audit Frontend npm dependencies', 'Restore & audit Backend NuGet dependencies']) {
+    const step = audit.split('- name: ' + label)[1].split('- name: ')[0];
+    assert.match(step, /if: \$\{\{ !cancelled\(\) \}\}/);
+  }
+  assert.doesNotMatch(audit, /continue-on-error\s*:/);
+});
+
 test('los rulesets de main y develop coinciden exactamente con los job names de ci.yml', () => {
   const yaml = fs.readFileSync(CI_WORKFLOW_PATH, 'utf8');
   const jobNames = new Map(

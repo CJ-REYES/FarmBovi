@@ -40,12 +40,28 @@ internal sealed record DemoConfig
                 .Select(Environment.GetEnvironmentVariable)
                 .All(value => value is null or "Development" or "Testing" or "Demo"),
             "Configura GANABIVI_DEMO_MODE=local en un entorno Development, Testing o Demo.");
+        return LoadPrivate(path, ".ganabivi-demo", "ganabivi_demo");
+    }
+
+    internal static DemoConfig LoadPresentation(string path)
+    {
+        if (OperatingSystem.IsWindows()) throw new DemoException("Esta herramienta requiere permisos privados POSIX.");
+        Require(Environment.GetEnvironmentVariable("GANABIVI_PRESENTATION_MODE") == "import" &&
+            Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") == "Production" &&
+            Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") is null or "Production",
+            "Configura GANABIVI_PRESENTATION_MODE=import y ASPNETCORE_ENVIRONMENT=Production para el comando administrativo.");
+        return LoadPrivate(path, ".ganabivi-presentacion", "ganabivi_presentacion");
+    }
+
+    private static DemoConfig LoadPrivate(string path, string workspace, string databasePrefix)
+    {
+        if (OperatingSystem.IsWindows()) throw new DemoException("Esta herramienta requiere permisos privados POSIX.");
         var fullPath = Path.GetFullPath(path);
         var parent = Path.GetDirectoryName(fullPath)!;
-        Require(Path.GetFileName(fullPath) == "secrets.json" && Path.GetFileName(parent) == ".ganabivi-demo",
-            "La configuración debe estar en un directorio privado .ganabivi-demo, en el archivo secrets.json.");
+        Require(Path.GetFileName(fullPath) == "secrets.json" && Path.GetFileName(parent) == workspace,
+            $"La configuración debe estar en el directorio privado {workspace}, en el archivo secrets.json.");
         Require(DirectoryTreeIsPhysical(parent) && (File.GetUnixFileMode(parent) & (UnixFileMode)511) == PrivateDirectory,
-            "El directorio .ganabivi-demo debe ser físico y tener permisos 0700.");
+            $"El directorio {workspace} debe ser físico y tener permisos 0700.");
         CheckPrivateFile(fullPath);
         DemoConfig config;
         try
@@ -61,10 +77,11 @@ internal sealed record DemoConfig
             throw new DemoException("Revisa el formato y los campos requeridos en secrets.json.");
         }
 
-        Require(config.Database is { } database && Regex.IsMatch(database, @"\Aganabivi_demo(?:_[a-z0-9]{1,20})?\z", RegexOptions.CultureInvariant) &&
+        Require(config.Database is { } database && Regex.IsMatch(database,
+                $"\\A{Regex.Escape(databasePrefix)}(?:_[a-z0-9]{{1,20}})?\\z", RegexOptions.CultureInvariant) &&
             config.Account == database && config.Port is > 0 and <= 65535 &&
             config.Hostname is { Length: > 0 and <= 255 } && config.Password is { Length: >= 16 },
-            "El destino requiere un esquema ganabivi_demo, una cuenta exclusiva con el mismo nombre, puerto local, hostname y contraseña.");
+            $"El destino requiere un esquema {databasePrefix}, una cuenta exclusiva con el mismo nombre, puerto local, hostname y contraseña.");
         Require(config.ReferenceDate >= new DateOnly(2000, 1, 1) && config.Reference <= DateTime.UtcNow.Date,
             "Usa una fecha de referencia ISO, desde el año 2000 hasta el día actual en UTC.");
         config.Directory = parent;

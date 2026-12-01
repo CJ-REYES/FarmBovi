@@ -1,0 +1,117 @@
+{
+  "formatVersion": 1,
+  "sourceSha": "572a8838bb80e93ec799d33fc6aed2caae05cf6d",
+  "seed": 20261201,
+  "referenceDate": "2026-12-01",
+  "exportedAt": "2026-12-01T07:30:15.6669491+00:00",
+  "schemaMigrations": [
+    "20261116071310_InitialMySqlModels",
+    "20261116232038_AddSincronizacionYAuditoriaModels",
+    "20261118052023_AddGenealogiaAnimal",
+    "20261122191206_AddUsuarioPerfilYConfiguracion",
+    "20261122213859_AddArchivoMultimedia",
+    "20261122223621_AddPesaje",
+    "20261123142033_AddEventoReproductivo",
+    "20261124073134_EnhanceArchivoMultimediaMetadata",
+    "20261124075746_AddBoviScaleMetadataToPesaje",
+    "20261127080535_AddDeviceSessionsAndSecurityEvents",
+    "20261127085725_ExpandAnimalProcedenciaCatalog",
+    "20261129070643_HardenDatabaseIntegrityAndAudit",
+    "20261129224724_EnforceGlobalAnimalEarTag",
+    "20261129232000_ReservePurgedAnimalEarTags",
+    "20261130062412_SeparateBoviScaleWeights",
+    "20261130063731_SeparatePasturesFromLots",
+    "20261130070001_AddGenealogyLinkDocumentation",
+    "20261201035502_AddRanchPersonnelAndPhotoDocumentation",
+    "20261201052008_ProtectAppliedAnimalMovements"
+  ],
+  "entities": {
+    "Usuario": {
+      "rows": 15,
+      "sha256": "4781a6562b856c36f9f3c47594667418e7e3aac77f9ce54e5394b479d75d04e2",
+      "dataSha256": "41a98eb2ec04098b820c3a93c707d3fd1cd0d8e2e2d5838062ba0996cdd8b579"
+    },
+    "Rancho": {
+      "rows": 30,
+      "sha256": "75af133a7b4f40101c15c20cc6311b5c8470eaa72da78427233d2748a78fda22",
+      "dataSha256": "f84ec98a78b38c9e93f66e49722b7ad1d88f2c8c177bcc2b092c2d390c342155"
+    },
+    "UsuarioRancho": {
+      "rows": 30,
+      "sha256": "a4a22662cfbcf7f00b53e508e003954526f598442b6d8b5cac13dda79fa018d0",
+      "dataSha256": "7e6770320d753c7e0d0bc33880680c8cb2bc297972b7acb110f2865e90f0810f"
+    },
+    "Lote": {
+      "rows": 90,
+      "sha256": "d22b6a122e4c1878750ffe1145db1697bfbd4ea5f643decc6bc9337d90d083de",
+      "dataSha256": "389722612cca1e9cce283e0a8c1ece70c06a5ac22cba3c54e9dc6c9f22ff7127"
+    },
+    "Potrero": {
+      "rows": 90,
+      "sha256": "2cff63208b91b58693025f135314bfba9291fd8a0d8d5345a64341ae2b7a73e5",
+      "dataSha256": "7624bcec586a86bb5af621c455af02bf14ac4fde307c0d3001564844bed4d2f2"
+    },
+    "Animal": {
+      "rows": 6750,
+      "sha256": "472102abd688258b647096577edbe631048feb4af3d7f0bdc066580567df3655",
+      "dataSha256": "d92dfca4e1f2528bec399b25e1de4feec50330eb067842983eec4bc5597be435"
+    },
+    "EventoSanitario": {
+      "rows": 6750,
+      "sha256": "ce91081df35f8fb8d422567312c923f74c086525aa7dc6d3afc9e0341ae30267",
+      "dataSha256": "b2f769a3dde5babbab33bc74ce94685e0a3eab65ef6e4dfeb55b26dfd86cfaea"
+    },
+    "Tratamiento": {
+      "rows": 563,
+      "sha256": "3011082bf2b0aecb45a75258a1d05f9cd8c61f9bcf0bfc4e67e85dfd5d6ae7f2",
+      "dataSha256": "efe943e80eb48a73cccf8f0a70ac3dd982f1fc02d2ace936be29987513bf0745"
+    },
+    "Alimentacion": {
+      "rows": 945,
+      "sha256": "1030c86fce4f06e5f4635b4ef7ceb8d0a2eeee548db74a9c1d0ad1dd20df2201",
+      "dataSha256": "915334d25465f8c713c69345561a9cef5cae3c3d63e23cc52d478033ccea8912"
+    },
+    "MovimientoAnimal": {
+      "rows": 9810,
+      "sha256": "7c9c5731b0802180784641c40fb8f8a5d879760f61983e2843217ac3b88515fc",
+      "dataSha256": "111f35f41615b923336bda079f72c9d2f39cecbd7fdcf37c0003027fd24073de"
+    },
+    "GenealogiaAnimal": {
+      "rows": 180,
+      "sha256": "bc170f87d08ad16a65046ddc813fb0584757bf4bc843424dff8ee890c1c4b671",
+      "dataSha256": "53837e867431b3684565f2c1d5eadf45b1bcf5e7453a300b03f08a1ee1b8efaf"
+    },
+    "EventoReproductivo": {
+      "rows": 360,
+      "sha256": "82cc3b799c1ce59c467b5c23a2c3c051f8224e3c4ef6907d67dc950f6b3d98f9",
+      "dataSha256": "dd3045ea2b7aba241b3e490a03077dd506224a207c028cdd8f652e21fa7aad06"
+    },
+    "Recordatorio": {
+      "rows": 1800,
+      "sha256": "072deefea42667f1818f2605ed86c8b17924ab056b84342e0f3721bcd241c5b1",
+      "dataSha256": "3fd70b6f7cb1dfff307c35af86f41df60f13a613887c7bd2d322943ee63b67e5"
+    },
+    "ArchivoMultimedia": {
+      "rows": 6750,
+      "sha256": "0d99f0ffd5fc453afda0a3e2f906da593b19e566cf2fb0832f4b6e1c0ea44b02",
+      "dataSha256": "0ce09bfff1aefa239b966f53758ec9d997858a06ef863db0aa6a2d29d35472e5"
+    },
+    "Pesaje": {
+      "rows": 30457,
+      "sha256": "10eb560fe2ab3d9f2cde2a2017161f5938223d9c7ed0b5ea6edda4b570e61b5f",
+      "dataSha256": "55978aa764726a6793c96152f935507304edd2a49c58fee4b24ec9ae09af4e71"
+    }
+  },
+  "image": {
+    "sha256": "3e82b36287d7a8bd21ef117749699771c082ad2f44e8c7aabc4c0fc11c1f4ac1",
+    "bytes": 2897,
+    "mimeType": "image/png",
+    "notice": "Ilustraci\u00F3n gen\u00E9rica sint\u00E9tica de GanaBivi para redistribuci\u00F3n con el dataset. No representa al animal asociado."
+  },
+  "excluded": [
+    "Contrase\u00F1as y hashes de cuentas, perfiles privados y configuraci\u00F3n personal",
+    "Sesiones, dispositivos, cookies, tokens y eventos de seguridad",
+    "Cambios y recibos t\u00E9cnicos de sincronizaci\u00F3n",
+    "Ubicaciones f\u00EDsicas de medios y material criptogr\u00E1fico"
+  ]
+}
