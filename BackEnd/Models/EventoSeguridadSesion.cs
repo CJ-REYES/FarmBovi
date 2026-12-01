@@ -8,7 +8,7 @@ namespace FarmBovi.Api.Models;
 public sealed class EventoSeguridadSesion
 {
     public Guid IdEvento { get; set; }
-    public Guid? IdUsuario { get; set; }
+    public int? IdUsuario { get; set; }
     public Guid? IdSesion { get; set; }
     public Guid? IdDispositivoUsuario { get; set; }
     public string TipoEvento { get; set; } = string.Empty;

@@ -420,11 +420,13 @@ export default function BoviScalePage() {
   }, []);
 
   useEffect(() => {
-    void loadPendingOfflineJobs();
+    const task = window.setTimeout(() => void loadPendingOfflineJobs(), 0);
+    return () => window.clearTimeout(task);
   }, [loadPendingOfflineJobs]);
 
   useEffect(() => {
-    void loadAnimalWeighings(selectedCattleId);
+    const task = window.setTimeout(() => void loadAnimalWeighings(selectedCattleId), 0);
+    return () => window.clearTimeout(task);
   }, [selectedCattleId, loadAnimalWeighings]);
 
   useEffect(() => {

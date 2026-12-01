@@ -120,8 +120,8 @@ public sealed class JwtTokenService(JwtAuthOptions options) : IJwtTokenService
 
         var claims = new List<Claim>
         {
-            new(JwtRegisteredClaimNames.Sub, usuario.IdUsuario.ToString()),
-            new(ClaimTypes.NameIdentifier, usuario.IdUsuario.ToString()),
+            new(JwtRegisteredClaimNames.Sub, usuario.Id.ToString()),
+            new(ClaimTypes.NameIdentifier, usuario.Id.ToString()),
             new(ClaimTypes.Name, usuario.Nombre),
             new(JwtRegisteredClaimNames.Email, usuario.Correo),
             new(JwtRegisteredClaimNames.Jti, jti),

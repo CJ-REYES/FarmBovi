@@ -23,7 +23,7 @@ public sealed record LoginRequest(
 public sealed record LoginResponse(
     string Token,
     DateTime ExpiraEn,
-    Guid IdUsuario,
+    int IdUsuario,
     string Nombre,
     IReadOnlyList<LoginRancho> Ranchos,
     string? Correo = null,
@@ -40,7 +40,7 @@ public sealed record LoginRancho(Guid IdRancho, string Nombre, string Rol);
 
 public sealed record SessionInfoResponse(
     DateTime ExpiraEn,
-    Guid IdUsuario,
+    int IdUsuario,
     string Nombre,
     IReadOnlyList<LoginRancho> Ranchos,
     string? Correo = null,
@@ -103,7 +103,7 @@ public sealed record RevalidateSessionRequest(
 public sealed record RevalidateSessionResponse(
     bool Autorizado,
     bool PermitirSincronizacion,
-    Guid IdUsuario,
+    int IdUsuario,
     string Nombre,
     string Correo,
     Guid? IdSesion,
@@ -164,7 +164,7 @@ public sealed class AuthController(
         if (usuario is null || !usuario.Estado.Equals("Activo", StringComparison.OrdinalIgnoreCase))
         {
             await SessionService.LogSecurityEventAsync(
-                usuario?.IdUsuario,
+                usuario?.Id,
                 null,
                 null,
                 "LOGIN_FAILED",
@@ -178,7 +178,7 @@ public sealed class AuthController(
         if (resultado == PasswordVerificationResult.Failed)
         {
             await SessionService.LogSecurityEventAsync(
-                usuario.IdUsuario,
+                usuario.Id,
                 null,
                 null,
                 "LOGIN_FAILED",
@@ -210,7 +210,7 @@ public sealed class AuthController(
             return Unauthorized(new { mensaje = "Sesión no válida o expirada." });
 
         var usuario = await db.Usuarios.AsNoTracking()
-            .FirstOrDefaultAsync(u => u.IdUsuario == userId.Value && u.Estado.ToLower() == "activo", ct);
+            .FirstOrDefaultAsync(u => u.Id == userId.Value && u.Estado.ToLower() == "activo", ct);
         if (usuario is null)
             return Unauthorized(new { mensaje = "La cuenta ya no se encuentra activa." });
 
@@ -246,10 +246,10 @@ public sealed class AuthController(
             : TokenService.ResolveFallbackExpiration();
 
         var activeToken = ExtractActiveRequestToken();
-        var ranchos = await LoadActiveRanchesAsync(usuario.IdUsuario, ct);
+        var ranchos = await LoadActiveRanchesAsync(usuario.Id, ct);
         return Ok(new SessionInfoResponse(
             ExpiraEn: expiraEn,
-            IdUsuario: usuario.IdUsuario,
+            IdUsuario: usuario.Id,
             Nombre: usuario.Nombre,
             Ranchos: ranchos,
             Correo: usuario.Correo,
@@ -290,13 +290,13 @@ public sealed class AuthController(
                     result.ErrorCode ?? "AUTH_REFRESH_TOKEN_INVALID"));
         }
 
-        var ranchos = await LoadActiveRanchesAsync(result.Usuario.IdUsuario, ct);
+        var ranchos = await LoadActiveRanchesAsync(result.Usuario.Id, ct);
         AppendAuthCookie(result.AccessToken.Token, result.AccessToken.ExpiresAtUtc);
 
         return Ok(new LoginResponse(
             Token: result.AccessToken.Token,
             ExpiraEn: result.AccessToken.ExpiresAtUtc,
-            IdUsuario: result.Usuario.IdUsuario,
+            IdUsuario: result.Usuario.Id,
             Nombre: result.Usuario.Nombre,
             Ranchos: ranchos,
             Correo: result.Usuario.Correo,
@@ -489,7 +489,7 @@ public sealed class AuthController(
             return Unauthorized();
 
         var usuario = await db.Usuarios.AsNoTracking()
-            .FirstOrDefaultAsync(u => u.IdUsuario == userId.Value && u.Estado.ToLower() == "activo", ct);
+            .FirstOrDefaultAsync(u => u.Id == userId.Value && u.Estado.ToLower() == "activo", ct);
         if (usuario is null)
         {
             return StatusCode(
@@ -561,7 +561,7 @@ public sealed class AuthController(
             }
         }
 
-        var authorizedRanches = await LoadActiveRanchesAsync(usuario.IdUsuario, ct);
+        var authorizedRanches = await LoadActiveRanchesAsync(usuario.Id, ct);
         var authorizedSet = authorizedRanches.Select(r => r.IdRancho).ToHashSet();
         var revokedRanches = (input?.RanchosConocidosCliente ?? Array.Empty<Guid>())
             .Where(id => id != Guid.Empty && !authorizedSet.Contains(id))
@@ -569,7 +569,7 @@ public sealed class AuthController(
             .ToList();
 
         await SessionService.LogSecurityEventAsync(
-            usuario.IdUsuario,
+            usuario.Id,
             session?.IdSesion,
             device?.IdDispositivoUsuario,
             "OFFLINE_REVALIDATION_SUCCESS",
@@ -580,7 +580,7 @@ public sealed class AuthController(
         return Ok(new RevalidateSessionResponse(
             Autorizado: true,
             PermitirSincronizacion: true,
-            IdUsuario: usuario.IdUsuario,
+            IdUsuario: usuario.Id,
             Nombre: usuario.Nombre,
             Correo: usuario.Correo,
             IdSesion: session?.IdSesion,
@@ -655,7 +655,6 @@ public sealed class AuthController(
 
         var usuario = new Usuario
         {
-            IdUsuario = Guid.NewGuid(),
             Nombre = nombre,
             Correo = correo,
             Estado = "Activo",
@@ -693,12 +692,12 @@ public sealed class AuthController(
         CancellationToken ct)
     {
         var created = await SessionService.CreateSessionAsync(usuario, deviceContext, ct);
-        var ranchos = await LoadActiveRanchesAsync(usuario.IdUsuario, ct);
+        var ranchos = await LoadActiveRanchesAsync(usuario.Id, ct);
 
         return new LoginResponse(
             Token: created.AccessToken.Token,
             ExpiraEn: created.AccessToken.ExpiresAtUtc,
-            IdUsuario: usuario.IdUsuario,
+            IdUsuario: usuario.Id,
             Nombre: usuario.Nombre,
             Ranchos: ranchos,
             Correo: usuario.Correo,
@@ -733,7 +732,7 @@ public sealed class AuthController(
         return null;
     }
 
-    private Task<List<LoginRancho>> LoadActiveRanchesAsync(Guid userId, CancellationToken ct) =>
+    private Task<List<LoginRancho>> LoadActiveRanchesAsync(int userId, CancellationToken ct) =>
         (from ur in db.UsuarioRanchos.AsNoTracking()
          join r in db.Ranchos.AsNoTracking() on ur.IdRancho equals r.IdRancho
          where ur.IdUsuario == userId && ur.FechaBaja == null &&

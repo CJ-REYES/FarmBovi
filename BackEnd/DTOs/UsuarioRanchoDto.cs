@@ -9,7 +9,7 @@ public sealed class UsuarioRanchoCreateDto : IValidatableObject
     public Guid? IdUsuarioRancho { get; set; }
 
     [Required, NotEmptyGuid]
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
 
     [Required, NotEmptyGuid]
     public Guid IdRancho { get; set; }
@@ -41,7 +41,7 @@ public sealed class UsuarioRanchoCreateDto : IValidatableObject
 public sealed class UsuarioRanchoUpdateDto : IValidatableObject
 {
     [Required, NotEmptyGuid]
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
 
     [Required, NotEmptyGuid]
     public Guid IdRancho { get; set; }
@@ -73,7 +73,7 @@ public sealed class UsuarioRanchoUpdateDto : IValidatableObject
 public sealed class UsuarioRanchoResponseDto
 {
     public Guid IdUsuarioRancho { get; set; }
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
     public Guid IdRancho { get; set; }
     public string Rol { get; set; } = string.Empty;
     public string Estado { get; set; } = string.Empty;

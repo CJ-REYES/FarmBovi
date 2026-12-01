@@ -16,7 +16,7 @@ namespace FarmBovi.Api.Migrations
                 columns: table => new
                 {
                     IdDispositivoUsuario = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdUsuario = table.Column<Guid>(type: "char(36)", nullable: false),
+                    IdUsuario = table.Column<int>(type: "int", nullable: false),
                     IdentificadorCliente = table.Column<string>(type: "varchar(120)", maxLength: 120, nullable: false),
                     NombreDispositivo = table.Column<string>(type: "varchar(120)", maxLength: 120, nullable: false),
                     Plataforma = table.Column<string>(type: "varchar(40)", maxLength: 40, nullable: false),
@@ -33,8 +33,8 @@ namespace FarmBovi.Api.Migrations
                     table.ForeignKey(
                         name: "FK_DispositivoUsuario_Usuario_IdUsuario",
                         column: x => x.IdUsuario,
-                        principalTable: "Usuario",
-                        principalColumn: "IdUsuario",
+                        principalTable: "usuario",
+                        principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");
@@ -44,7 +44,7 @@ namespace FarmBovi.Api.Migrations
                 columns: table => new
                 {
                     IdEvento = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdUsuario = table.Column<Guid>(type: "char(36)", nullable: true),
+                    IdUsuario = table.Column<int>(type: "int", nullable: true),
                     IdSesion = table.Column<Guid>(type: "char(36)", nullable: true),
                     IdDispositivoUsuario = table.Column<Guid>(type: "char(36)", nullable: true),
                     TipoEvento = table.Column<string>(type: "varchar(64)", maxLength: 64, nullable: false),
@@ -58,8 +58,8 @@ namespace FarmBovi.Api.Migrations
                     table.ForeignKey(
                         name: "FK_EventoSeguridadSesion_Usuario_IdUsuario",
                         column: x => x.IdUsuario,
-                        principalTable: "Usuario",
-                        principalColumn: "IdUsuario",
+                        principalTable: "usuario",
+                        principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");
@@ -69,7 +69,7 @@ namespace FarmBovi.Api.Migrations
                 columns: table => new
                 {
                     IdSesion = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdUsuario = table.Column<Guid>(type: "char(36)", nullable: false),
+                    IdUsuario = table.Column<int>(type: "int", nullable: false),
                     IdDispositivoUsuario = table.Column<Guid>(type: "char(36)", nullable: false),
                     FamiliaTokenId = table.Column<Guid>(type: "char(36)", nullable: false),
                     RefreshTokenHash = table.Column<string>(type: "char(64)", maxLength: 64, nullable: false),
@@ -95,8 +95,8 @@ namespace FarmBovi.Api.Migrations
                     table.ForeignKey(
                         name: "FK_SesionDispositivo_Usuario_IdUsuario",
                         column: x => x.IdUsuario,
-                        principalTable: "Usuario",
-                        principalColumn: "IdUsuario",
+                        principalTable: "usuario",
+                        principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");
@@ -107,7 +107,7 @@ namespace FarmBovi.Api.Migrations
                 {
                     IdHistorial = table.Column<Guid>(type: "char(36)", nullable: false),
                     IdSesion = table.Column<Guid>(type: "char(36)", nullable: false),
-                    IdUsuario = table.Column<Guid>(type: "char(36)", nullable: false),
+                    IdUsuario = table.Column<int>(type: "int", nullable: false),
                     FamiliaTokenId = table.Column<Guid>(type: "char(36)", nullable: false),
                     TokenHash = table.Column<string>(type: "char(64)", maxLength: 64, nullable: false),
                     ConsumidoEnUtc = table.Column<DateTime>(type: "datetime(6)", precision: 6, nullable: false),
@@ -125,8 +125,8 @@ namespace FarmBovi.Api.Migrations
                     table.ForeignKey(
                         name: "FK_TokenRenovacionHistorial_Usuario_IdUsuario",
                         column: x => x.IdUsuario,
-                        principalTable: "Usuario",
-                        principalColumn: "IdUsuario",
+                        principalTable: "usuario",
+                        principalColumn: "Id",
                         onDelete: ReferentialAction.Restrict);
                 })
                 .Annotation("MySQL:Charset", "utf8mb4");

@@ -8,7 +8,7 @@ namespace FarmBovi.Api.Models;
 public sealed class DispositivoUsuario
 {
     public Guid IdDispositivoUsuario { get; set; }
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
     public string IdentificadorCliente { get; set; } = string.Empty;
     public string NombreDispositivo { get; set; } = string.Empty;
     public string Plataforma { get; set; } = string.Empty;

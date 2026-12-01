@@ -4,6 +4,7 @@ using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
+using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -18,7 +19,7 @@ public sealed class GenealogiaSyncPushPullTests
             .UseInMemoryDatabase(name)
             .Options);
 
-    private static ControllerContext CreateUserContext(Guid userId) => new()
+    private static ControllerContext CreateUserContext(int userId) => new()
     {
         HttpContext = new DefaultHttpContext
         {
@@ -30,12 +31,12 @@ public sealed class GenealogiaSyncPushPullTests
         }
     };
 
-    private static SincronizacionController PushController(FarmDbContext db, Guid userId) => new(db)
+    private static SincronizacionController PushController(FarmDbContext db, int userId) => new(db, new RanchAccessService(db))
     {
         ControllerContext = CreateUserContext(userId)
     };
 
-    private static SyncController PullController(FarmDbContext db, Guid userId) => new(db)
+    private static SyncController PullController(FarmDbContext db, int userId) => new(db)
     {
         ControllerContext = CreateUserContext(userId)
     };
@@ -47,9 +48,9 @@ public sealed class GenealogiaSyncPushPullTests
     }
 
     private sealed record WorldSeed(
-        Guid UserA,
-        Guid UserADeviceB,
-        Guid UserB,
+        int UserA,
+        int UserADeviceB,
+        int UserB,
         Guid RanchA,
         Guid RanchB,
         Guid GrandpaA,
@@ -61,16 +62,16 @@ public sealed class GenealogiaSyncPushPullTests
 
     private static async Task<WorldSeed> SeedWorldAsync(FarmDbContext db)
     {
-        var userA = Guid.NewGuid();
-        var userADeviceB = Guid.NewGuid();
-        var userB = Guid.NewGuid();
+        const int userA = 1;
+        const int userADeviceB = 2;
+        const int userB = 3;
         var ranchA = Guid.NewGuid();
         var ranchB = Guid.NewGuid();
 
         db.Usuarios.AddRange(
-            new Usuario { IdUsuario = userA, Nombre = "User A", Correo = $"a-{userA:N}@test.local", Contrasena = "hash", Estado = "Activo" },
-            new Usuario { IdUsuario = userADeviceB, Nombre = "User A2", Correo = $"a2-{userADeviceB:N}@test.local", Contrasena = "hash", Estado = "Activo" },
-            new Usuario { IdUsuario = userB, Nombre = "User B", Correo = $"b-{userB:N}@test.local", Contrasena = "hash", Estado = "Activo" });
+            new Usuario { Id = userA, Nombre = "User A", Correo = $"a-{Guid.NewGuid():N}@test.local", Contrasena = "hash", Estado = "Activo" },
+            new Usuario { Id = userADeviceB, Nombre = "User A2", Correo = $"a2-{Guid.NewGuid():N}@test.local", Contrasena = "hash", Estado = "Activo" },
+            new Usuario { Id = userB, Nombre = "User B", Correo = $"b-{Guid.NewGuid():N}@test.local", Contrasena = "hash", Estado = "Activo" });
 
         db.Ranchos.AddRange(
             new Rancho { IdRancho = ranchA, Nombre = "Rancho A", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = userA },

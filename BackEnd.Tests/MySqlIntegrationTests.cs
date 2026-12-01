@@ -5,6 +5,7 @@ using FarmBovi.Api.Controllers;
 using FarmBovi.Api.Data;
 using FarmBovi.Api.DTOs;
 using FarmBovi.Api.Models;
+using FarmBovi.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -114,18 +115,28 @@ public sealed class MySqlIntegrationCollectionDefinition { }
 [Collection("MySqlIntegration")]
 public sealed class MySqlIntegrationTests
 {
-    private static void AttachJwtUser(ControllerBase controller, Guid userId)
+    private static SincronizacionController CreateSyncController(FarmDbContext db) =>
+        new(db, new RanchAccessService(db));
+
+    private static void AttachJwtUser(ControllerBase controller, int userId)
     {
         var identity = new ClaimsIdentity(
         [
-            new Claim(JwtRegisteredClaimNames.Sub, userId.ToString("D")),
-            new Claim(ClaimTypes.NameIdentifier, userId.ToString("D"))
+            new Claim(JwtRegisteredClaimNames.Sub, userId.ToString()),
+            new Claim(ClaimTypes.NameIdentifier, userId.ToString())
         ], "Bearer");
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) }
         };
     }
+
+    private static Guid ReadGuid(System.Data.Common.DbDataReader reader, int ordinal) => reader.GetValue(ordinal) switch
+    {
+        Guid guid => guid,
+        string text => Guid.Parse(text),
+        var value => Guid.Parse(Convert.ToString(value)!)
+    };
 
     [MySqlIntegrationFact]
     public async Task MigracionIncremental_BaseNuevaVacia_AplicaLimpiaYEjecutaPushConcurrenteYConcurrenciaOptimista()
@@ -140,7 +151,20 @@ public sealed class MySqlIntegrationTests
                 Assert.False(db.Database.HasPendingModelChanges());
             }
 
-            var userId = Guid.NewGuid();
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var fkCheck = connection.CreateCommand();
+                fkCheck.CommandText = @"
+                    SELECT COUNT(*) FROM information_schema.key_column_usage
+                    WHERE table_schema = DATABASE()
+                      AND table_name = 'Reproduccion'
+                      AND ((column_name = 'IdAnimal' AND referenced_table_name = 'Animal' AND referenced_column_name = 'IdAnimal')
+                        OR (column_name = 'IdAutor' AND referenced_table_name = 'usuario' AND referenced_column_name = 'Id'))";
+                Assert.Equal(2L, Convert.ToInt64(await fkCheck.ExecuteScalarAsync()));
+            }
+
+            const int userId = 1;
             var ranchoId = Guid.NewGuid();
             var loteId = Guid.NewGuid();
 
@@ -148,7 +172,7 @@ public sealed class MySqlIntegrationTests
             {
                 seedDb.Usuarios.Add(new Usuario
                 {
-                    IdUsuario = userId,
+                    Id = userId,
                     Nombre = "Roberto",
                     Correo = "roberto.mysql@farmbovi.local",
                     Contrasena = "hash",
@@ -193,7 +217,7 @@ public sealed class MySqlIntegrationTests
                 Task.Run(async () =>
                 {
                     await using var db1 = MySqlTestHelper.CreateContext(connStr);
-                    var c1 = new SincronizacionController(db1);
+                    var c1 = CreateSyncController(db1);
                     AttachJwtUser(c1, userId);
                     return await c1.RecibirOperacion(new OperacionSyncRequest
                     {
@@ -209,7 +233,7 @@ public sealed class MySqlIntegrationTests
                 Task.Run(async () =>
                 {
                     await using var db2 = MySqlTestHelper.CreateContext(connStr);
-                    var c2 = new SincronizacionController(db2);
+                    var c2 = CreateSyncController(db2);
                     AttachJwtUser(c2, userId);
                     return await c2.RecibirOperacion(new OperacionSyncRequest
                     {
@@ -231,7 +255,7 @@ public sealed class MySqlIntegrationTests
                 Task.Run(async () =>
                 {
                     await using var db1 = MySqlTestHelper.CreateContext(connStr);
-                    var c1 = new SincronizacionController(db1);
+                    var c1 = CreateSyncController(db1);
                     AttachJwtUser(c1, userId);
                     return await c1.RecibirOperacion(new OperacionSyncRequest
                     {
@@ -248,7 +272,7 @@ public sealed class MySqlIntegrationTests
                 Task.Run(async () =>
                 {
                     await using var db2 = MySqlTestHelper.CreateContext(connStr);
-                    var c2 = new SincronizacionController(db2);
+                    var c2 = CreateSyncController(db2);
                     AttachJwtUser(c2, userId);
                     return await c2.RecibirOperacion(new OperacionSyncRequest
                     {
@@ -280,46 +304,76 @@ public sealed class MySqlIntegrationTests
     {
         var (connStr, isIsolated, dbName) = await MySqlTestHelper.PrepareCleanDatabaseAsync("fb_legacy");
 
+        const int userId = 1;
+        var ranchoId = Guid.NewGuid();
+        var urId = Guid.NewGuid();
+        var loteId = Guid.NewGuid();
+        var animalId = Guid.NewGuid();
+
         try
         {
-            // 1. Aplicar únicamente la migración inicial anterior (int IDs)
+            // 1. Aplicar migraciones previas a la alineación final del modelo MySQL
             await using (var db = MySqlTestHelper.CreateContext(connStr))
             {
                 var migrator = db.GetService<IMigrator>();
-                await migrator.MigrateAsync("20261116071310_InitialMySqlModels");
+                await migrator.MigrateAsync("20261122223621_AddPesaje");
             }
 
-            // 2. Insertar datos reales previos con IDs enteros
-            await using (var conn = new MySqlConnection(connStr))
+            // 2. Insertar datos reales previos manteniendo relaciones coherentes
+            // (en este punto la tabla `usuario` aún no tiene la columna `CreadoEn`)
+            await using (var seedDb = MySqlTestHelper.CreateContext(connStr))
             {
-                await conn.OpenAsync();
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    INSERT INTO `Usuario` (`Id`, `Nombre`, `Correo`, `Contrasena`, `Estado`)
-                    VALUES (1, 'Roberto Legacy', 'legacy@farmbovi.local', 'hash_legacy', 'Activo');
+                await seedDb.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `usuario` (`Id`, `Nombre`, `Correo`, `Contrasena`, `Estado`) VALUES ({0}, {1}, {2}, {3}, {4});",
+                    userId, "Roberto Legacy", "legacy@farmbovi.local", "hash_legacy", "Activo");
 
-                    INSERT INTO `Rancho` (`IdRancho`, `Nombre`, `UbicacionGeneral`, `Estado`, `IdAutor`, `CreadoEn`, `VersionRegistro`)
-                    VALUES (10, 'Rancho Legacy', 'Campeche', 'Activo', 1, UTC_TIMESTAMP(6), 1);
-
-                    INSERT INTO `UsuarioRancho` (`IdUsuarioRancho`, `IdUsuario`, `IdRancho`, `Rol`, `Estado`, `FechaAlta`)
-                    VALUES (100, 1, 10, 'Admin', 'Activo', UTC_TIMESTAMP(6));
-
-                    INSERT INTO `Lote` (`IdLote`, `IdRancho`, `Nombre`, `Ubicacion`, `Estado`, `IdAutor`, `FechaCreacion`, `VersionRegistro`)
-                    VALUES (20, 10, 'Lote Legacy', 'Zona 1', 'Activo', 1, UTC_TIMESTAMP(6), 1);
-
-                    INSERT INTO `Animal` (`IdAnimal`, `IdRancho`, `IdLote`, `Arete`, `Raza`, `Sexo`, `FechaIngreso`, `Procedencia`, `Estado`, `IdAutor`, `FechaCreacion`, `VersionRegistro`)
-                    VALUES (30, 10, 20, 'LEG-001', 'Brahman', 'Hembra', UTC_TIMESTAMP(6), 'Propio', 'Activo', 1, UTC_TIMESTAMP(6), 1);
-                    """;
-                await cmd.ExecuteNonQueryAsync();
+                seedDb.Ranchos.Add(new Rancho
+                {
+                    IdRancho = ranchoId,
+                    Nombre = "Rancho Legacy",
+                    UbicacionGeneral = "Campeche",
+                    Estado = "Activo",
+                    IdAutor = userId
+                });
+                seedDb.UsuarioRanchos.Add(new UsuarioRancho
+                {
+                    IdUsuarioRancho = urId,
+                    IdUsuario = userId,
+                    IdRancho = ranchoId,
+                    Rol = "Admin",
+                    Estado = "Activo"
+                });
+                seedDb.Lotes.Add(new Lote
+                {
+                    IdLote = loteId,
+                    IdRancho = ranchoId,
+                    Nombre = "Lote Legacy",
+                    Ubicacion = "Zona 1",
+                    Estado = "Activo",
+                    IdAutor = userId
+                });
+                seedDb.Animales.Add(new Animal
+                {
+                    IdAnimal = animalId,
+                    IdRancho = ranchoId,
+                    IdLote = loteId,
+                    Arete = "LEG-001",
+                    Raza = "Brahman",
+                    Sexo = "Hembra",
+                    Procedencia = "Propio",
+                    Estado = "Activo",
+                    IdAutor = userId
+                });
+                await seedDb.SaveChangesAsync();
             }
 
-            // 3. Aplicar la migración incremental hacia el esquema actual (char(36) + Sync)
+            // 3. Aplicar la migración incremental hacia el esquema actual
             await using (var db = MySqlTestHelper.CreateContext(connStr))
             {
                 await db.Database.MigrateAsync();
             }
 
-            // 4. Verificar que todos los registros y relaciones sobrevivieron con UUID válidos
+            // 4. Verificar que todos los registros y relaciones sobrevivieron
             await using (var verifyDb = MySqlTestHelper.CreateContext(connStr))
             {
                 var user = await verifyDb.Usuarios.SingleAsync(u => u.Correo == "legacy@farmbovi.local");
@@ -328,14 +382,97 @@ public sealed class MySqlIntegrationTests
                 var lote = await verifyDb.Lotes.SingleAsync(l => l.Nombre == "Lote Legacy");
                 var animal = await verifyDb.Animales.SingleAsync(a => a.Arete == "LEG-001");
 
-                Assert.NotEqual(Guid.Empty, user.IdUsuario);
-                Assert.Equal(user.IdUsuario, rancho.IdAutor);
-                Assert.Equal(user.IdUsuario, ur.IdUsuario);
+                Assert.True(user.Id > 0);
+                Assert.Equal(user.Id, rancho.IdAutor);
+                Assert.Equal(user.Id, ur.IdUsuario);
                 Assert.Equal(rancho.IdRancho, ur.IdRancho);
                 Assert.Equal(rancho.IdRancho, lote.IdRancho);
                 Assert.Equal(rancho.IdRancho, animal.IdRancho);
                 Assert.Equal(lote.IdLote, animal.IdLote);
-                Assert.Equal(user.IdUsuario, animal.IdAutor);
+                Assert.Equal(user.Id, animal.IdAutor);
+            }
+        }
+        finally
+        {
+            await MySqlTestHelper.CleanupDatabaseAsync(connStr, isIsolated, dbName);
+        }
+    }
+
+    [MySqlIntegrationFact]
+    public async Task MigracionUsuario_GuidAIntYReversa_ConservaClavesRelacionesYFechaCreacion()
+    {
+        var (connStr, isIsolated, dbName) = await MySqlTestHelper.PrepareCleanDatabaseAsync("fb_user_guid_map");
+        var originalUserId = Guid.NewGuid();
+        var ranchId = Guid.NewGuid();
+        var membershipId = Guid.NewGuid();
+        var createdAt = new DateTime(2021, 4, 3, 12, 30, 15, DateTimeKind.Utc);
+
+        try
+        {
+            await using (var db = MySqlTestHelper.CreateContext(connStr))
+            {
+                var migrator = db.GetService<IMigrator>();
+                await migrator.MigrateAsync("20261117224031_ActualizarGuidCompleto");
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `Usuario` (`IdUsuario`, `Nombre`, `Correo`, `Contrasena`, `Estado`, `CreadoEn`) VALUES ({0}, {1}, {2}, {3}, {4}, {5});",
+                    originalUserId.ToString(), "Usuario Legacy", "guid-legacy@farmbovi.local", "hash", "Activo", createdAt);
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `Rancho` (`IdRancho`, `Nombre`, `UbicacionGeneral`, `Estado`, `IdAutor`, `CreadoEn`, `VersionRegistro`, `EliminadoEn`) VALUES ({0}, {1}, {2}, {3}, {4}, {5}, {6}, NULL);",
+                    ranchId.ToString(), "Rancho GUID Legacy", "Centro", "Activo", originalUserId.ToString(), createdAt, 1L);
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO `UsuarioRancho` (`IdUsuarioRancho`, `IdUsuario`, `IdRancho`, `Rol`, `Estado`, `FechaAlta`, `FechaBaja`) VALUES ({0}, {1}, {2}, {3}, {4}, {5}, NULL);",
+                    membershipId.ToString(), originalUserId.ToString(), ranchId.ToString(), "Admin", "Activo", createdAt);
+                await migrator.MigrateAsync("20261118084839_AjusteUsuarioIdInt");
+            }
+
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var verifyUp = connection.CreateCommand();
+                verifyUp.CommandText = @"
+                    SELECT u.`Id`, r.`IdAutor`, ur.`IdUsuario`, m.`LegacyCreadoEn`
+                    FROM `usuario` u
+                    JOIN `Rancho` r ON r.`IdRancho` = @ranch
+                    JOIN `UsuarioRancho` ur ON ur.`IdUsuarioRancho` = @membership
+                    JOIN `__FarmBoviUsuarioIdMap` m ON m.`NewIntId` = u.`Id`
+                    WHERE u.`Correo` = @email";
+                verifyUp.Parameters.Add(new MySqlParameter("@ranch", ranchId.ToString()));
+                verifyUp.Parameters.Add(new MySqlParameter("@membership", membershipId.ToString()));
+                verifyUp.Parameters.Add(new MySqlParameter("@email", "guid-legacy@farmbovi.local"));
+                await using (var reader = await verifyUp.ExecuteReaderAsync())
+                {
+                    Assert.True(await reader.ReadAsync());
+                    var newUserId = reader.GetInt32(0);
+                    Assert.Equal(newUserId, reader.GetInt32(1));
+                    Assert.Equal(newUserId, reader.GetInt32(2));
+                    Assert.Equal(createdAt, reader.GetDateTime(3));
+                }
+            }
+
+            await using (var db = MySqlTestHelper.CreateContext(connStr))
+            {
+                await db.GetService<IMigrator>().MigrateAsync("20261117224031_ActualizarGuidCompleto");
+            }
+
+            await using (var connection = new MySqlConnection(connStr))
+            {
+                await connection.OpenAsync();
+                await using var verifyDown = connection.CreateCommand();
+                verifyDown.CommandText = @"
+                    SELECT u.`IdUsuario`, u.`CreadoEn`, r.`IdAutor`, ur.`IdUsuario`
+                    FROM `Usuario` u
+                    JOIN `Rancho` r ON r.`IdRancho` = @ranch
+                    JOIN `UsuarioRancho` ur ON ur.`IdUsuarioRancho` = @membership
+                    WHERE u.`Correo` = @email";
+                verifyDown.Parameters.Add(new MySqlParameter("@ranch", ranchId.ToString()));
+                verifyDown.Parameters.Add(new MySqlParameter("@membership", membershipId.ToString()));
+                verifyDown.Parameters.Add(new MySqlParameter("@email", "guid-legacy@farmbovi.local"));
+                await using var reader = await verifyDown.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(originalUserId, ReadGuid(reader, 0));
+                Assert.Equal(createdAt, reader.GetDateTime(1));
+                Assert.Equal(originalUserId, ReadGuid(reader, 2));
+                Assert.Equal(originalUserId, ReadGuid(reader, 3));
             }
         }
         finally
@@ -354,11 +491,11 @@ public sealed class MySqlIntegrationTests
                 await db.Database.MigrateAsync();
 
             // Crear usuarios requiere un administrador de rancho autenticado.
-            var adminId = Guid.NewGuid();
+            const int adminId = 1;
             var ranchId = Guid.NewGuid();
             await using (var seedDb = MySqlTestHelper.CreateContext(connStr))
             {
-                seedDb.Usuarios.Add(new Usuario { IdUsuario = adminId, Nombre = "Admin", Correo = $"admin-{adminId:N}@farmbovi.local", Contrasena = "hash", Estado = "Activo" });
+                seedDb.Usuarios.Add(new Usuario { Id = adminId, Nombre = "Admin", Correo = $"admin-{adminId}@farmbovi.local", Contrasena = "hash", Estado = "Activo" });
                 seedDb.Ranchos.Add(new Rancho { IdRancho = ranchId, Nombre = "Rancho", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = adminId });
                 seedDb.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = adminId, IdRancho = ranchId, Rol = "Admin", Estado = "Activo" });
                 await seedDb.SaveChangesAsync();
@@ -368,7 +505,7 @@ public sealed class MySqlIntegrationTests
             async Task<int> CreateAsync(string nombre)
             {
                 await using var db = MySqlTestHelper.CreateContext(connStr);
-                var controller = new UsuarioController(db, new FarmBovi.Api.Services.RanchAccessService(db));
+                var controller = new UsuarioController(db, new RanchAccessService(db));
                 AttachJwtUser(controller, adminId);
                 var result = await controller.Create(
                     new UsuarioRequest(nombre, correo.ToUpperInvariant(), "ClaveSegura123", "Activo"),
@@ -406,7 +543,7 @@ public sealed class MySqlIntegrationTests
                 Assert.False(db.Database.HasPendingModelChanges());
             }
 
-            var userId = Guid.NewGuid();
+            const int userId = 1;
             var ranchId = Guid.NewGuid();
             var padre1Id = Guid.NewGuid();
             var padre2Id = Guid.NewGuid();
@@ -415,7 +552,7 @@ public sealed class MySqlIntegrationTests
 
             await using (var seedDb = MySqlTestHelper.CreateContext(connStr))
             {
-                seedDb.Usuarios.Add(new Usuario { IdUsuario = userId, Nombre = "Prod", Correo = $"g-{userId:N}@farmbovi.local", Contrasena = "h", Estado = "Activo" });
+                seedDb.Usuarios.Add(new Usuario { Id = userId, Nombre = "Prod", Correo = $"g-{userId}-{Guid.NewGuid():N}@farmbovi.local", Contrasena = "h", Estado = "Activo" });
                 seedDb.Ranchos.Add(new Rancho { IdRancho = ranchId, Nombre = "Rancho G", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = userId });
                 seedDb.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = userId, IdRancho = ranchId, Rol = "Administrador", Estado = "Activo" });
                 seedDb.Animales.AddRange(
@@ -617,7 +754,7 @@ public sealed class MySqlIntegrationTests
                 Assert.False(db.Database.HasPendingModelChanges());
             }
 
-            var userId = Guid.NewGuid();
+            const int userId = 1;
             var ranchId = Guid.NewGuid();
             var padre1Id = Guid.NewGuid();
             var padre2Id = Guid.NewGuid();
@@ -626,7 +763,7 @@ public sealed class MySqlIntegrationTests
 
             await using (var seedDb = MySqlTestHelper.CreateContext(connStr))
             {
-                seedDb.Usuarios.Add(new Usuario { IdUsuario = userId, Nombre = "Prod", Correo = $"occ-{userId:N}@farmbovi.local", Contrasena = "h", Estado = "Activo" });
+                seedDb.Usuarios.Add(new Usuario { Id = userId, Nombre = "Prod", Correo = $"occ-{userId}-{Guid.NewGuid():N}@farmbovi.local", Contrasena = "h", Estado = "Activo" });
                 seedDb.Ranchos.Add(new Rancho { IdRancho = ranchId, Nombre = "Rancho OCC", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = userId });
                 seedDb.UsuarioRanchos.Add(new UsuarioRancho { IdUsuario = userId, IdRancho = ranchId, Rol = "Administrador", Estado = "Activo" });
                 seedDb.Animales.AddRange(

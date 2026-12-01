@@ -17,9 +17,9 @@ namespace FarmBovi.Tests;
 public sealed class DeviceSessionsAndRevalidationTests : IDisposable
 {
     private readonly FarmBoviApiFactory _factory = new();
-    private readonly Guid _adminId = Guid.NewGuid();
-    private readonly Guid _workerId = Guid.NewGuid();
-    private readonly Guid _otherUserId = Guid.NewGuid();
+    private const int _adminId = 101;
+    private const int _workerId = 102;
+    private const int _otherUserId = 103;
     private readonly Guid _ranchAId = Guid.NewGuid();
     private readonly Guid _ranchBId = Guid.NewGuid();
     private readonly Guid _workerMembershipId = Guid.NewGuid();
@@ -37,7 +37,7 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
 
         var admin = new Usuario
         {
-            IdUsuario = _adminId,
+            Id = _adminId,
             Nombre = "Admin MultiDispositivo",
             Correo = AdminEmail,
             Estado = "Activo",
@@ -47,7 +47,7 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
 
         var worker = new Usuario
         {
-            IdUsuario = _workerId,
+            Id = _workerId,
             Nombre = "Operador Campo",
             Correo = WorkerEmail,
             Estado = "Activo",
@@ -57,7 +57,7 @@ public sealed class DeviceSessionsAndRevalidationTests : IDisposable
 
         var other = new Usuario
         {
-            IdUsuario = _otherUserId,
+            Id = _otherUserId,
             Nombre = "Otro Productor",
             Correo = OtherEmail,
             Estado = "Activo",

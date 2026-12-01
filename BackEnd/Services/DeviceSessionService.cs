@@ -69,12 +69,12 @@ public interface IDeviceSessionService
         CancellationToken ct = default);
 
     Task<(DispositivoUsuario? Device, string? Error)> RegisterOrUpdateDeviceAsync(
-        Guid userId,
+        int userId,
         DeviceClientContext client,
         CancellationToken ct = default);
 
     Task<SessionValidationResult> ValidateActiveSessionAsync(
-        Guid userId,
+        int userId,
         Guid sessionId,
         CancellationToken ct = default);
 
@@ -86,7 +86,7 @@ public interface IDeviceSessionService
         CancellationToken ct = default);
 
     Task<bool> RevokeSessionAsync(
-        Guid userId,
+        int userId,
         Guid sessionId,
         string reason,
         string eventType,
@@ -94,7 +94,7 @@ public interface IDeviceSessionService
         CancellationToken ct = default);
 
     Task<int> RevokeAllUserSessionsAsync(
-        Guid userId,
+        int userId,
         Guid? exceptSessionId,
         string reason,
         string eventType,
@@ -102,14 +102,14 @@ public interface IDeviceSessionService
         CancellationToken ct = default);
 
     Task<(bool Found, int RevokedSessions)> RevokeDeviceAsync(
-        Guid userId,
+        int userId,
         Guid deviceId,
         string reason,
         string? ipOrigen,
         CancellationToken ct = default);
 
     Task<bool> LogoutBySessionOrTokenAsync(
-        Guid? userId,
+        int? userId,
         Guid? sessionId,
         string? rawRefreshToken,
         string? ipOrigen,
@@ -121,7 +121,7 @@ public interface IDeviceSessionService
         CancellationToken ct = default);
 
     Task LogSecurityEventAsync(
-        Guid? userId,
+        int? userId,
         Guid? sessionId,
         Guid? deviceId,
         string eventType,
@@ -231,7 +231,7 @@ public sealed partial class DeviceSessionService(
 
         var device = await db.DispositivosUsuario
             .FirstOrDefaultAsync(d =>
-                d.IdUsuario == usuario.IdUsuario &&
+                d.IdUsuario == usuario.Id &&
                 d.IdentificadorCliente == normalizedClientId, ct);
 
         var reactivatedRevokedDevice = false;
@@ -240,7 +240,7 @@ public sealed partial class DeviceSessionService(
             device = new DispositivoUsuario
             {
                 IdDispositivoUsuario = Guid.NewGuid(),
-                IdUsuario = usuario.IdUsuario,
+                IdUsuario = usuario.Id,
                 IdentificadorCliente = normalizedClientId,
                 NombreDispositivo = deviceName,
                 Plataforma = platform,
@@ -270,7 +270,7 @@ public sealed partial class DeviceSessionService(
         var session = new SesionDispositivo
         {
             IdSesion = Guid.NewGuid(),
-            IdUsuario = usuario.IdUsuario,
+            IdUsuario = usuario.Id,
             IdDispositivoUsuario = device.IdDispositivoUsuario,
             FamiliaTokenId = Guid.NewGuid(),
             RefreshTokenHash = refreshHash,
@@ -287,7 +287,7 @@ public sealed partial class DeviceSessionService(
         db.EventosSeguridadSesion.Add(new EventoSeguridadSesion
         {
             IdEvento = Guid.NewGuid(),
-            IdUsuario = usuario.IdUsuario,
+            IdUsuario = usuario.Id,
             IdSesion = session.IdSesion,
             IdDispositivoUsuario = device.IdDispositivoUsuario,
             TipoEvento = reactivatedRevokedDevice ? "DEVICE_REAUTHORIZED_ON_LOGIN" : "LOGIN_SUCCESS",
@@ -313,7 +313,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<(DispositivoUsuario? Device, string? Error)> RegisterOrUpdateDeviceAsync(
-        Guid userId,
+        int userId,
         DeviceClientContext client,
         CancellationToken ct = default)
     {
@@ -379,7 +379,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<SessionValidationResult> ValidateActiveSessionAsync(
-        Guid userId,
+        int userId,
         Guid sessionId,
         CancellationToken ct = default)
     {
@@ -430,7 +430,7 @@ public sealed partial class DeviceSessionService(
         }
 
         var usuarioActivo = await db.Usuarios.AsNoTracking()
-            .AnyAsync(u => u.IdUsuario == userId && u.Estado.ToLower() == "activo", ct);
+            .AnyAsync(u => u.Id == userId && u.Estado.ToLower() == "activo", ct);
         if (!usuarioActivo)
         {
             return new SessionValidationResult(
@@ -600,7 +600,7 @@ public sealed partial class DeviceSessionService(
             }
 
             var usuario = await db.Usuarios.AsNoTracking()
-                .FirstOrDefaultAsync(u => u.IdUsuario == session.IdUsuario, ct);
+                .FirstOrDefaultAsync(u => u.Id == session.IdUsuario, ct);
             if (usuario is null || !string.Equals(usuario.Estado, "Activo", StringComparison.OrdinalIgnoreCase))
             {
                 await RevokeTokenFamilyInternalAsync(
@@ -637,7 +637,7 @@ public sealed partial class DeviceSessionService(
             db.EventosSeguridadSesion.Add(new EventoSeguridadSesion
             {
                 IdEvento = Guid.NewGuid(),
-                IdUsuario = usuario.IdUsuario,
+                IdUsuario = usuario.Id,
                 IdSesion = session.IdSesion,
                 IdDispositivoUsuario = device.IdDispositivoUsuario,
                 TipoEvento = "SESSION_REFRESHED",
@@ -691,7 +691,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<bool> RevokeSessionAsync(
-        Guid userId,
+        int userId,
         Guid sessionId,
         string reason,
         string eventType,
@@ -730,7 +730,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<int> RevokeAllUserSessionsAsync(
-        Guid userId,
+        int userId,
         Guid? exceptSessionId,
         string reason,
         string eventType,
@@ -772,7 +772,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<(bool Found, int RevokedSessions)> RevokeDeviceAsync(
-        Guid userId,
+        int userId,
         Guid deviceId,
         string reason,
         string? ipOrigen,
@@ -817,7 +817,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task<bool> LogoutBySessionOrTokenAsync(
-        Guid? userId,
+        int? userId,
         Guid? sessionId,
         string? rawRefreshToken,
         string? ipOrigen,
@@ -868,7 +868,7 @@ public sealed partial class DeviceSessionService(
     }
 
     public async Task LogSecurityEventAsync(
-        Guid? userId,
+        int? userId,
         Guid? sessionId,
         Guid? deviceId,
         string eventType,
@@ -891,7 +891,7 @@ public sealed partial class DeviceSessionService(
     }
 
     private async Task RevokeTokenFamilyInternalAsync(
-        Guid userId,
+        int userId,
         Guid familyId,
         string reason,
         string? ipOrigen,

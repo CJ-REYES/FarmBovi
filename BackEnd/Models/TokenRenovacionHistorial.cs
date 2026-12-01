@@ -9,7 +9,7 @@ public sealed class TokenRenovacionHistorial
 {
     public Guid IdHistorial { get; set; }
     public Guid IdSesion { get; set; }
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
     public Guid FamiliaTokenId { get; set; }
     public string TokenHash { get; set; } = string.Empty;
     public DateTime ConsumidoEnUtc { get; set; }

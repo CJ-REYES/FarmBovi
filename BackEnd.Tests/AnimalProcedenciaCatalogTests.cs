@@ -16,7 +16,7 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
     private static readonly PasswordHasher<Usuario> Hasher = new();
 
     private readonly FarmBoviApiFactory _factory = new();
-    private readonly Guid _userA = Guid.NewGuid();
+    private const int _userA = 101;
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _loteA = Guid.NewGuid();
     private readonly Guid _madreA = Guid.NewGuid();
@@ -28,9 +28,9 @@ public sealed class AnimalProcedenciaCatalogTests : IAsyncLifetime
         {
             var user = new Usuario
             {
-                IdUsuario = _userA,
+                Id = _userA,
                 Nombre = "Productor Procedencia",
-                Correo = $"procedencia.{_userA:N}@farmbovi.test",
+                Correo = $"procedencia.{_userA}@farmbovi.test",
                 Estado = "Activo"
             };
             user.Contrasena = Hasher.HashPassword(user, "ClaveSegura123!");

@@ -19,8 +19,8 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     private static readonly PasswordHasher<Usuario> Hasher = new();
     private readonly FarmBoviApiFactory _factory = new();
 
-    private readonly Guid _adminA = Guid.NewGuid();
-    private readonly Guid _adminB = Guid.NewGuid();
+    private const int AdminAId = 1;
+    private const int AdminBId = 2;
     private readonly Guid _ranchA = Guid.NewGuid();
     private readonly Guid _ranchB = Guid.NewGuid();
     private readonly Guid _loteA1 = Guid.NewGuid();
@@ -38,30 +38,30 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     {
         await _factory.SeedAsync(db =>
         {
-            Usuario MakeUser(Guid id, string name)
+            Usuario MakeUser(int id, string name)
             {
                 var u = new Usuario
                 {
-                    IdUsuario = id,
+                    Id = id,
                     Nombre = name,
-                    Correo = $"{name.ToLowerInvariant()}.{id:N}@farmbovi.test",
+                    Correo = $"{name.ToLowerInvariant()}.{id}@farmbovi.test",
                     Estado = "Activo"
                 };
                 u.Contrasena = Hasher.HashPassword(u, "ClaveSegura123!");
                 return u;
             }
 
-            db.Usuarios.AddRange(MakeUser(_adminA, "AdminA"), MakeUser(_adminB, "AdminB"));
+            db.Usuarios.AddRange(MakeUser(AdminAId, "AdminA"), MakeUser(AdminBId, "AdminB"));
             db.Ranchos.AddRange(
-                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Alpha", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = _adminA },
-                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Beta", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = _adminB });
+                new Rancho { IdRancho = _ranchA, Nombre = "Rancho Alpha", UbicacionGeneral = "Norte", Estado = "Activo", IdAutor = AdminAId },
+                new Rancho { IdRancho = _ranchB, Nombre = "Rancho Beta", UbicacionGeneral = "Sur", Estado = "Activo", IdAutor = AdminBId });
             db.UsuarioRanchos.AddRange(
-                new UsuarioRancho { IdUsuarioRancho = _usuarioRanchoA, IdUsuario = _adminA, IdRancho = _ranchA, Rol = "Admin", Estado = "Activo" },
-                new UsuarioRancho { IdUsuarioRancho = Guid.NewGuid(), IdUsuario = _adminB, IdRancho = _ranchB, Rol = "Admin", Estado = "Activo" });
+                new UsuarioRancho { IdUsuarioRancho = _usuarioRanchoA, IdUsuario = AdminAId, IdRancho = _ranchA, Rol = "Admin", Estado = "Activo" },
+                new UsuarioRancho { IdUsuarioRancho = Guid.NewGuid(), IdUsuario = AdminBId, IdRancho = _ranchB, Rol = "Admin", Estado = "Activo" });
             db.Lotes.AddRange(
-                new Lote { IdLote = _loteA1, IdRancho = _ranchA, Nombre = "Potrero A1", Estado = "Activo", IdAutor = _adminA },
-                new Lote { IdLote = _loteA2, IdRancho = _ranchA, Nombre = "Potrero A2", Estado = "Activo", IdAutor = _adminA },
-                new Lote { IdLote = _loteB1, IdRancho = _ranchB, Nombre = "Potrero B1", Estado = "Activo", IdAutor = _adminB });
+                new Lote { IdLote = _loteA1, IdRancho = _ranchA, Nombre = "Potrero A1", Estado = "Activo", IdAutor = AdminAId },
+                new Lote { IdLote = _loteA2, IdRancho = _ranchA, Nombre = "Potrero A2", Estado = "Activo", IdAutor = AdminAId },
+                new Lote { IdLote = _loteB1, IdRancho = _ranchB, Nombre = "Potrero B1", Estado = "Activo", IdAutor = AdminBId });
             db.Animales.AddRange(
                 new Animal
                 {
@@ -74,7 +74,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _adminA
+                    IdAutor = AdminAId
                 },
                 new Animal
                 {
@@ -87,7 +87,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                     FechaIngreso = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
                     Procedencia = "Propio",
                     Estado = "Activo",
-                    IdAutor = _adminB
+                    IdAutor = AdminBId
                 });
             db.EventosSanitarios.Add(new EventoSanitario
             {
@@ -96,7 +96,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                 Tipo = "Vacuna",
                 Fecha = new DateTime(2026, 5, 2, 10, 0, 0, DateTimeKind.Utc),
                 Responsable = "MVZ",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
             db.Alimentaciones.Add(new Alimentacion
             {
@@ -108,7 +108,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                 Unidad = "kg",
                 Frecuencia = "Diaria",
                 Inicio = new DateTime(2026, 5, 2, 8, 0, 0, DateTimeKind.Utc),
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
             db.Recordatorios.Add(new Recordatorio
             {
@@ -119,7 +119,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                 Descripcion = "Refuerzo",
                 FechaProgramada = new DateTime(2026, 6, 1, 9, 0, 0, DateTimeKind.Utc),
                 Estado = "Pendiente",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
             db.MovimientosAnimales.Add(new MovimientoAnimal
             {
@@ -130,7 +130,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
                 Tipo = "Alta",
                 Fecha = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
                 Motivo = "Inicial",
-                IdAutor = _adminA
+                IdAutor = AdminAId
             });
             return Task.CompletedTask;
         });
@@ -142,7 +142,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    private HttpClient Client(Guid? userId = null)
+    private HttpClient Client(int? userId = null)
     {
         var client = _factory.CreateClient();
         if (userId is { } id)
@@ -190,7 +190,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
         using (await AssertProblemAsync(badLogin, HttpStatusCode.BadRequest, expectErrors: true)) { }
 
         // UsuarioController (sin [RanchScope]): actualización de perfil inválida devuelve 400 ValidationProblemDetails
-        var adminClient = Client(_adminA);
+        var adminClient = Client(AdminAId);
         var badProfile = await adminClient.PutAsJsonAsync("/api/usuarios/me", new
         {
             nombre = "X",
@@ -202,7 +202,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     [Fact]
     public async Task DtoValidations_AlineadasConEsquemaDb_YReglasDeNegocio()
     {
-        var client = Client(_adminA);
+        var client = Client(AdminAId);
 
         // Rancho: nombre > 120 y estado > 20 deben fallar validación DTO (no llegar a BD)
         var badRanch = await client.PostAsJsonAsync("/api/ranchos", new
@@ -305,7 +305,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     [Fact]
     public async Task RanchScope_BloqueaIdorEnPostIdempotentes_Con403ProblemDetails()
     {
-        var attacker = Client(_adminB);
+        var attacker = Client(AdminBId);
 
         // Alimentacion ajena con id existente de Rancho A -> 403 ProblemDetails
         var r1 = await attacker.PostAsJsonAsync("/api/alimentacion", new
@@ -347,7 +347,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
         var r4 = await attacker.PostAsJsonAsync("/api/usuario-ranchos", new
         {
             idUsuarioRancho = _usuarioRanchoA,
-            idUsuario = _adminB,
+            idUsuario = AdminBId,
             idRancho = _ranchB,
             rol = "Admin",
             estado = "Activo"
@@ -358,7 +358,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     [Fact]
     public async Task IdempotenciaPost_YProteccionPut_YProblemDetailsConsistentes()
     {
-        var client = Client(_adminA);
+        var client = Client(AdminAId);
 
         // 1. POST Animal con fecha calendario y reintento con timestamp mismo día -> 201, luego 200 OK
         var animalId = Guid.NewGuid();
@@ -475,7 +475,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     [Fact]
     public async Task MovimientoAnimal_TrasladoExternoYEdicionHistorica_NoCorrompenLoteDelAnimal()
     {
-        var client = Client(_adminA);
+        var client = Client(AdminAId);
 
         // Traslado externo sin idLoteDestino NO debe borrar el lote actual del animal (_loteA1)
         var movId = Guid.NewGuid();
@@ -514,7 +514,7 @@ public sealed class ContractsValidationAndProblemDetailsTests : IAsyncLifetime
     [Fact]
     public async Task SwaggerOpenApi_EnTesting_ExponeContratosDtoValidos()
     {
-        var client = Client(_adminA);
+        var client = Client(AdminAId);
         var res = await client.GetAsync("/swagger/v1/swagger.json");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());

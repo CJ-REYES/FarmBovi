@@ -7,7 +7,7 @@ namespace FarmBovi.Api.Models;
 public sealed class SesionDispositivo
 {
     public Guid IdSesion { get; set; }
-    public Guid IdUsuario { get; set; }
+    public int IdUsuario { get; set; }
     public Guid IdDispositivoUsuario { get; set; }
     public Guid FamiliaTokenId { get; set; }
     public string RefreshTokenHash { get; set; } = string.Empty;
