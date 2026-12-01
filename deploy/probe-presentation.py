@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Sonda de QA para dos arranques de la presentación con el mismo estado persistente."""
+import hashlib
+import json
+import os
+import ssl
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+def main():
+    if len(sys.argv) != 4 or sys.argv[1] != '--nginx-probe':
+        raise SystemExit('La sonda se ejecuta mediante test-nginx-ganabivi-pwa.sh.')
+    origin, ca = sys.argv[2:]
+    if not origin.startswith('https://127.0.0.1:'):
+        raise SystemExit('La sonda escribe exclusivamente en QA HTTPS de loopback.')
+    workspace = Path(os.environ['GANABIVI_PRESENTATION_QA_DIR'])
+    config = json.loads((workspace / 'secrets.json').read_text())
+    assert config['database'] == 'ganabivi_presentacion_qa'
+    state_path = workspace / 'probe-state.json'
+    tls = ssl.create_default_context(cafile=ca)
+    image = Path(os.environ['GANABIVI_PRESENTATION_QA_IMAGE']).read_bytes()
+
+    def request(route, status, data=None, token=None, mime='application/json'):
+        headers = {'Origin': origin}
+        if token:
+            headers['Authorization'] = f'Bearer {token}'
+        if data is not None:
+            headers['Content-Type'] = mime
+            if not isinstance(data, bytes):
+                data = json.dumps(data).encode()
+        req = Request(origin + route, data=data, headers=headers)
+        try:
+            response = urlopen(req, context=tls, timeout=20)
+        except HTTPError as error:
+            response = error
+        with response:
+            if response.status != status:
+                raise RuntimeError(f'{route.split("?")[0]} devolvió {response.status}, esperaba {status}')
+            raw = response.read()
+            parsed = json.loads(raw) if 'json' in response.headers.get('Content-Type', '') else raw
+            return parsed, response.headers
+
+    def api(route, status=200, data=None, token=None):
+        return request(route, status, data, token)[0]
+
+    def key_hash(response):
+        return hashlib.sha256(response['dataKey'].encode()).hexdigest()
+
+    if state_path.exists():
+        state = json.loads(state_path.read_text())
+        token = state['token']
+        animal = api(f'/api/animales/{state["animal"]}', token=token)
+        assert animal['arete'] == state['tag'] and animal['idLote'] == state['destination']
+        assert animal['versionRegistro'] >= 2
+        assert api(f'/api/media/archivos/{state["file"]}/contenido', token=token) == image
+        assert api(f'/api/media/archivos/{state["baselineFile"]}/contenido', token=token) == image
+        response = api('/api/auth/local-storage-key', data={'envelope': state['envelope']}, token=token)
+        assert key_hash(response) == state['dataKeySha256']
+        for entity, expected in [('weighings', state['weight']), ('movements', state['movement'])]:
+            route = f'/api/sync/cambios?entidad={entity}&idRancho={state["ranch"]}&limite=500'
+            next_route = route
+            seen = 0
+            for _ in range(20):
+                page = api(next_route, token=token)
+                seen += sum(change['remoteId'] == expected for change in page['cambios'])
+                if not page['hayMasPaginas']:
+                    break
+                next_route = f'{route}&cursorOpaco={quote(page["siguienteCursorOpaco"], safe="")}'
+            else:
+                raise RuntimeError(f'Pull de {entity} excedió el límite de páginas de QA.')
+            assert seen == 1, entity
+        print('Reinicio y nuevo despliegue: sesión, clave protegida, UUID, pesaje, movimiento y dos imágenes persistieron.')
+        return
+
+    credentials = json.loads((workspace / 'credentials.json').read_text())
+    first = None
+    assert len(credentials) == 15
+    for index, credential in enumerate(credentials):
+        login, headers = request('/api/auth/login', 200, dict(credential, idDispositivo=f'presentacion-qa-{index:02d}'))
+        cookies = headers.get_all('Set-Cookie', [])
+        assert any('Secure' in cookie and 'HttpOnly' in cookie for cookie in cookies)
+        ranches = login['ranchos']
+        assert len(ranches) == 2 and all(ranch['rol'] == 'Admin' for ranch in ranches)
+        inventory = api('/api/animales', token=login['token'])
+        for ranch in ranches:
+            assert sum(animal['idRancho'] == ranch['idRancho'] for animal in inventory) == 225
+        assert len(inventory) == 450
+        if index == 0:
+            first = login, inventory
+        elif index == 1:
+            forbidden = first[1][0]['idAnimal']
+            api(f'/api/animales/{forbidden}', 403, token=login['token'])
+
+    login, inventory = first
+    token = login['token']
+    original = inventory[0]
+    ranch = original['idRancho']
+    photos = api(f'/api/media/archivos?idAnimal={original["idAnimal"]}', token=token)
+    assert len(photos) == 1
+    baseline_file = photos[0]['idArchivo']
+    assert api(f'/api/media/archivos/{baseline_file}/contenido', token=token) == image
+    lots = api(f'/api/lotes?idRancho={ranch}', token=token)
+    before, destination = (lot['idLote'] for lot in lots[:2])
+
+    today = datetime.now(timezone.utc)
+    tag = 'QA-PRESENTACION-' + uuid.uuid4().hex[:10]
+    animal_id = str(uuid.uuid4())
+    animal = api('/api/animales', 201, dict(idAnimal=animal_id, idRancho=ranch, idLote=before,
+                 arete=tag, raza='Angus', sexo='Hembra', fechaIngreso=today.date().isoformat(),
+                 estado='Activo', procedencia='PROPIO'), token)
+    assert animal['idAnimal'] == animal_id
+    weight = str(uuid.uuid4())
+    operation = dict(idOperacion=str(uuid.uuid4()), idRegistro=weight, idRancho=ranch,
+                     idDispositivo=login['idDispositivo'], entidad='Pesaje', operacion='Crear',
+                     payload=dict(idAnimal=animal_id, pesoRealKg=366.5, fuenteBascula='Báscula QA',
+                                  responsable='Operación de presentación', fecha=today.isoformat()))
+    api('/api/sync/operaciones', 201, operation, token)
+
+    boundary = uuid.uuid4().hex
+    fields = {'idRancho': ranch, 'idAnimal': animal_id, 'tipo': 'FotoPerfil', 'vistaCaptura': 'Ilustración QA'}
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+             for key, value in fields.items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="archivo"; filename="qa.png"\r\nContent-Type: image/png\r\n\r\n'.encode())
+    parts.extend([image, f'\r\n--{boundary}--\r\n'.encode()])
+    picture, _ = request('/api/media/archivos', 201, b''.join(parts), token, f'multipart/form-data; boundary={boundary}')
+    movement = api('/api/movimientos-animales', 201, dict(idAnimal=animal_id, idLoteOrigen=before,
+                   idLoteDestino=destination, tipo='CambioInterno', fecha=datetime.now(timezone.utc).isoformat(),
+                   motivo='Movimiento sintético de persistencia'), token)
+    protected = api('/api/auth/local-storage-key', data={}, token=token)
+    state = dict(token=token, ranch=ranch, animal=animal_id, tag=tag, destination=destination,
+                 weight=weight, movement=movement['idMovimiento'], file=picture['idArchivo'],
+                 baselineFile=baseline_file, envelope=protected['envelope'], dataKeySha256=key_hash(protected))
+    fd = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w') as file:
+        json.dump(state, file)
+    print('15 cuentas, permisos y conteos aprobados. Alta, pesaje por Push, imagen privada y movimiento confirmados.')
+
+
+if __name__ == '__main__':
+    main()

@@ -5,12 +5,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations;
 using MySql.Data.MySqlClient;
 
-if (args is not [("seed" or "verify") and var mode, "--local-demo", var configPath])
-{
-    Console.Error.WriteLine("Uso: GanaBivi.Demo seed|verify --local-demo /ruta/.ganabivi-demo/secrets.json");
-    return 2;
-}
-
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, signal) => { signal.Cancel = true; stop.Cancel(); };
 using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal =>
@@ -21,6 +15,15 @@ using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal
 var clock = Stopwatch.StartNew();
 try
 {
+    if (args.FirstOrDefault() is "export" or "import" or "verify-dataset")
+        return await DatasetCommand.RunAsync(args, stop.Token);
+
+    if (args is not [("seed" or "verify") and var mode, "--local-demo", var configPath])
+    {
+        Console.Error.WriteLine("Uso: GanaBivi.Demo seed|verify --local-demo /ruta/.ganabivi-demo/secrets.json");
+        return 2;
+    }
+
     var config = DemoConfig.Load(configPath);
     using var workspaceLock = DemoConfig.LockWorkspace(config.Directory);
     var connectionString = config.ConnectionString;

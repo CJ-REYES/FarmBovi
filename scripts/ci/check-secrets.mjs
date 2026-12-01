@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
 const REPO_ROOT = process.cwd();
 const REPORT_ARG_IDX = process.argv.indexOf('--report');
@@ -21,6 +22,7 @@ const FORBIDDEN_TRACKED_FILE_PATTERNS = [
   /(^|\/)appsettings\.Local\.json$/i,
   /(^|\/)appsettings\.[^/]+\.Local\.json$/i,
   /(^|\/)secrets\.json$/i,
+  /(^|\/)credentials\.json$/i,
   /\.(pem|key|pfx|p12)$/i
 ];
 
@@ -82,6 +84,8 @@ const SECRET_PATTERNS = [
     regex: /\bAIza[0-9A-Za-z_-]{35}\b/
   }
 ];
+const DATASET_FIELDS = /"(?:password(?:Hash|Digest)?|contrasena|hashContrasena|accessToken|refreshToken|jwt|cookie|sessionId|privateKey|signingKey|connectionString)"\s*:/i;
+const DATASET_SECRETS = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\bPassword\s*=\s*[^;\s]+/i;
 
 function getTrackedFiles() {
   const output = execFileSync('git', ['ls-files', '-z'], {
@@ -109,21 +113,32 @@ for (const relPath of files) {
   }
 
   if (SKIP_EXACT_FILES.has(relPath)) continue;
+  const dataset = /^demo\/datasets\/v[0-9]+\/[^/]+\.jsonl\.gz$/.test(relPath);
   const ext = path.extname(relPath).toLowerCase();
-  if (BINARY_OR_SKIP_EXTENSIONS.has(ext)) continue;
+  if (!dataset && BINARY_OR_SKIP_EXTENSIONS.has(ext)) continue;
 
   const absPath = path.join(REPO_ROOT, relPath);
   if (!fs.existsSync(absPath)) continue;
   const stat = fs.statSync(absPath);
-  if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+  if (!stat.isFile() || (!dataset && stat.size > 2 * 1024 * 1024)) continue;
 
-  const content = fs.readFileSync(absPath, 'utf8');
+  const content = dataset
+    ? gunzipSync(fs.readFileSync(absPath), { maxOutputLength: 40 * 1024 * 1024 }).toString('utf8')
+    : fs.readFileSync(absPath, 'utf8');
   if (content.includes('\0')) continue;
   scannedCount += 1;
 
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (dataset && (DATASET_FIELDS.test(line) || DATASET_SECRETS.test(line))) {
+      findings.push({
+        rule: 'DEMO_DATASET_SECRET',
+        file: relPath,
+        line: i + 1,
+        message: 'El dataset público contiene un campo de autenticación o material reservado.'
+      });
+    }
     for (const pattern of SECRET_PATTERNS) {
       if (pattern.regex.test(line)) {
         findings.push({
