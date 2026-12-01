@@ -126,6 +126,7 @@ jobs:
           cache-dependency-path: |
             BackEnd/packages.lock.json
             BackEnd.Tests/packages.lock.json
+            tools/GanaBivi.Demo/packages.lock.json
 
       - name: Restore .NET dependencies (locked mode)
         run: dotnet restore FarmBovi.sln --locked-mode
@@ -219,6 +220,7 @@ jobs:
           cache-dependency-path: |
             BackEnd/packages.lock.json
             BackEnd.Tests/packages.lock.json
+            tools/GanaBivi.Demo/packages.lock.json
 
       - name: Restore .NET dependencies (locked mode)
         run: dotnet restore FarmBovi.sln --locked-mode
@@ -304,6 +306,7 @@ jobs:
           cache-dependency-path: |
             BackEnd/packages.lock.json
             BackEnd.Tests/packages.lock.json
+            tools/GanaBivi.Demo/packages.lock.json
 
       - name: Restore .NET dependencies & local EF tool
         run: |
@@ -384,6 +387,7 @@ jobs:
           cache-dependency-path: |
             BackEnd/packages.lock.json
             BackEnd.Tests/packages.lock.json
+            tools/GanaBivi.Demo/packages.lock.json
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -464,6 +468,7 @@ jobs:
           cache-dependency-path: |
             BackEnd/packages.lock.json
             BackEnd.Tests/packages.lock.json
+            tools/GanaBivi.Demo/packages.lock.json
 
       - name: Verify CI pipeline & branch-protection ruleset alignment
         run: node --test scripts/ci/ci-quality-gates.test.mjs

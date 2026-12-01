@@ -60,3 +60,6 @@ Thumbs.db
 .agents/
 .codex/
 .aws/
+
+# Private demo workspace
+**/.ganabivi-demo/

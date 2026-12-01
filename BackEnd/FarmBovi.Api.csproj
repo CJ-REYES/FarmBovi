@@ -20,5 +20,6 @@
   <ItemGroup>
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
     <InternalsVisibleTo Include="BackEnd.Tests" />
+    <InternalsVisibleTo Include="GanaBivi.Demo" />
   </ItemGroup>
 </Project>

@@ -561,7 +561,7 @@ public sealed class GenealogiaService(FarmDbContext db, RanchAccessService acces
         return new(GenealogiaOperationStatus.Success, response);
     }
 
-    private async Task<GenealogiaOperationResult<bool>> ValidateParentescoAsync(
+    internal async Task<GenealogiaOperationResult<bool>> ValidateParentescoAsync(
         Guid idAnimal,
         Guid? idPadre,
         Guid? idMadre,
