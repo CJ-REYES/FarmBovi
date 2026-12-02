@@ -297,9 +297,9 @@ export default function BoviScalePage() {
     };
   }, [pendingCapture]);
 
-  const galleryRead = useRef(0);
+  const galleryRead = useRef({ revision: 0 });
   const loadGallery = useCallback(async (filterCattleId: string, showLoading = true) => {
-    const read = ++galleryRead.current;
+    const read = ++galleryRead.current.revision;
     if (showLoading) setLoadingGallery(true);
     setGalleryError(null);
     try {
@@ -307,24 +307,25 @@ export default function BoviScalePage() {
         tipo: 'BoviScaleVision', preferRemote: false,
         cattleId: filterCattleId !== 'todos' ? filterCattleId : undefined
       });
-      if (read !== galleryRead.current) return;
+      if (read !== galleryRead.current.revision) return;
       setPhotos(result.photos);
       setAnimals(result.animals);
       setStorage(result.storage);
     } catch (err) {
-      if (read !== galleryRead.current) return;
+      if (read !== galleryRead.current.revision) return;
       setGalleryError(
         err instanceof Error
           ? err.message
           : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
       );
     } finally {
-      if (read === galleryRead.current) setLoadingGallery(false);
+      if (read === galleryRead.current.revision) setLoadingGallery(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
+    const reads = galleryRead.current;
     void (async () => {
       await loadGallery(galleryAnimalFilter, false);
       if (!active) return;
@@ -339,7 +340,7 @@ export default function BoviScalePage() {
     });
     return () => {
       active = false;
-      galleryRead.current++;
+      reads.revision++;
       unsubscribe();
     };
   }, [galleryAnimalFilter, loadGallery]);

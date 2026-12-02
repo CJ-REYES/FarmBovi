@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import {
   E2E_API_URL,
+  E2E_APP_URL,
   loginViaUi,
   provisionIsolatedAccount,
   readUserIndexedDb,
@@ -142,6 +143,98 @@ test.describe('traslado de un bovino abierto', () => {
         releaseDetail();
       }
     });
+  }
+});
+
+test('los permisos de dos cuentas siguen al expediente y el destino envía un pesaje y una foto', async ({ browser, request }) => {
+  test.setTimeout(90_000);
+  const admin = await provisionIsolatedAccount(request, { prefix: 'transfer-permissions' });
+  const headers = authHeaders(admin);
+  const destination = crypto.randomUUID();
+  const createRanch = await request.post(`${E2E_API_URL}/api/ranchos`, {
+    headers, data: { idRancho: destination, nombre: 'Destino de la prueba', estado: 'Activo', ubicacionGeneral: 'Norte' }
+  });
+  expect(createRanch.status(), await createRanch.text()).toBe(201);
+  const { idAnimal, arete } = await createAnimal(request, admin);
+
+  async function ranchAccount(ranchId: string, rol: 'Consulta' | 'Operador') {
+    const correo = `exclusivo-${crypto.randomUUID()}@example.test`;
+    const contrasena = 'Fixture-Scope-Bovino-81!';
+    const signup = await request.post(`${E2E_API_URL}/api/auth/register`, {
+      headers: { Origin: E2E_APP_URL }, data: { correo, contrasena, nombre: `Personal ${rol}` }
+    });
+    expect(signup.status(), await signup.text()).toBe(201);
+    const { idUsuario } = await signup.json();
+    const login = await request.post(`${E2E_API_URL}/api/auth/login`, {
+      headers: { Origin: E2E_APP_URL }, data: { correo, contrasena, idDispositivo: crypto.randomUUID() }
+    });
+    expect(login.status(), await login.text()).toBe(200);
+    const { token } = await login.json();
+    const invitation = await request.post(`${E2E_API_URL}/api/personal-rancho/${ranchId}/invitaciones`, {
+      headers, data: { idDestinatario: idUsuario, rol }
+    });
+    expect(invitation.status(), await invitation.text()).toBe(201);
+    const { codigo } = await invitation.json();
+    const accepted = await request.post(`${E2E_API_URL}/api/personal-rancho/invitaciones/aceptar`, {
+      headers: { Authorization: `Bearer ${token}` }, data: { codigo }
+    });
+    expect(accepted.status(), await accepted.text()).toBe(200);
+    return { idUsuario, correo, contrasena, token, idRancho: ranchId };
+  }
+
+  const reader = await ranchAccount(admin.idRancho, 'Consulta');
+  const writer = await ranchAccount(destination, 'Operador');
+  const originContext = await browser.newContext({ baseURL: E2E_APP_URL, serviceWorkers: 'block' });
+  const destinationContext = await browser.newContext({ baseURL: E2E_APP_URL, serviceWorkers: 'block' });
+  try {
+    const originPage = await originContext.newPage();
+    const destinationPage = await destinationContext.newPage();
+    await loginViaUi(originPage, reader.correo, reader.contrasena);
+    await originPage.goto(`/cattle/${idAnimal}`);
+    await expect(originPage.getByRole('heading', { level: 1, name: new RegExp(arete) })).toBeVisible();
+    await expect(originPage.getByRole('button', { name: 'Subir foto', exact: true })).toHaveCount(0);
+
+    const moved = await request.post(`${E2E_API_URL}/api/movimientos-animales/traslado-rancho/animal`, {
+      headers, data: { idAnimal, idRanchoDestino: destination }
+    });
+    expect(moved.status(), await moved.text()).toBe(200);
+    await syncCattleAtRanch(originPage, admin.idRancho);
+    await expect(originPage.getByRole('alert').filter({ hasText: 'ya no está disponible en el rancho autorizado' })).toBeVisible();
+    const originDetail = await request.get(`${E2E_API_URL}/api/animales/${idAnimal}`, {
+      headers: { Authorization: `Bearer ${reader.token}` }
+    });
+    expect(originDetail.status()).toBe(404);
+
+    await loginViaUi(destinationPage, writer.correo, writer.contrasena);
+    await destinationPage.goto(`/cattle/${idAnimal}`);
+    await expect(destinationPage.getByRole('heading', { level: 1, name: new RegExp(arete) })).toBeVisible();
+    await destinationPage.getByLabel('Seleccionar foto de perfil').setInputFiles({
+      name: 'foto-destino.png', mimeType: 'image/png', buffer: png
+    });
+    await destinationPage.getByRole('button', { name: 'Confirmar foto de perfil' }).click();
+    await expect(destinationPage.getByRole('img', { name: `Foto de perfil de ${arete}`, exact: true })).toBeVisible();
+    await destinationPage.getByRole('link', { name: 'Pesajes', exact: true }).click();
+    await destinationPage.getByRole('button', { name: 'Registrar Pesaje Oficial' }).first().click();
+    const weighing = destinationPage.getByRole('dialog');
+    await weighing.getByRole('combobox', { name: /^Animal/i }).click();
+    await weighing.getByRole('option', { name: new RegExp(arete) }).click();
+    await weighing.getByLabel(/Peso Real de Báscula/i).fill('432.5');
+    await weighing.getByLabel(/Fuente \/ Báscula/i).fill('Báscula del destino');
+    await weighing.getByLabel(/^Responsable/i).fill('Operador de destino');
+    await weighing.getByRole('button', { name: 'Guardar Pesaje' }).click();
+    await expect(weighing).toBeHidden();
+    await waitForZeroPendingOutbox(destinationPage, writer.idUsuario);
+    const read = { headers: { Authorization: `Bearer ${writer.token}` } };
+    const photos = await request.get(`${E2E_API_URL}/api/media/archivos?idAnimal=${idAnimal}&idRancho=${destination}`, read);
+    expect(photos.status(), await photos.text()).toBe(200);
+    expect(await photos.json()).toEqual([expect.objectContaining({ idAnimal, nombreArchivo: 'foto-destino.png' })]);
+    const weights = await request.get(`${E2E_API_URL}/api/sync/cambios?entidad=weighings&idRancho=${destination}`, read);
+    expect(weights.status(), await weights.text()).toBe(200);
+    expect((await weights.json()).cambios).toEqual([expect.objectContaining({
+      datos: expect.objectContaining({ idAnimal, pesoRealKg: 432.5, origenPesaje: 'manual' })
+    })]);
+  } finally {
+    await Promise.all([originContext.close(), destinationContext.close()]);
   }
 });
 

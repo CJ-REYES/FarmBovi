@@ -136,8 +136,14 @@ internal static class DatasetCommand
         DatasetManifest dataset, string digest, CancellationToken ct, string? volumeSignature = null)
     {
         var currentSchema = db.Database.GetMigrations().ToArray();
-        DemoConfig.Require(dataset.SchemaMigrations.SequenceEqual(currentSchema),
-            "El dataset v1 requiere importar con el SHA que ofrece el esquema inicial documentado.");
+        // El dataset publicado conserva su manifiesto y su proyección v1. La única migración
+        // adicional admitida deja sus fotos históricas con la selección de perfil sin asignar.
+        var compatiblePublishedSchema = digest == PortableDataset.PublishedDigest &&
+            currentSchema.Length == dataset.SchemaMigrations.Length + 1 &&
+            currentSchema[^1] == "20261202082900_TrackCattleProfileSelection" &&
+            dataset.SchemaMigrations.SequenceEqual(currentSchema.Take(dataset.SchemaMigrations.Length));
+        DemoConfig.Require(dataset.SchemaMigrations.SequenceEqual(currentSchema) || compatiblePublishedSchema,
+            "El dataset v1 requiere importar con un esquema compatible con el manifiesto publicado.");
         var plan = new DemoPlan(config);
         var media = new DemoMedia(config.Directory, config.MediaRoot);
         var signature = volumeSignature ?? plan.Signature(media.Checksum);
