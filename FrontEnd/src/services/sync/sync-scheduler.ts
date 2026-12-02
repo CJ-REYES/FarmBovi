@@ -1563,6 +1563,7 @@ export const SyncScheduler = {
             reason === 'auth_changed' ||
             reason === 'background_sync',
           expectedUserId,
+          waitForAccountLock: reason === 'auth_changed',
           isSessionStillValid: () => mySessionEpoch === sessionEpoch
         });
 

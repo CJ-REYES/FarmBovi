@@ -154,9 +154,6 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
       if (!navigator.mediaDevices) return;
       const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async (options: MediaStreamConstraints) => {
-        if (document.documentElement.dataset.auditCamera === 'denied') {
-          throw new DOMException('Permiso denegado', 'NotAllowedError');
-        }
         const canvas = document.createElement('canvas');
         canvas.width = 96;
         canvas.height = 64;
@@ -235,6 +232,7 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
       .toContainEqual(expect.objectContaining({ tipo: 'FotoPerfil', estadoArchivo: 'subido' }));
     const onlinePhoto = (await readUserIndexedDb(page, account.idUsuario)).media.find((row) => row.tipo === 'FotoPerfil');
     expect(onlinePhoto).toMatchObject({ cattleId: idAnimal, ranchId: account.idRancho });
+    await expect(page.getByTestId('topbar-sync-status')).toHaveAttribute('data-sync-state', 'synced');
 
     await setNetworkOnlineState(context, [page], false);
     if (!cameraUnavailable) {
@@ -242,9 +240,16 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
       await expect(page.getByRole('dialog', { name: 'Cámara para la foto de perfil' })).toBeVisible();
       await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
     }
-    await page.evaluate(() => { document.documentElement.dataset.auditCamera = 'denied'; });
-    await cameraButton.click();
-    await expect(page.getByRole('alert').filter({ hasText: /cámara/i })).toBeVisible();
+    if (browserName === 'chromium') {
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+          configurable: true,
+          value: async () => { throw new DOMException('Permiso denegado', 'NotAllowedError'); }
+        });
+      });
+      await cameraButton.click();
+      await expect(page.getByRole('alert').filter({ hasText: /cámara/i })).toBeVisible();
+    }
     await expect(uploadButton).toBeEnabled();
     await uploadButton.focus();
     const chooserPromise = page.waitForEvent('filechooser');
@@ -275,8 +280,37 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
       expect.objectContaining({ idOperacion: uploadOperation?.idOperacion, estado: 'pending' })
     );
 
-    await setNetworkOnlineState(context, [page], true);
-    await waitForZeroPendingOutbox(page, account.idUsuario);
+    const heldSyncLock = await page.evaluate(async () => {
+      if (!navigator.locks) return false;
+      const fixture = window as Window & { releaseAuditSyncLock?: () => void };
+      await new Promise<void>((acquired) => {
+        void navigator.locks.request('farmbovi-offline-sync-cycle', async () => {
+          const held = new Promise<void>((release) => { fixture.releaseAuditSyncLock = release; });
+          acquired();
+          await held;
+        });
+      });
+      return true;
+    });
+    try {
+      const authorization = page.waitForResponse('**/api/auth/revalidate');
+      await setNetworkOnlineState(context, [page], true);
+      expect((await authorization).status()).toBe(200);
+      if (heldSyncLock) {
+        await expect.poll(() => page.evaluate(async () =>
+          (await navigator.locks.query()).pending?.some((lock) => lock.name === 'farmbovi-offline-sync-cycle')
+        )).toBe(true);
+      }
+      expect((await readUserIndexedDb(page, account.idUsuario)).outbox).toContainEqual(
+        expect.objectContaining({ idOperacion: uploadOperation?.idOperacion, estado: 'pending' })
+      );
+    } finally {
+      await page.evaluate(() => {
+        const fixture = window as Window & { releaseAuditSyncLock?: () => void };
+        fixture.releaseAuditSyncLock?.();
+      });
+    }
+    await waitForZeroPendingOutbox(page, account.idUsuario, 25_000);
     expect((await readUserIndexedDb(page, account.idUsuario)).outbox).toContainEqual(
       expect.objectContaining({ idOperacion: uploadOperation?.idOperacion, idEntidad: replacement?.id, estado: 'confirmed' })
     );

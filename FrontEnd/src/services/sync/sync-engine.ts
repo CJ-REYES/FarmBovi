@@ -89,6 +89,7 @@ export const SyncEngine = {
       ignoreReconciliationBackoff?: boolean;
       expectedUserId?: string | null;
       isSessionStillValid?: () => boolean;
+      waitForAccountLock?: boolean;
     }
   ): Promise<FullSyncCycleResult | null> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -279,7 +280,10 @@ export const SyncEngine = {
               finishedAt: new Date().toISOString()
             };
           },
-          { userId: expectedUserId }
+          {
+            userId: expectedUserId,
+            waitSignal: pullOptions?.waitForAccountLock ? DatabaseManager.getAccountRequestContext()?.signal : undefined
+          }
         );
 
         if (!lockOutcome.acquired) {
@@ -289,6 +293,10 @@ export const SyncEngine = {
 
         return lockOutcome.value;
       } catch (err) {
+        if (!isContextStillValid()) {
+          lastSkipReason = 'session_changed';
+          return null;
+        }
         console.error('Error en el ciclo de sincronización:', err);
         return null;
       } finally {

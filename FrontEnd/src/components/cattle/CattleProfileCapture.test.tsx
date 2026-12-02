@@ -57,4 +57,17 @@ describe('Foto de perfil en la ficha', () => {
     });
     expect(stop).toHaveBeenCalledOnce();
   });
+
+  it('explica la denegación de cámara y mantiene disponible el archivo', async () => {
+    vi.spyOn(PermissionsManagerService, 'requestCameraStream').mockResolvedValue({
+      state: 'denied', stream: null, userMessage: 'Permiso de cámara denegado.'
+    });
+    const user = userEvent.setup();
+    render(<CattleProfileCapture cattleId={cattleId} ranchId={ranchId} onSaved={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Tomar foto de perfil' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Permiso de cámara denegado.');
+    expect(screen.getByRole('button', { name: 'Subir foto' })).toBeEnabled();
+    await user.upload(screen.getByLabelText('Seleccionar foto de perfil'), image);
+    expect(screen.getByRole('button', { name: 'Confirmar foto de perfil' })).toBeEnabled();
+  });
 });
