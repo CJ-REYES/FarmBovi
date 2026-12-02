@@ -541,7 +541,7 @@ jobs:
         run: |
           dotnet restore BackEnd/FarmBovi.Api.csproj --locked-mode
           dotnet publish BackEnd/FarmBovi.Api.csproj -c Release --no-restore -warnaserror -o artifacts/e2e-backend
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: frontend-pwa-dist
           path: FrontEnd/dist
