@@ -3,10 +3,11 @@ import {
   hasActiveAuthSession,
   mediaApi
 } from '../../lib/api';
+import { findCattleScopeExit } from '../../lib/database/cattle-scope';
 import { DatabaseManager, db } from '../../lib/database/db';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
-import type { LocalMedia } from '../../lib/database/schema';
+import type { LocalCattle, LocalMedia } from '../../lib/database/schema';
 import { latestProfileSelection, PHOTO_CAPTURE_LIMITS, type BackendArchivoMultimediaDto } from '../../types/media';
 import { isValidGuid } from '../cattle.validation';
 import { hasUnconfirmedCreate } from './sync-dependencies';
@@ -14,6 +15,8 @@ import { readSyncSession } from './sync-session';
 
 export const MAX_MEDIA_UPLOAD_RETRIES = 5;
 export const MEDIA_RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000] as const;
+const WITHDRAWN_MEDIA_MESSAGE =
+  'El bovino se trasladó fuera de este rancho. La foto y su operación se conservaron en el dispositivo para revisión.';
 const MISSING_MEDIA_SCOPE = 'Debes indicar el animal o rancho al que pertenece la fotografía.';
 
 export interface MediaSyncSummary {
@@ -53,13 +56,19 @@ function mediaCattleId(item: LocalMedia): string | undefined {
   return undefined;
 }
 
-function appendMediaIdentity(form: FormData, item: LocalMedia, ranchId: string | null): void {
+function remoteCattleId(animal: LocalCattle | undefined, fallback?: string): string | undefined {
+  return typeof animal?.remoteId === 'string' && isValidGuid(animal.remoteId) ? animal.remoteId : fallback;
+}
+
+function appendMediaIdentity(form: FormData, item: LocalMedia, scope: MediaScope): void {
   form.append('idArchivo', item.id);
-  if (ranchId) form.append('idRancho', ranchId);
-  const cattleId = mediaCattleId(item);
+  if (scope.ranchId) form.append('idRancho', scope.ranchId);
+  const cattleId = remoteCattleId(scope.animal, mediaCattleId(item));
   if (cattleId) form.append('idAnimal', cattleId);
-  form.append('entidadRelacionada', item.entidadRelacionada || 'cattle');
-  if (item.idEntidadRelacionada) form.append('idEntidadRelacionada', item.idEntidadRelacionada);
+  const entity = item.entidadRelacionada || 'cattle';
+  form.append('entidadRelacionada', entity);
+  const relatedId = entity === 'cattle' ? cattleId ?? item.idEntidadRelacionada : item.idEntidadRelacionada;
+  if (relatedId) form.append('idEntidadRelacionada', relatedId);
   form.append('tipo', item.tipo);
   if (item.checksumSha256) form.append('checksumSha256', item.checksumSha256);
 }
@@ -112,34 +121,67 @@ function isRanchAllowed(
   return allowedSet.has(ranchId);
 }
 
-async function resolveItemRanchId(item: LocalMedia): Promise<string | null> {
-  if (item.ranchId && isValidGuid(item.ranchId)) {
-    return item.ranchId;
-  }
-  const cattleId = mediaCattleId(item);
-  if (cattleId) {
-    const animal = await db.cattle.get(cattleId);
-    if (animal?.ranchId && isValidGuid(animal.ranchId)) {
-      return animal.ranchId;
-    }
-  }
-  return null;
+async function findMediaAnimal(id: string): Promise<LocalCattle | undefined> {
+  return await db.cattle.get(id) ?? await db.cattle.where('remoteId').equals(id).first();
 }
 
-async function hasUnconfirmedMediaDependency(item: LocalMedia, ranchId: string | null): Promise<boolean> {
+interface MediaScope {
+  cattleId?: string;
+  animal?: LocalCattle;
+  ranchId: string | null;
+  withdrawn: boolean;
+}
+
+async function readMediaScope(item: LocalMedia, operationRanchId?: string | null): Promise<MediaScope> {
+  const id = mediaCattleId(item);
+  const animal = id ? await findMediaAnimal(id) : undefined;
+  const target = operationRanchId || item.ranchId;
+  const ranchId = target && isValidGuid(target)
+    ? target : animal?.ranchId && isValidGuid(animal.ranchId) ? animal.ranchId : null;
+  const exit = id && !animal ? await findCattleScopeExit(id) : undefined;
+  return {
+    cattleId: animal?.id ?? id,
+    animal,
+    ranchId,
+    withdrawn: Boolean(item.scopeRemoved || animal?.scopeRemoved || exit ||
+      (animal?.ranchId && ranchId && animal.ranchId !== ranchId))
+  };
+}
+
+async function hasUnconfirmedMediaDependency(item: LocalMedia, scope: MediaScope): Promise<boolean> {
+  const { cattleId, animal, ranchId } = scope;
   if (ranchId && await hasUnconfirmedCreate('ranches', ranchId)) return true;
-
+  if (cattleId && await hasUnconfirmedCreate('cattle', cattleId, ranchId)) return true;
+  if (animal?.deletedAt || (animal?.syncStatus === 'pending' && !animal.remoteId && !animal.serverVersion)) return true;
   const relatedId = item.idEntidadRelacionada;
-  const cattleId = mediaCattleId(item);
-  if (cattleId) {
-    if (await hasUnconfirmedCreate('cattle', cattleId, ranchId)) return true;
-    const animal = await db.cattle.get(cattleId);
-    if (animal && (animal.scopeRemoved || animal.deletedAt || (ranchId && animal.ranchId !== ranchId))) return true;
-    if (animal?.syncStatus === 'pending' && !animal.remoteId && !animal.serverVersion) return true;
-  }
-
   return Boolean(relatedId && item.entidadRelacionada !== 'cattle' &&
     await hasUnconfirmedCreate(item.entidadRelacionada, relatedId));
+}
+
+async function holdWithdrawnMedia(mediaId: string): Promise<void> {
+  await db.transaction('rw', [db.media, db.outbox], async () => {
+    const current = await db.media.get(mediaId);
+    if (!current) return;
+    const operations = (await OutboxRepository.getByEntity('media', mediaId))
+      .filter((op) => op.estado !== 'confirmed' && !op.retiroDeRancho);
+    if (operations.length === 0) return;
+    await db.outbox.bulkUpdate(operations.map((op) => ({
+      key: op.idOperacion,
+      changes: {
+        estado: 'failed', categoriaError: 'FORBIDDEN', requiereIntervencion: true, retiroDeRancho: true,
+        ultimoError: WITHDRAWN_MEDIA_MESSAGE, ultimoCodigoHttp: null, proximoIntento: null, reintentosAgotados: false
+      }
+    })));
+    await db.media.update(mediaId, {
+      scopeRemoved: true,
+      estadoArchivo: current.estadoArchivo === 'subido' ? 'subido' : 'error_subida',
+      errorSubidaPermanente: true,
+      ultimoErrorSubida: WITHDRAWN_MEDIA_MESSAGE,
+      proximoIntentoSubida: null,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'error'
+    });
+  });
 }
 
 async function markMediaOutboxConfirmed(
@@ -148,7 +190,7 @@ async function markMediaOutboxConfirmed(
 ): Promise<void> {
   const ops = await OutboxRepository.getByEntity('media', mediaId);
   const targetOps = ops.filter(
-    (op) => op.estado !== 'confirmed' && (!operationType || op.tipoOperacion === operationType)
+    (op) => op.estado !== 'confirmed' && !op.retiroDeRancho && op.tipoOperacion === operationType
   );
   for (const op of targetOps) {
     await db.outbox.update(op.idOperacion, {
@@ -193,9 +235,14 @@ async function uploadLocalMediaItem(
   }
 
   // Respetar estrictamente los permisos del usuario por rancho
-  const resolvedRanchId = await resolveItemRanchId(item);
+  const scope = await readMediaScope(item);
+  const resolvedRanchId = scope.ranchId;
   if (!isCurrent()) return 'duplicate_skipped';
-  const waiting = await hasUnconfirmedMediaDependency(item, resolvedRanchId);
+  if (scope.withdrawn) {
+    await holdWithdrawnMedia(item.id);
+    return 'error';
+  }
+  const waiting = await hasUnconfirmedMediaDependency(item, scope);
   if (!isCurrent()) return 'duplicate_skipped';
   if (waiting) return 'deferred_parent_pending';
   if (!isRanchAllowed(resolvedRanchId, allowedRanchSet)) {
@@ -329,13 +376,20 @@ async function uploadLocalMediaItem(
   try {
     const now = new Date().toISOString();
     if (!isCurrent()) return 'duplicate_skipped';
-    const claimed = await db.transaction('rw', [db.media, db.outbox], async () => {
+    const claimed = await db.transaction('rw', [db.media, db.outbox, db.cattle, db.cattleScopeExits], async () => {
       const current = await db.media.get(item.id);
-      if (!current || current.deletedAt || current.estadoArchivo === 'subido') return false;
+      if (!current || current.deletedAt || current.scopeRemoved || current.estadoArchivo === 'subido') return null;
+      const currentScope = await readMediaScope(current, resolvedRanchId);
+      if (currentScope.withdrawn) {
+        await holdWithdrawnMedia(item.id);
+        return null;
+      }
       await db.media.update(item.id, {
         // Persistir la relación recuperada al reclamar el envío. Si el servidor la rechaza,
         // este registro queda disponible para revisión manual y no se reenvía en cada ciclo.
-        cattleId: mediaCattleId(item) ?? item.cattleId,
+        cattleId: currentScope.cattleId ?? item.cattleId,
+        idEntidadRelacionada: item.entidadRelacionada === 'cattle'
+          ? currentScope.cattleId ?? item.idEntidadRelacionada : item.idEntidadRelacionada,
         estadoArchivo: 'subiendo',
         updatedAt: now
       });
@@ -351,7 +405,7 @@ async function uploadLocalMediaItem(
           });
         }
       }
-      return true;
+      return currentScope;
     });
     if (!claimed) return 'duplicate_skipped';
 
@@ -360,7 +414,7 @@ async function uploadLocalMediaItem(
     const uploadBlob = await ensureUploadableBlob(item.blobData, item.mimeType);
     const formData = new FormData();
     formData.append('archivo', uploadBlob, fileName);
-    appendMediaIdentity(formData, item, resolvedRanchId);
+    appendMediaIdentity(formData, item, claimed);
     formData.append('nombreArchivo', fileName);
     if (item.fechaCaptura) formData.append('fechaCaptura', item.fechaCaptura);
     if (item.fechaSeleccionPerfil) formData.append('fechaSeleccionPerfil', item.fechaSeleccionPerfil);
@@ -385,13 +439,21 @@ async function uploadLocalMediaItem(
       // Nunca se elimina el Blob local antes ni durante la confirmación remota;
       // solo tras recibir confirmación válida se asocian los metadatos remotos y se confirma el outbox.
       if (!isCurrent()) return 'duplicate_skipped';
-      await db.transaction('rw', [db.media, db.outbox], async () => {
+      const accepted = await db.transaction('rw', [db.media, db.outbox, db.cattle, db.cattleScopeExits], async () => {
         const current = await db.media.get(item.id);
-        if (!current || (current.deletedAt && current.estadoRemoto === 'Eliminado')) return;
+        if (!current || (current.deletedAt && current.estadoRemoto === 'Eliminado')) return false;
+        const currentScope = await readMediaScope(current, resolvedRanchId);
+        if (currentScope.withdrawn) {
+          await holdWithdrawnMedia(current.id);
+          return false;
+        }
+        const cattleId = currentScope.cattleId ?? uploaded.idAnimal ?? undefined;
         await db.media.update(item.id, {
           remoteId: uploaded.idArchivo,
           ranchId: uploaded.idRancho || resolvedRanchId || item.ranchId,
-          cattleId: uploaded.idAnimal ?? mediaCattleId(item),
+          cattleId,
+          idEntidadRelacionada: current.entidadRelacionada === 'cattle'
+            ? cattleId ?? current.idEntidadRelacionada : current.idEntidadRelacionada,
           urlRemota: confirmedUrl,
           rutaArchivoRemota: uploaded.rutaArchivo ?? null,
           proveedorAlmacenamiento: uploaded.proveedorAlmacenamiento ?? 'LocalFileSystem',
@@ -415,13 +477,21 @@ async function uploadLocalMediaItem(
           updatedAt: confirmedAt
         });
         await markMediaOutboxConfirmed(item.id, 'CREATE');
+        return true;
       });
 
       if (!isCurrent()) return 'duplicate_skipped';
+      if (!accepted) return 'error';
       await SyncMetadataRepository.recordSuccess('media', 'media', uploaded.idRancho);
       return 'uploaded';
     } catch (err) {
       if (!isCurrent()) return 'duplicate_skipped';
+      const latestScope = await readMediaScope(item, resolvedRanchId);
+      if (!isCurrent()) return 'duplicate_skipped';
+      if (latestScope.withdrawn) {
+        await holdWithdrawnMedia(item.id);
+        return 'error';
+      }
       const status = err instanceof ApiError ? err.status : null;
       const rawMessage =
         err instanceof Error ? err.message : 'Error al subir la fotografía al servidor.';
@@ -578,11 +648,6 @@ export const MediaSyncEngine = {
     if (!isCurrent() || !item || item.deletedAt) {
       return { synced: false };
     }
-    if (item.estadoArchivo === 'subido' && (item.remoteId || item.urlRemota)) {
-      await markMediaOutboxConfirmed(mediaId, 'CREATE');
-      return { synced: true };
-    }
-
     const allowedRanchSet = resolveAuthorizedRanchSet();
     // Si Sync ya inició la subida, la estimación debe esperar el recibo
     // de esa foto antes de consultar al proveedor.
@@ -605,7 +670,7 @@ export const MediaSyncEngine = {
 
     if (mediaId) {
       const item = await db.media.get(mediaId);
-      if (item && !item.deletedAt && item.estadoArchivo !== 'subido') {
+      if (item && !item.deletedAt && !item.scopeRemoved && item.estadoArchivo !== 'subido') {
         await db.transaction('rw', [db.media, db.outbox], async () => {
           await db.media.update(item.id, {
             estadoArchivo: 'pendiente_subida',
@@ -707,13 +772,17 @@ export const MediaSyncEngine = {
     }
 
     try {
-      if (options?.cattleId && await hasUnconfirmedCreate('cattle', options.cattleId, options.ranchId)) return 0;
+      const animal = options?.cattleId ? await findMediaAnimal(options.cattleId) : undefined;
+      if (!isCurrent() || (options?.cattleId && await hasUnconfirmedCreate(
+        'cattle', animal?.id ?? options.cattleId, options.ranchId
+      ))) return 0;
+      const idAnimal = remoteCattleId(animal, options?.cattleId);
       const remoteList: BackendArchivoMultimediaDto[] = [];
       for (const targetRanchId of ranchQueries) {
         if (!isCurrent()) return 0;
         const page = await mediaApi.list({
           idRancho: targetRanchId,
-          idAnimal: options?.cattleId,
+          idAnimal,
           incluirEliminados: true
         });
         remoteList.push(...page);
@@ -724,7 +793,7 @@ export const MediaSyncEngine = {
       const now = new Date().toISOString();
       let applied = 0;
 
-      await db.transaction('rw', [db.media], async () => {
+      await db.transaction('rw', [db.media, db.cattle, db.cattleScopeExits], async () => {
         for (const remote of remoteList) {
           if (!isRanchAllowed(remote.idRancho, allowedRanchSet)) {
             continue;
@@ -733,6 +802,18 @@ export const MediaSyncEngine = {
           const existing =
             (await db.media.where('remoteId').equals(remote.idArchivo).first()) ??
             (await db.media.get(remote.idArchivo));
+
+          if (existing?.scopeRemoved) continue;
+
+          const entidadRelacionada = normalizeRelatedEntity(remote.entidadRelacionada);
+          const remoteAnimalId = remote.idAnimal ?? (entidadRelacionada === 'cattle' ? remote.idEntidadRelacionada : null);
+          const localAnimal = remoteAnimalId
+            ? await db.cattle.where('remoteId').equals(remoteAnimalId).first() ?? await db.cattle.get(remoteAnimalId)
+            : undefined;
+          if (remoteAnimalId && (localAnimal
+            ? localAnimal.scopeRemoved || (localAnimal.ranchId && localAnimal.ranchId !== remote.idRancho)
+            : await findCattleScopeExit(remoteAnimalId))) continue;
+          const cattleId = localAnimal?.id ?? remoteAnimalId ?? existing?.cattleId;
 
           const isDeletedRemotely =
             Boolean(remote.eliminadoEn) ||
@@ -763,10 +844,11 @@ export const MediaSyncEngine = {
             id: existing?.id || remote.idArchivo,
             remoteId: remote.idArchivo,
             ranchId: remote.idRancho,
-            cattleId: remote.idAnimal ?? existing?.cattleId,
-            entidadRelacionada: normalizeRelatedEntity(remote.entidadRelacionada),
-            idEntidadRelacionada:
-              remote.idEntidadRelacionada ?? remote.idAnimal ?? existing?.idEntidadRelacionada,
+            cattleId,
+            entidadRelacionada,
+            idEntidadRelacionada: entidadRelacionada === 'cattle'
+              ? cattleId ?? existing?.idEntidadRelacionada
+              : remote.idEntidadRelacionada ?? existing?.idEntidadRelacionada,
             tipo: normalizeMediaType(remote.tipo),
             nombreArchivo: remote.nombreArchivo,
             mimeType: remote.mimeType,
@@ -915,8 +997,15 @@ export const MediaSyncEngine = {
         if (inFlightMediaIds.has(mediaFlightKey(op.idEntidad))) continue;
         const local = await db.media.get(op.idEntidad);
         if (!isCurrent()) return summary;
-        const targetRanchId = op.idRancho || (local ? await resolveItemRanchId(local) : null);
-        const waiting = local && !local.remoteId && await hasUnconfirmedMediaDependency(local, targetRanchId);
+        const scope = local ? await readMediaScope(local, op.idRancho) : undefined;
+        const targetRanchId = scope?.ranchId ?? op.idRancho;
+        if (!isCurrent()) return summary;
+        if (local && scope?.withdrawn) {
+          await holdWithdrawnMedia(local.id);
+          summary.errorCount++;
+          continue;
+        }
+        const waiting = local && scope && !local.remoteId && await hasUnconfirmedMediaDependency(local, scope);
         if (!isCurrent()) return summary;
         if (waiting) {
           summary.deferredDependencyCount = (summary.deferredDependencyCount ?? 0) + 1;
@@ -942,9 +1031,9 @@ export const MediaSyncEngine = {
         try {
           const pendingCreate = local && !local.remoteId;
           let deletedVersion: number | undefined;
-          if (pendingCreate) {
+          if (pendingCreate && scope) {
             const form = new FormData();
-            appendMediaIdentity(form, local, targetRanchId);
+            appendMediaIdentity(form, local, scope);
             form.append('confirmarBaja', 'true');
             const deleted = await mediaApi.upload(form);
             if (deleted?.idArchivo !== local.id || deleted.estado !== 'Eliminado' || !deleted.eliminadoEn) {
@@ -1036,9 +1125,16 @@ export const MediaSyncEngine = {
           });
           continue;
         }
+        const scope = await readMediaScope(local, op.idRancho);
+        if (!isCurrent()) return summary;
+        if (scope.withdrawn) {
+          await holdWithdrawnMedia(local.id);
+          summary.errorCount++;
+          continue;
+        }
         if (typeof local.remoteId !== 'string' || !selectedAt ||
-            !isRanchAllowed(op.idRancho, allowedRanchSet) ||
-            await hasUnconfirmedMediaDependency(local, op.idRancho ?? null)) continue;
+            !isRanchAllowed(scope.ranchId, allowedRanchSet) ||
+            await hasUnconfirmedMediaDependency(local, scope)) continue;
         if (!isCurrent() || !hasActiveAuthSession()) return summary;
 
         try {

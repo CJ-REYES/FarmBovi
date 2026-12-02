@@ -291,6 +291,128 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     expect(await db.cattle.get(ANIMAL_A)).toMatchObject({ id: ANIMAL_A, ranchId: RANCH_A, serverVersion: 3 });
   });
 
+  it('envía ambos vínculos con el UUID remoto y guarda el recibo con el UUID local', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    const remoteAnimalId = crypto.randomUUID();
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-LOCAL');
+    await db.cattle.update(ANIMAL_A, { remoteId: remoteAnimalId });
+    const saved = await PhotoCaptureService.savePhoto({
+      cattleId: ANIMAL_A, tipo: 'FotoPerfil', deferUpload: true,
+      blob: new Blob([PNG_BYTES_1], { type: 'image/png' })
+    });
+    const upload = vi.spyOn(mediaApi, 'upload').mockResolvedValue(makeServerDto({
+      idArchivo: saved.photo.id, idAnimal: remoteAnimalId, idEntidadRelacionada: remoteAnimalId
+    }));
+
+    expect((await MediaSyncEngine.syncSingleMedia(saved.photo.id)).synced).toBe(true);
+    expect(upload.mock.calls[0][0].get('idAnimal')).toBe(remoteAnimalId);
+    expect(upload.mock.calls[0][0].get('idEntidadRelacionada')).toBe(remoteAnimalId);
+    expect(await db.media.get(saved.photo.id)).toMatchObject({
+      cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A, estadoArchivo: 'subido'
+    });
+    expect((await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_A])).get(ANIMAL_A)?.id).toBe(saved.photo.id);
+  });
+
+  it('consulta por UUID remoto y vincula fotos descargadas al UUID local en ficha e inventario', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    const remoteAnimalId = crypto.randomUUID();
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-DESCARGA');
+    await db.cattle.update(ANIMAL_A, { remoteId: remoteAnimalId });
+    const dto = makeServerDto({ idAnimal: remoteAnimalId, idEntidadRelacionada: remoteAnimalId });
+    const list = vi.spyOn(mediaApi, 'list').mockResolvedValue([dto]);
+
+    expect(await MediaSyncEngine.pullRemoteMedia({ cattleId: ANIMAL_A, ranchId: RANCH_A })).toBe(1);
+    expect(list).toHaveBeenCalledWith({ idAnimal: remoteAnimalId, idRancho: RANCH_A, incluirEliminados: true });
+    expect(await MediaRepository.getByCattleId(ANIMAL_A)).toMatchObject([
+      { id: dto.idArchivo, cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A }
+    ]);
+    expect((await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_A])).get(ANIMAL_A)?.id).toBe(dto.idArchivo);
+
+    // Reparar una asociación guardada por una versión anterior, conservando su Blob.
+    const blob = new Blob([PNG_BYTES_1], { type: 'image/png' });
+    await db.media.update(dto.idArchivo, { cattleId: remoteAnimalId, idEntidadRelacionada: remoteAnimalId, blobData: blob });
+    expect(await MediaSyncEngine.pullRemoteMedia()).toBe(1);
+    expect(await db.media.get(dto.idArchivo)).toMatchObject({ cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A, blobData: blob });
+  });
+
+  it.each([false, true])('retiene para revisión una foto previa al traslado (destino sincronizado: %s)', async (destinationVisible) => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-RETIRADO');
+    const initial = (await db.cattle.get(ANIMAL_A))!;
+    const saved = await PhotoCaptureService.savePhoto({
+      cattleId: ANIMAL_A, tipo: 'FotoPerfil', deferUpload: true,
+      blob: new Blob([PNG_BYTES_1], { type: 'image/png' })
+    });
+    const operation = (await OutboxRepository.getByEntity('media', saved.photo.id))[0];
+    await SyncPullEngine.applyBatchAtomically({
+      entidad: 'cattle', ranchId: RANCH_A, response: {
+        entidad: 'cattle', siguienteCursorOpaco: 'cattle-exit', hayMasPaginas: false,
+        cambios: [{ remoteId: ANIMAL_A, operacion: 'DELETE', versionServidor: 2,
+          retiradoDelRancho: true, eliminado: true, actualizadoEnServidor: new Date().toISOString(), datos: {} }]
+      }
+    });
+    expect(await db.cattle.get(ANIMAL_A)).toBeUndefined();
+    if (destinationVisible) {
+      await seedRanchAndAnimal(RANCH_B, ANIMAL_B, 'MEDIA-DESTINO');
+      await SyncPullEngine.applyBatchAtomically({
+        entidad: 'cattle', ranchId: RANCH_B, response: {
+          entidad: 'cattle', siguienteCursorOpaco: 'cattle-arrival', hayMasPaginas: false,
+          cambios: [{ remoteId: ANIMAL_A, operacion: 'UPSERT', versionServidor: 2,
+            actualizadoEnServidor: initial.createdAt, datos: { ...initial, ranchId: RANCH_B } }]
+        }
+      });
+      expect(await db.cattle.get(ANIMAL_A)).toMatchObject({ ranchId: RANCH_B });
+    }
+
+    const upload = vi.spyOn(mediaApi, 'upload').mockResolvedValue(makeServerDto({ idArchivo: saved.photo.id }));
+    await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+    await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+    await MediaSyncEngine.retryFailedMedia(saved.photo.id);
+    expect(upload).not.toHaveBeenCalled();
+    expect(await db.outbox.get(operation.idOperacion)).toMatchObject({
+      idOperacion: operation.idOperacion, payload: operation.payload, idRancho: RANCH_A, estado: 'failed',
+      retiroDeRancho: true, requiereIntervencion: true, ultimoError: expect.stringMatching(/traslad/i)
+    });
+    expect(await db.media.get(saved.photo.id)).toMatchObject({
+      ranchId: RANCH_A, cattleId: ANIMAL_A, blobData: saved.photo.blobData,
+      errorSubidaPermanente: true, estadoArchivo: 'error_subida', ultimoErrorSubida: expect.stringMatching(/traslad/i)
+    });
+  });
+
+  it('un recibo de subida tardío conserva la foto en revisión si Pull confirma el traslado', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MEDIA-RECIBO-TARDIO');
+    const saved = await PhotoCaptureService.savePhoto({
+      cattleId: ANIMAL_A, tipo: 'FotoPerfil', deferUpload: true,
+      blob: new Blob([PNG_BYTES_1], { type: 'image/png' })
+    });
+    const sent = deferred<void>();
+    const receipt = deferred<BackendArchivoMultimediaDto>();
+    vi.spyOn(mediaApi, 'upload').mockImplementation(() => {
+      sent.resolve();
+      return receipt.promise;
+    });
+
+    const syncing = MediaSyncEngine.syncSingleMedia(saved.photo.id);
+    try {
+      await sent.promise;
+      await SyncPullEngine.applyBatchAtomically({
+        entidad: 'cattle', ranchId: RANCH_A, response: {
+          entidad: 'cattle', siguienteCursorOpaco: 'media-exit-in-flight', hayMasPaginas: false,
+          cambios: [{ remoteId: ANIMAL_A, operacion: 'DELETE', versionServidor: 2,
+            retiradoDelRancho: true, eliminado: true, actualizadoEnServidor: new Date().toISOString(), datos: {} }]
+        }
+      });
+    } finally {
+      receipt.resolve(makeServerDto({ idArchivo: saved.photo.id }));
+    }
+    expect(await syncing).toMatchObject({ synced: false, error: expect.stringMatching(/traslad/i) });
+    expect(await OutboxRepository.getByEntity('media', saved.photo.id)).toMatchObject([
+      { estado: 'failed', requiereIntervencion: true, retiroDeRancho: true }
+    ]);
+    expect(await db.media.get(saved.photo.id)).toMatchObject({ blobData: saved.photo.blobData, scopeRemoved: true });
+  });
+
   it('recupera una foto histórica rechazada cuando el UUID del animal se conservó como relación', async () => {
     seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
     await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'RECUPERA-FOTO');

@@ -207,6 +207,7 @@ export default function BoviScalePage() {
     idSolicitud: string;
     cattleId: string;
     mediaId?: string;
+    replaceLegacyEvidence: boolean;
   } | null>(null);
   const [animalWeighings, setAnimalWeighings] = useState<LocalWeighing[]>([]);
   const [loadingWeighings, setLoadingWeighings] = useState<boolean>(false);
@@ -611,15 +612,15 @@ export default function BoviScalePage() {
   }) => {
     if (isEstimating || isSaving) return;
 
+    const previous = options?.retry ? lastEstimationContext : null;
     const replace = !options?.existingPhoto && !options?.retry ? legacyReplacement : null;
+    const replaceLegacyEvidence = previous?.replaceLegacyEvidence ?? Boolean(replace);
     const targetCattleId =
       replace?.idBovino ||
       options?.existingPhoto?.cattleId ||
-      (options?.retry ? lastEstimationContext?.cattleId : undefined) ||
+      previous?.cattleId ||
       selectedCattleId;
-    const targetMediaId =
-      options?.existingPhoto?.id ||
-      (options?.retry ? lastEstimationContext?.mediaId : undefined);
+    const targetMediaId = options?.existingPhoto?.id ?? previous?.mediaId;
     const targetBlob = !targetMediaId ? pendingCapture?.blob : undefined;
 
     setCaptureError(null);
@@ -645,9 +646,7 @@ export default function BoviScalePage() {
       setSelectedCattleId(targetCattleId);
     }
 
-    const requestId = replace?.idTrabajo ?? (
-      options?.retry && lastEstimationContext?.idSolicitud ? lastEstimationContext.idSolicitud : generateUuid()
-    );
+    const requestId = previous?.idSolicitud ?? replace?.idTrabajo ?? generateUuid();
 
     setIsEstimating(true);
     setRetryableEstimation(false);
@@ -665,14 +664,16 @@ export default function BoviScalePage() {
           vistaCaptura: targetBlob ? pendingCapture?.vistaCaptura : undefined,
           condicionesCaptura: targetBlob ? pendingCapture?.condicionesCaptura : undefined,
           idSolicitud: requestId,
-          replaceLegacyEvidence: Boolean(replace)
+          replaceLegacyEvidence
         },
         (step) => {
           setEstimationStep(step);
         }
       );
 
-      if (replace && (result.ok || result.mediaId)) setLegacyReplacement(null);
+      if (replaceLegacyEvidence && (result.ok || result.mediaId)) {
+        setLegacyReplacement((current) => current?.idTrabajo === requestId ? null : current);
+      }
       if (result.ok && result.estimation) {
         setEstimationResult(result.estimation);
         setEstimationStep('pesaje_registrado');
@@ -700,7 +701,8 @@ export default function BoviScalePage() {
         setLastEstimationContext({
           idSolicitud: result.idSolicitud,
           cattleId: targetCattleId,
-          mediaId: result.mediaId
+          mediaId: result.mediaId,
+          replaceLegacyEvidence: replaceLegacyEvidence && !result.mediaId
         });
         if (result.mediaId) {
           if (result.queuedOffline) setPendingCapture(null);
@@ -964,7 +966,10 @@ export default function BoviScalePage() {
               {legacyReplacement && (
                 <div role="status" className="flex flex-wrap items-center gap-2 text-[12px] text-brand-slate">
                   <span>Captura o selecciona una imagen BoviScale para sustituir la evidencia de {animalById.get(legacyReplacement.idBovino)?.arete ?? 'este bovino'}.</span>
-                  <button type="button" className="font-semibold underline" onClick={() => setLegacyReplacement(null)}>
+                  <button type="button" className="font-semibold underline" onClick={() => {
+                    setLegacyReplacement(null);
+                    setLastEstimationContext(null);
+                  }}>
                     Dejar de sustituir
                   </button>
                 </div>
@@ -1296,6 +1301,7 @@ export default function BoviScalePage() {
                                   disabled={isEstimating}
                                   onClick={() => {
                                     setLegacyReplacement(job);
+                                    setLastEstimationContext(null);
                                     setSelectedCattleId(job.idBovino);
                                     setPendingCapture(null);
                                   }}
@@ -1308,6 +1314,7 @@ export default function BoviScalePage() {
                                   disabled={isEstimating}
                                   onClick={() => void BoviScaleAnalysisService.cancelOfflineRequest(job.idTrabajo).then(async () => {
                                     if (legacyReplacement?.idTrabajo === job.idTrabajo) setLegacyReplacement(null);
+                                    setLastEstimationContext((current) => current?.idSolicitud === job.idTrabajo ? null : current);
                                     await loadPendingOfflineJobs();
                                   }).catch((error: unknown) => {
                                     setEstimationError(error instanceof Error ? error.message : 'No se pudo cancelar la solicitud.');

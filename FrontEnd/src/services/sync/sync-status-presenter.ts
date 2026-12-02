@@ -55,10 +55,19 @@ export function explainSyncError(
     | 'ultimoError'
     | 'reintentosAgotados'
     | 'erroresValidacion'
+    | 'retiroDeRancho'
   >
 ): SyncErrorExplanation {
   const code = op.ultimoCodigoHttp ?? null;
   const cat = op.categoriaError ?? null;
+
+  if (op.retiroDeRancho) {
+    return {
+      title: 'Bovino trasladado · Requiere revisión',
+      explanation: op.ultimoError || 'El expediente cambió de rancho y el cambio sigue guardado en este dispositivo.',
+      guidance: 'Revisa la operación en la cola local.'
+    };
+  }
 
   if (op.estado === 'conflict' || cat === 'CONFLICT' || code === 409) {
     return {
