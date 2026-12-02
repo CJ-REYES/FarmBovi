@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
 import { hasActiveAuthSession } from '../lib/api';
-import { CattleService, type CattleMutationResult } from '../services/cattle.service';
+import { CattleService, type CattleLoadResult, type CattleMutationResult } from '../services/cattle.service';
 import { AuthService } from '../services/auth.service';
 import { DatabaseManager } from '../lib/database/db';
 import type { LocalPasture } from '../lib/database/schema';
@@ -18,6 +18,8 @@ export function CattleProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [apiWarning, setApiWarning] = useState<string | null>(null);
   const mutationLockRef = useRef<boolean>(false);
+  const loadRevisionRef = useRef(0);
+  const recentCreatesRef = useRef(new Map<string, { animal: Cattle; loadRevision: number }>());
   const inFlightLoadRef = useRef<Promise<void> | null>(null);
   const inFlightKeyRef = useRef<string | null>(null);
   const lastOptionsRef = useRef<{ ranchId?: string; includeDeleted?: boolean } | undefined>(
@@ -31,30 +33,43 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       }
 
       const effectiveOptions = lastOptionsRef.current;
-      const preferRemote = hasActiveAuthSession();
+      const preferRemote = hasActiveAuthSession() && navigator.onLine && SyncScheduler.getSnapshot().isOnline;
       const requestKey = `${effectiveOptions?.ranchId ?? ''}|${Boolean(effectiveOptions?.includeDeleted)}|${preferRemote}`;
 
-      // Coalescer llamadas concurrentes idénticas (ej. montaje + evento auth + sync)
       if (inFlightLoadRef.current && inFlightKeyRef.current === requestKey) {
         return await inFlightLoadRef.current;
       }
 
+      const revision = ++loadRevisionRef.current;
+      const sameAccount = DatabaseManager.captureContext();
+      const isCurrent = () => revision === loadRevisionRef.current && sameAccount();
+      const applyResult = (result: CattleLoadResult) => {
+        if (!isCurrent()) return;
+        for (const animal of result.data) recentCreatesRef.current.delete(animal.id);
+        const missing = [];
+        for (const [id, saved] of recentCreatesRef.current) {
+          if (saved.loadRevision !== revision) {
+            recentCreatesRef.current.delete(id);
+          } else if (!effectiveOptions?.ranchId || saved.animal.idRancho === effectiveOptions.ranchId) {
+            missing.push(saved.animal);
+          }
+        }
+        setCattle([...missing, ...result.data]);
+        setRanches(result.ranches);
+        setLots(result.lots);
+        setPastures(result.pastures);
+        setSource(result.source);
+        setApiWarning(result.warning);
+        setLoading(false);
+      };
+
       const task = (async () => {
-        const isCurrent = DatabaseManager.captureContext();
-        setLoading(true);
         setError(null);
         try {
-          const result = await CattleService.getAll({
-            ...effectiveOptions,
-            preferRemote
-          });
-          if (!isCurrent()) return;
-          setCattle(result.data);
-          setRanches(result.ranches);
-          setLots(result.lots);
-          setPastures(result.pastures);
-          setSource(result.source);
-          setApiWarning(result.warning);
+          applyResult(await CattleService.getAll({ ...effectiveOptions, preferRemote: false }));
+          if (preferRemote && isCurrent()) {
+            applyResult(await CattleService.getAll({ ...effectiveOptions, preferRemote: true }));
+          }
         } catch (err) {
           if (!isCurrent()) return;
           console.error('Error al consultar datos de animales:', err);
@@ -77,6 +92,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         if (inFlightLoadRef.current === task) {
           inFlightLoadRef.current = null;
           inFlightKeyRef.current = null;
+          recentCreatesRef.current.clear();
         }
       }
     },
@@ -84,38 +100,12 @@ export function CattleProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    let active = true;
-    const isCurrent = DatabaseManager.captureContext();
-    void (async () => {
-      try {
-        const result = await CattleService.getAll({
-          ...lastOptionsRef.current,
-          preferRemote: hasActiveAuthSession()
-        });
-        if (!active || !isCurrent()) return;
-        setCattle(result.data);
-        setRanches(result.ranches);
-        setLots(result.lots);
-        setPastures(result.pastures);
-        setSource(result.source);
-        setApiWarning(result.warning);
-        setError(null);
-      } catch (err) {
-        if (!active || !isCurrent()) return;
-        console.error('Error inicial cargando animales:', err);
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudo cargar la información ganadera.'
-        );
-        setSource('unavailable');
-      } finally {
-        if (active && isCurrent()) {
-          setLoading(false);
-        }
-      }
-    })();
-
+    const invalidateLoad = () => {
+      loadRevisionRef.current++;
+      inFlightKeyRef.current = null;
+      recentCreatesRef.current.clear();
+    };
+    void loadCattle();
     const unsubscribeSync = SyncScheduler.subscribeToDataUpdates(['cattle', 'lots', 'pastures', 'ranches'], () => {
       void loadCattle();
     });
@@ -138,6 +128,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
         lastActiveRanchId = null;
         lastAuthMode = null;
         lastRanchCount = 0;
+        invalidateLoad();
         setCattle([]);
         setRanches([]);
         setLots([]);
@@ -164,7 +155,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
     });
 
     return () => {
-      active = false;
+      invalidateLoad();
       unsubscribeSync();
       unsubscribeAuth();
     };
@@ -177,14 +168,24 @@ export function CattleProvider({ children }: { children: ReactNode }) {
       }
       mutationLockRef.current = true;
       try {
-        const result = await CattleService.create(data);
-        await loadCattle();
+        const isCurrent = DatabaseManager.captureContext();
+        const result = await CattleService.create(data, { deferSync: true });
+        if (!isCurrent()) return result;
+
+        const saved = result.animal;
+        if (inFlightLoadRef.current) {
+          recentCreatesRef.current.set(saved.id, { animal: saved, loadRevision: loadRevisionRef.current });
+        }
+        const ranchId = lastOptionsRef.current?.ranchId;
+        if (!ranchId || saved.idRancho === ranchId) {
+          setCattle((current) => [saved, ...current.filter((animal) => animal.id !== saved.id)]);
+        }
         return result;
       } finally {
         mutationLockRef.current = false;
       }
     },
-    [loadCattle]
+    []
   );
 
   const update = useCallback(
@@ -241,8 +242,10 @@ export function CattleProvider({ children }: { children: ReactNode }) {
     [loadCattle]
   );
 
-  const getById = useCallback(async (id: string): Promise<Cattle | undefined> => {
-    return await CattleService.getById(id);
+  const getById = useCallback(async (
+    id: string, options?: { preferRemote?: boolean }
+  ): Promise<Cattle | undefined> => {
+    return await CattleService.getById(id, options);
   }, []);
 
   const contextValue = useMemo(

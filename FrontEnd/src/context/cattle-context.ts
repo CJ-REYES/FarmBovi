@@ -13,7 +13,7 @@ export interface CattleContextType {
   error: string | null;
   apiWarning: string | null;
   refresh: (options?: { ranchId?: string; includeDeleted?: boolean }) => Promise<void>;
-  getById: (id: string) => Promise<Cattle | undefined>;
+  getById: (id: string, options?: { preferRemote?: boolean }) => Promise<Cattle | undefined>;
   create: (data: CattleInput) => Promise<CattleMutationResult>;
   update: (id: string, data: CattleInput) => Promise<CattleMutationResult>;
   registerExit: (

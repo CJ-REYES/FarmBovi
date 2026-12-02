@@ -128,6 +128,7 @@ test.describe('transiciones de conectividad', () => {
     await page.locator('#cattle-procedencia').selectOption('PROPIO');
     await page.getByRole('button', { name: 'Registrar Animal', exact: true }).click();
     await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
+    await expect(page.getByText(`Animal ${arete} guardado localmente. Pendiente de sincronización.`)).toBeVisible();
     const localId = new URL(page.url()).pathname.split('/').at(-1);
     const { outbox } = await readUserIndexedDb(page, account.idUsuario);
     const operation = outbox.find(({ idEntidad }) => idEntidad === localId);

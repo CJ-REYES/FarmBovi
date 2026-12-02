@@ -318,12 +318,13 @@ export const CattleService = {
     };
   },
 
-  async getById(id: string): Promise<Cattle | undefined> {
+  async getById(id: string, options?: { preferRemote?: boolean }): Promise<Cattle | undefined> {
     const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
     if (!isCurrent()) return undefined;
 
     if (
+      options?.preferRemote !== false &&
       typeof navigator !== 'undefined' &&
       navigator.onLine &&
       (!local || local.syncStatus === 'synced')
@@ -406,7 +407,7 @@ export const CattleService = {
     };
   },
 
-  async create(rawInput: CattleInput): Promise<CattleMutationResult> {
+  async create(rawInput: CattleInput, options?: { deferSync?: boolean }): Promise<CattleMutationResult> {
     const normalized = normalizeCattleInput(rawInput);
     const catalogs = await this.loadCatalogsFromLocal();
     const fieldErrors = validateCattleInput(normalized, {
@@ -444,6 +445,12 @@ export const CattleService = {
       },
       payload
     );
+
+    if (options?.deferSync) {
+      // La transacción ya confirmó el registro y su Outbox. Los hooks del
+      // planificador se encargan de la sincronización en segundo plano.
+      return { animal: this.toCattle(createdLocal), synced: false };
+    }
 
     const syncOutcome = await this.attemptPushForEntity(createdLocal.id);
     const refreshed = (await CattleRepository.getByIdIncludingDeleted(createdLocal.id)) ?? createdLocal;

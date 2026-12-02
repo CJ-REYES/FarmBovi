@@ -1,10 +1,15 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { db } from '../../lib/database/db';
+import type { LocalHealthRecord } from '../../lib/database/schema';
+import type { Cattle } from '../../types/cattle';
 import { RanchRepository } from '../../lib/database/repositories/ranch.repository';
 import { LotRepository } from '../../lib/database/repositories/lot.repository';
+import { MediaRepository } from '../../lib/database/repositories/media.repository';
+import { HealthRepository } from '../../lib/database/repositories/health.repository';
+import { CattleService } from '../../services/cattle.service';
 import { PastureService } from '../../services/pasture.service';
 import { CattleProvider } from '../../context/CattleContext';
 import CattleListPage from './CattleListPage';
@@ -99,6 +104,49 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
     expect(screen.queryByText(/Recordatorio de otro rancho|Recordatorio retirado/)).not.toBeInTheDocument();
   });
 
+  it('muestra la ficha de IndexedDB con el servidor y el historial pendientes, aunque las fotos fallen', async () => {
+    const id = '44444444-4444-4444-8444-444444444444';
+    const date = '2026-11-10T09:30:00Z';
+    await db.cattle.put({
+      id, ranchId: RANCH_ID, arete: 'FICHA-LOCAL', areteSiniiga: 'FICHA-LOCAL',
+      raza: 'Angus', sexo: 'Hembra', gender: 'Hembra', estado: 'Activo', fechaIngreso: date,
+      procedencia: 'PROPIO', createdAt: date, updatedAt: date, syncStatus: 'synced'
+    });
+    await db.weighings.put({
+      id: 'local-weight', cattleId: id, ranchId: RANCH_ID, fecha: date, peso: 410,
+      origenPesaje: 'manual', createdAt: date, updatedAt: date, syncStatus: 'synced'
+    });
+
+    const originalGetById = CattleService.getById.bind(CattleService);
+    let resolveRemote!: (record: Cattle | undefined) => void;
+    const remote = new Promise<Cattle | undefined>((resolve) => { resolveRemote = resolve; });
+    const remoteRead = vi.spyOn(CattleService, 'getById').mockImplementation((animalId, options) =>
+      options?.preferRemote === false ? originalGetById(animalId, options) : remote
+    );
+    let resolveHistory!: (records: LocalHealthRecord[]) => void;
+    const history = new Promise<LocalHealthRecord[]>((resolve) => { resolveHistory = resolve; });
+    const stalledHistory = vi.spyOn(HealthRepository, 'getByCattleId').mockReturnValue(history);
+    const failedPhotos = vi.spyOn(MediaRepository, 'getByCattleId').mockRejectedValue(new Error('Error de lectura'));
+    try {
+      renderCattleApp(`/cattle/${id}`);
+      expect(await screen.findByRole('heading', { name: /FICHA-LOCAL/ })).toBeInTheDocument();
+      expect(await screen.findByText('410 kg')).toBeInTheDocument();
+      expect(screen.getByText('Cargando historial…')).toBeInTheDocument();
+      expect(await screen.findByText('No se pudieron cargar las fotos.')).toBeInTheDocument();
+      expect(remoteRead).toHaveBeenCalledWith(id, undefined);
+
+      resolveHistory([]);
+      await waitFor(() => expect(screen.queryByText('Cargando historial…')).toBeNull());
+      expect(screen.getByText('Fecha registrada en el expediente')).toBeInTheDocument();
+    } finally {
+      resolveRemote(await originalGetById(id, { preferRemote: false }));
+      resolveHistory([]);
+      remoteRead.mockRestore();
+      stalledHistory.mockRestore();
+      failedPhotos.mockRestore();
+    }
+  });
+
   it('muestra validaciones específicas al enviar el formulario incompleto', async () => {
     const user = userEvent.setup();
     renderCattleApp('/cattle/new');
@@ -153,7 +201,9 @@ describe('Módulo de Animales — Flujo UI completo (crear, consultar, recargar,
     expect(screen.getByText(/Compra local/i)).toBeInTheDocument();
     expect(screen.getByText(/Sano al ingreso/i)).toBeInTheDocument();
 
-    // 3. Simular recarga completa de la aplicación (desmontar y volver a montar)
+    // 3. El registro aparece al volver antes de recargar la aplicación.
+    await user.click(screen.getByRole('button', { name: /Volver al inventario/i }));
+    expect(await screen.findByText('MX-9080')).toBeInTheDocument();
     firstRender.unmount();
     renderCattleApp('/cattle');
 

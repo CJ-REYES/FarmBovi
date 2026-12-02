@@ -289,6 +289,9 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     const offlineSnap = await readUserIndexedDb(page, account.idUsuario);
     const queuedBeforeReconnect = offlineSnap.outbox.filter((op) => op.estado !== 'confirmed');
     expect(queuedBeforeReconnect.map((op) => op.idOperacion)).toEqual(operationIds);
+    await page.getByRole('link', { name: `Ver expediente de ${arete1}` }).click();
+    await expect(page.getByRole('heading', { name: new RegExp(arete1) })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ficha de Identificación' })).toBeVisible();
 
     // =========================================================================
     // ESCENARIO N: Reconectar y recuperar todas las operaciones en orden topológico
@@ -306,8 +309,12 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     expect(syncedLot).toBeTruthy();
 
     const serverAnimals = await fetchServerAnimals(request, account.token);
-    const syncedA1 = serverAnimals.find((a) => a.arete === arete1);
-    const syncedA2 = serverAnimals.find((a) => a.arete === arete2);
+    const firstMatches = serverAnimals.filter((a) => a.arete === arete1);
+    const secondMatches = serverAnimals.filter((a) => a.arete === arete2);
+    expect(firstMatches).toHaveLength(1);
+    expect(secondMatches).toHaveLength(1);
+    const [syncedA1] = firstMatches;
+    const [syncedA2] = secondMatches;
     expect(syncedA1?.idLote).toBe(syncedLot?.idLote);
     expect(syncedA1?.idPotrero).toBe(pastureId[0]);
     expect(syncedA2?.idLote).toBe(syncedLot?.idLote);
