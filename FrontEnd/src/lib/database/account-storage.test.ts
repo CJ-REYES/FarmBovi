@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import type { AuthSession } from '../../types/auth';
 import { mockLocalStorageKeyApi } from '../../test/mock-local-storage-key';
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -241,8 +242,10 @@ describe('Almacenamiento por cuenta', () => {
     Object.defineProperty(file, 'arrayBuffer', { value: read });
     vi.stubGlobal('crypto', { subtle: { digest: async () => new ArrayBuffer(32) } });
 
+    setAuthSessionContext({ idUsuario: A, ranchos: [{ idRancho: RANCH, rol: 'Administrador' }] } as AuthSession);
     const pending = MediaRepository.saveCapture({ fileOrBlob: file, tipo: 'FotoPerfil', ranchId: RANCH });
     expect(read).toHaveBeenCalledOnce();
+    setAuthSessionContext(null);
     DatabaseManager.activateForUser(B);
     const rejection = expect(pending).rejects.toBeInstanceOf(LocalDatabaseLockedError);
     finishReading(new ArrayBuffer(4));

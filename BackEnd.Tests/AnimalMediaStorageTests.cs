@@ -173,6 +173,47 @@ public sealed class AnimalMediaStorageTests : IAsyncLifetime
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     [Fact]
+    public async Task ProfileSelectionPreservesCaptureDateAndIgnoresOldOrRepeatedSelection()
+    {
+        using var writer = Client(_userA);
+        using var unrelated = Client(_userB);
+        var id = Guid.NewGuid();
+        var capture = new DateTime(2026, 11, 1, 8, 0, 0, DateTimeKind.Utc);
+        using var form = BuildUploadForm(ValidPngBytes, "a.png", "image/png",
+            _animalA1, _ranchA, id, fechaCaptura: capture);
+        using var upload = await writer.PostAsync("/api/media/archivos", form);
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+
+        var endpoint = $"/api/media/archivos/{id}/seleccion-perfil";
+        var selected = new DateTimeOffset(2026, 11, 2, 10, 0, 0, TimeSpan.Zero);
+        using var inaccessible = await unrelated.PutAsJsonAsync(endpoint, new SeleccionarFotoPerfilDto(selected));
+        Assert.Equal(HttpStatusCode.NotFound, inaccessible.StatusCode);
+
+        using var activation = await writer.PutAsJsonAsync(endpoint, new SeleccionarFotoPerfilDto(selected));
+        Assert.Equal(HttpStatusCode.OK, activation.StatusCode);
+        var activated = await activation.Content.ReadFromJsonAsync<ArchivoMultimediaDto>();
+        Assert.Equal((capture, selected.UtcDateTime, 2L),
+            (activated!.FechaCaptura, activated.FechaSeleccionPerfil!.Value, activated.VersionRegistro));
+
+        foreach (var stale in new[] { selected.AddSeconds(-1), selected })
+        {
+            using var retry = await writer.PutAsJsonAsync(endpoint, new SeleccionarFotoPerfilDto(stale));
+            Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+            var persisted = await retry.Content.ReadFromJsonAsync<ArchivoMultimediaDto>();
+            Assert.Equal(activated, persisted);
+        }
+
+        await _factory.SeedAsync(async db =>
+        {
+            var membership = await db.UsuarioRanchos.SingleAsync(r => r.IdUsuario == _userMultiRanch && r.IdRancho == _ranchA);
+            membership.Rol = "Consulta";
+        });
+        using var reader = Client(_userMultiRanch);
+        using var forbidden = await reader.PutAsJsonAsync(endpoint, new SeleccionarFotoPerfilDto(selected.AddMinutes(1)));
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+    }
+
+    [Fact]
     public async Task DocumentacionDeFoto_PersisteYSeRecuperaConLaMismaImagen()
     {
         using var author = Client(_userA);

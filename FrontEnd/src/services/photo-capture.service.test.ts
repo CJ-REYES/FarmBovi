@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { type AuthSession } from '../types/auth';
+import { setAuthSessionContext } from '../lib/auth-session-context';
+import { MediaRepository } from '../lib/database/repositories/media.repository';
 import { db } from '../lib/database/db';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import { PermissionsManagerService } from './permissions/permissions-manager.service';
@@ -45,6 +48,39 @@ describe('PhotoCaptureService — Validaciones, Blob en IndexedDB y cola pendien
     await db.cattle.clear();
     await db.outbox.clear();
     await seedAnimal();
+  });
+
+  it('Consulta no puede guardar en el rancho del bovino aunque tenga escritura en el rancho seleccionado', async () => {
+    setAuthSessionContext({
+      authMode: 'offline-local',
+      ranchos: [
+        { idRancho: '33333333-3333-4333-8333-333333333333', rol: 'Administrador' },
+        { idRancho: RANCH_ID, rol: 'Consulta' }
+      ]
+    } as AuthSession);
+    try {
+      const blob = new Blob(['foto'], { type: 'image/png' });
+      await expect(PhotoCaptureService.savePhoto({ blob, tipo: 'FotoPerfil', cattleId: ANIMAL_ID }))
+        .rejects.toThrow(/permiso/i);
+      expect(await db.media.count()).toBe(0);
+      expect(await db.outbox.count()).toBe(0);
+    } finally {
+      setAuthSessionContext(null);
+    }
+  });
+
+  it('selecciona A → B → A conservando dos Blobs y la fecha original de A', async () => {
+    const common = { cattleId: ANIMAL_ID, tipo: 'FotoPerfil' as const, deferUpload: true, origenFechaCaptura: 'captura' as const };
+    const a = new Blob(['foto-a'], { type: 'image/png' });
+    const b = new Blob(['foto-b'], { type: 'image/png' });
+    const first = await PhotoCaptureService.savePhoto({ ...common, blob: a, fechaCaptura: '2026-11-01T00:00:00Z' });
+    const second = await PhotoCaptureService.savePhoto({ ...common, blob: b, fechaCaptura: '2026-11-02T00:00:00Z' });
+    expect((await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_ID])).get(ANIMAL_ID)?.id).toBe(second.photo.id);
+    const reselected = await PhotoCaptureService.savePhoto({ ...common, blob: a, fechaCaptura: '2026-11-03T00:00:00Z' });
+    expect(reselected.photo.id).toBe(first.photo.id);
+    expect(await db.media.count()).toBe(2);
+    const active = (await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_ID])).get(ANIMAL_ID);
+    expect(active).toMatchObject({ id: first.photo.id, fechaCaptura: first.photo.fechaCaptura });
   });
 
   it('valida formato (JPEG/PNG/WebP) y tamaño (> 0 B y <= 10 MB)', () => {

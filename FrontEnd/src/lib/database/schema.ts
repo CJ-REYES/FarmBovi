@@ -265,6 +265,8 @@ export interface LocalMedia extends BaseLocalEntity, PhotoDocumentation {
   tamanoBytes: number;
   checksumSha256?: string | null;
   blobData?: Blob;
+  fechaSeleccionPerfil?: string | null;
+  fechaSeleccionPerfilRemota?: string | null;
   urlRemota?: string | null;
   rutaArchivoRemota?: string | null;
   proveedorAlmacenamiento?: string | null;
@@ -282,6 +284,7 @@ export interface LocalMedia extends BaseLocalEntity, PhotoDocumentation {
 export interface LocalWeighingAnalysisJob {
   idTrabajo: string;
   idMedia: string;
+  idMediaAnterior?: string;
   idBovino: string;
   ranchId?: string;
   idOperacion?: string | null;

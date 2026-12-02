@@ -182,8 +182,10 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
     const headers = authHeaders(account);
     await loginViaUi(page, account.correo, account.contrasena);
     await enrollPin(page);
-    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
     await page.goto(`/cattle/${idAnimal}`);
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    if (!await page.evaluate(() => Boolean(navigator.serviceWorker.controller))) await page.reload();
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
 
     const cameraButton = page.getByRole('button', { name: 'Tomar foto de perfil' });
     const uploadButton = page.getByRole('button', { name: 'Subir foto', exact: true });
@@ -328,6 +330,70 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
       headers, data: { idSolicitud: crypto.randomUUID(), idAnimal, idArchivo: replacement?.id, idRancho: account.idRancho }
     });
     expect(forbidden.status()).toBe(400);
+  });
+
+  test('@responsive reactiva A después de B, conserva dos archivos y permite ver A offline en otro dispositivo', async ({ page, browser, context, request }) => {
+    const account = await provisionIsolatedAccount(request, { prefix: 'profile-select' });
+    const { idAnimal, arete } = await createAnimal(request, account);
+    const path = `/cattle/${idAnimal}`;
+    const headers = authHeaders(account);
+    await loginViaUi(page, account.correo, account.contrasena);
+    await enrollPin(page);
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1, name: new RegExp(arete) })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    const b = Buffer.from(await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 3;
+      canvas.height = 2;
+      return canvas.toDataURL('image/png').split(',')[1];
+    }), 'base64');
+    const file = page.getByLabel('Seleccionar foto de perfil');
+    const confirm = page.getByRole('button', { name: 'Confirmar foto de perfil' });
+    const active = page.getByRole('img', { name: `Foto de perfil de ${arete}`, exact: true });
+    for (const [name, buffer, width] of [['a.png', png, 1], ['b.png', b, 3]] as const) {
+      await file.setInputFiles({ name, buffer, mimeType: 'image/png' });
+      await confirm.click();
+      await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(width);
+      await waitForZeroPendingOutbox(page, account.idUsuario);
+    }
+
+    const mediaUrl = `${E2E_API_URL}/api/media/archivos?idRancho=${account.idRancho}&idAnimal=${idAnimal}`;
+    const first = (await (await request.get(mediaUrl, { headers })).json())
+      .find((photo: { nombreArchivo: string }) => photo.nombreArchivo === 'a.png');
+    expect(first).toMatchObject({ fechaCaptura: expect.any(String) });
+    await setNetworkOnlineState(context, [page], false);
+    await file.setInputFiles({ name: 'a-otra-vez.png', buffer: png, mimeType: 'image/png' });
+    await confirm.click();
+    await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await expect(page.getByText('Guardada en este dispositivo · Pendiente de sincronizar', { exact: true })).toBeVisible();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await unlockPin(page);
+    await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await setNetworkOnlineState(context, [page], true);
+    await waitForZeroPendingOutbox(page, account.idUsuario, 25_000);
+    const after = await (await request.get(mediaUrl, { headers })).json();
+    expect(after).toHaveLength(2);
+    expect(after).toContainEqual(expect.objectContaining({ idArchivo: first.idArchivo, fechaCaptura: first.fechaCaptura }));
+    expect(after.find((row: { idArchivo: string }) => row.idArchivo === first.idArchivo).fechaSeleccionPerfil)
+      .not.toBe(first.fechaSeleccionPerfil);
+
+    const device = await browser.newContext({ baseURL: page.url() });
+    try {
+      const other = await device.newPage();
+      await loginViaUi(other, account.correo, account.contrasena);
+      await enrollPin(other);
+      await other.goto(path);
+      const otherPhoto = other.getByRole('img', { name: `Foto de perfil de ${arete}`, exact: true });
+      await expect.poll(() => otherPhoto.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+      await expect.poll(() => other.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+      await setNetworkOnlineState(device, [other], false);
+      await other.reload({ waitUntil: 'domcontentloaded' });
+      await unlockPin(other);
+      await expect.poll(() => otherPhoto.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    } finally {
+      await device.close();
+    }
   });
 
   test('@responsive conserva la captura BoviScale y reanuda el mismo análisis tras reabrir offline', async ({ context, page, request }) => {

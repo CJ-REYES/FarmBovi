@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../../lib/database/schema';
-import { BoviScaleAnalysisService } from '../../services/boviscale-analysis.service';
+import { BoviScaleAnalysisService, type PendingBoviScaleRequest } from '../../services/boviscale-analysis.service';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 import {
@@ -209,7 +209,8 @@ export default function BoviScalePage() {
   } | null>(null);
   const [animalWeighings, setAnimalWeighings] = useState<LocalWeighing[]>([]);
   const [loadingWeighings, setLoadingWeighings] = useState<boolean>(false);
-  const [pendingOfflineJobs, setPendingOfflineJobs] = useState<LocalWeighingAnalysisJob[]>([]);
+  const [pendingOfflineJobs, setPendingOfflineJobs] = useState<PendingBoviScaleRequest[]>([]);
+  const [legacyReplacement, setLegacyReplacement] = useState<PendingBoviScaleRequest | null>(null);
 
   // Referencias de hardware y control de concurrencia
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -586,6 +587,7 @@ export default function BoviScalePage() {
         blob: pendingCapture.blob,
         cattleId: selectedCattleId,
         tipo: 'BoviScaleVision',
+        deferUpload: true,
         nombreArchivo: pendingCapture.nombreArchivo,
         fechaCaptura: pendingCapture.fechaCaptura,
         origenFechaCaptura: pendingCapture.source === 'camera' ? 'captura' : 'registro',
@@ -595,6 +597,7 @@ export default function BoviScalePage() {
 
       setPendingCapture(null);
       setFeedbackMsg(result.syncMessage);
+      void SyncScheduler.handleLocalMutationDetected().catch(() => undefined);
       await loadGallery(galleryAnimalFilter);
     } catch (err) {
       setCaptureError(
@@ -612,7 +615,9 @@ export default function BoviScalePage() {
   }) => {
     if (isEstimating || isSaving) return;
 
+    const replace = !options?.existingPhoto && !options?.retry ? legacyReplacement : null;
     const targetCattleId =
+      replace?.idBovino ||
       options?.existingPhoto?.cattleId ||
       (options?.retry ? lastEstimationContext?.cattleId : undefined) ||
       selectedCattleId;
@@ -644,10 +649,9 @@ export default function BoviScalePage() {
       setSelectedCattleId(targetCattleId);
     }
 
-    const requestId =
-      options?.retry && lastEstimationContext?.idSolicitud
-        ? lastEstimationContext.idSolicitud
-        : generateUuid();
+    const requestId = replace?.idTrabajo ?? (
+      options?.retry && lastEstimationContext?.idSolicitud ? lastEstimationContext.idSolicitud : generateUuid()
+    );
 
     setIsEstimating(true);
     setRetryableEstimation(false);
@@ -664,13 +668,15 @@ export default function BoviScalePage() {
           origenFechaCaptura: targetBlob ? pendingCapture?.source === 'camera' ? 'captura' : 'registro' : undefined,
           vistaCaptura: targetBlob ? pendingCapture?.vistaCaptura : undefined,
           condicionesCaptura: targetBlob ? pendingCapture?.condicionesCaptura : undefined,
-          idSolicitud: requestId
+          idSolicitud: requestId,
+          replaceLegacyEvidence: Boolean(replace)
         },
         (step) => {
           setEstimationStep(step);
         }
       );
 
+      if (replace && (result.ok || result.mediaId)) setLegacyReplacement(null);
       if (result.ok && result.estimation) {
         setEstimationResult(result.estimation);
         setEstimationStep('pesaje_registrado');
@@ -959,6 +965,14 @@ export default function BoviScalePage() {
 
             {/* Área Visual: Vista previa Blob, Cámara en vivo o Estado inactivo */}
             <div className="relative flex-1 bg-black/5 rounded-xl border border-border-light overflow-hidden flex items-center justify-center min-h-[320px]">
+              {legacyReplacement && (
+                <div role="status" className="flex flex-wrap items-center gap-2 text-[12px] text-brand-slate">
+                  <span>Captura o selecciona una imagen BoviScale para sustituir la evidencia de {animalById.get(legacyReplacement.idBovino)?.arete ?? 'este bovino'}.</span>
+                  <button type="button" className="font-semibold underline" onClick={() => setLegacyReplacement(null)}>
+                    Dejar de sustituir
+                  </button>
+                </div>
+              )}
               {pendingCapture && previewObjectUrl ? (
                 <div className="w-full flex flex-col items-center p-2 space-y-2">
                   <img
@@ -1273,17 +1287,51 @@ export default function BoviScalePage() {
                               {formatDateTimeDisplay(job.fechaCreacion)}
                             </p>
                             <p className="text-[11px] text-brand-slate/65 truncate">
-                              {job.ultimoError || 'Esperando conexión con el servidor para estimar peso.'}
+                              {job.requiereNuevaEvidencia
+                                ? 'Requiere una captura BoviScale para continuar.'
+                                : job.ultimoError || 'Pendiente de análisis'}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            disabled={isEstimating}
-                            onClick={() => void handleProcessPendingJob(job)}
-                            className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
-                          >
-                            Procesar pendiente
-                          </button>
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {job.requiereNuevaEvidencia ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isEstimating}
+                                  onClick={() => {
+                                    setLegacyReplacement(job);
+                                    setSelectedCattleId(job.idBovino);
+                                    setPendingCapture(null);
+                                  }}
+                                  className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
+                                >
+                                  Sustituir evidencia
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isEstimating}
+                                  onClick={() => void BoviScaleAnalysisService.cancelOfflineRequest(job.idTrabajo).then(async () => {
+                                    if (legacyReplacement?.idTrabajo === job.idTrabajo) setLegacyReplacement(null);
+                                    await loadPendingOfflineJobs();
+                                  }).catch((error: unknown) => {
+                                    setEstimationError(error instanceof Error ? error.message : 'No se pudo cancelar la solicitud.');
+                                  })}
+                                  className="shrink-0 px-2.5 py-1 text-brand-slate font-semibold text-[11px] disabled:opacity-50"
+                                >
+                                  Cancelar solicitud
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isEstimating}
+                                onClick={() => void handleProcessPendingJob(job)}
+                                className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
+                              >
+                                Procesar pendiente
+                              </button>
+                            )}
+                          </div>
                         </li>
                       );
                     })}

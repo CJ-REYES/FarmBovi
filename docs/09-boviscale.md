@@ -18,6 +18,8 @@ Antes de solicitar cada estimación en línea, la PWA consulta los límites del 
 - Los fallos de inferencia conservan la fotografía y su estado de subida. Los errores definitivos quedan disponibles para revisión. Los reintentos automáticos transitorios respetan la espera creciente, el encabezado `Retry-After` aplicable y el máximo de 12 intentos por solicitud.
 - Una configuración inválida devuelve HTTP 503 con `BOVISCALE_PROVIDER_NOT_CONFIGURED`. Un rechazo de la credencial por el proveedor devuelve HTTP 502 con `BOVISCALE_UPSTREAM_AUTH_FAILED`. En ambos casos la PWA conserva la sesión y la foto, y detiene los reintentos automáticos de la solicitud. Una caída temporal del proveedor permite reintentar.
 
+Las solicitudes de versiones anteriores vinculadas a `FotoPerfil` aparecen con opción de sustituir evidencia o cancelar. Antes de sustituirla se consulta el `idSolicitud` guardado. Si existe una estimación, se recupera su pesaje. Solo el 404 estructurado con `errorCode: BOVISCALE_ESTIMATION_NOT_FOUND` habilita sustituir la evidencia con una captura BoviScale y el mismo UUID. El cliente conserva el vínculo local con la foto anterior. Si se confirma la estimación anterior entre la consulta y el envío, el conflicto por evidencia se reconcilia con el resultado de ese mismo UUID.
+
 ## Historial y métricas
 
 `pesoRealKg` corresponde a lecturas de báscula. El formulario permite consultar la estimación de un bovino como referencia y requiere capturar manualmente la lectura. Dashboard, gráficas y métricas de crecimiento usan exclusivamente pesos de báscula. La exportación CSV identifica cada origen en columnas distintas.

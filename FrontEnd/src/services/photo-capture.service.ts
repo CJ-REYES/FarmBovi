@@ -1,7 +1,7 @@
 import { hasActiveAuthSession } from '../lib/api';
 import { DatabaseManager, LocalDatabaseLockedError, StorageManager } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
-import { MediaRepository } from '../lib/database/repositories/media.repository';
+import { MediaRepository, type SaveMediaCaptureOptions } from '../lib/database/repositories/media.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import type { LocalMedia } from '../lib/database/schema';
 import type { Cattle } from '../types/cattle';
@@ -25,6 +25,8 @@ export interface PhotoValidationResult {
 export interface SaveAnimalPhotoInput extends PhotoDocumentation {
   /** Guarda la foto en IndexedDB y deja el envío al flujo que la solicitó. */
   deferUpload?: boolean;
+  analysisRequest?: SaveMediaCaptureOptions['analysisRequest'];
+  metadatosCaptura?: SaveMediaCaptureOptions['metadatosCaptura'];
   blob: Blob;
   cattleId: string;
   expectedRanchId?: string;
@@ -270,6 +272,7 @@ export const PhotoCaptureService = {
       proximoIntentoSubida: local.proximoIntentoSubida ?? null,
       errorSubidaPermanente: Boolean(local.errorSubidaPermanente),
       fechaCaptura: local.fechaCaptura,
+      fechaSeleccionPerfil: local.fechaSeleccionPerfil,
       origenFechaCaptura: local.origenFechaCaptura,
       vistaCaptura: local.vistaCaptura,
       condicionesCaptura: local.condicionesCaptura,
@@ -386,11 +389,13 @@ export const PhotoCaptureService = {
       origenFechaCaptura: input.origenFechaCaptura,
       vistaCaptura: input.vistaCaptura,
       condicionesCaptura: input.condicionesCaptura,
-      crearTrabajoPesaje: false
+      analysisRequest: input.analysisRequest,
+      metadatosCaptura: input.metadatosCaptura
     });
     if (!isCurrent()) throw new LocalDatabaseLockedError();
 
-    if (duplicated && media.estadoArchivo === 'subido') {
+    if (duplicated && media.estadoArchivo === 'subido' &&
+        media.fechaSeleccionPerfil === media.fechaSeleccionPerfilRemota) {
       return {
         photo: this.toStoredPhoto(media),
         synced: true,

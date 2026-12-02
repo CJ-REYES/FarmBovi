@@ -922,7 +922,7 @@ export const SyncScheduler = {
           (cycle.push.unknownResultCount ?? 0) > 0;
         const mediaTouchedState = entitySet.has('media') && cycle.media &&
           (cycle.media.uploadedCount > 0 || cycle.media.deletedCount > 0 ||
-            cycle.media.pulledCount > 0 || cycle.media.errorCount > 0);
+            cycle.media.pulledCount > 0 || (cycle.media.profileSelections ?? 0) > 0 || cycle.media.errorCount > 0);
 
         if (pullTouchedEntities || pushTouchedState || mediaTouchedState) {
           onDataUpdated();

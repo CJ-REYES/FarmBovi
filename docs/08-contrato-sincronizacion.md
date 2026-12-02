@@ -201,6 +201,8 @@ Toda operación local conserva su UUID `idOperacion` inmutable desde la creació
 | `failed` | Rechazo definitivo de negocio/validación (`400`/`422`/permisos). **Nunca se elimina automáticamente** ni se confirma falsamente. | Solo sale mediante acción explícita del usuario (reintento manual con reconciliación previa o descarte explícito). |
 | `confirmed` | Confirmada atómicamente (entidad local + Outbox + encadenamiento de `versionBase` para operaciones posteriores de la misma entidad). | Estado terminal (idempotente ante confirmaciones duplicadas). |
 
+Un CREATE conservado para intervención tras un traslado lleva `retiroDeRancho`. Con el bovino confirmado en el destino, un pesaje o una foto de ese destino pueden enviarse. El CREATE del origen mantiene `idOperacion`, ámbito y contenido. Si el bovino aún depende de un CREATE vigente, los registros y medios asociados siguen esperando su confirmación.
+
 ### Garantías transaccionales y migraciones
 
 - **Backend (.NET 10 / EF Core):** No requiere nueva migración SQL: `RegistroSyncServidor` ya tiene clave primaria `IdOperacion` y `CambioServidor` ya cuenta con columna indexada `IdOperacion` y FK a `RegistroSyncServidor`.

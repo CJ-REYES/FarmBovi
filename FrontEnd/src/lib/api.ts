@@ -301,7 +301,9 @@ export function readSessionAuthToken(): string | null {
  * - O sesión respaldada por cookie HttpOnly + metadatos vigentes.
  */
 export function hasActiveAuthSession(): boolean {
-  if (readAuthSessionContext()?.authMode === 'offline-local') return false;
+  const session = readAuthSessionContext();
+  const account = DatabaseManager.getActiveUserId();
+  if (session?.authMode === 'offline-local' || (account && session?.idUsuario !== account)) return false;
   const token = AuthTokenStore.getAccessToken();
   if (token) {
     return !isTokenOrExpiryExpired(token);
@@ -1448,6 +1450,14 @@ export const mediaApi = {
       body: formData,
       timeoutMs: 30000
     });
+    return res.data;
+  },
+
+  async selectProfilePhoto(id: string, fechaSeleccionPerfil: string): Promise<BackendArchivoMultimediaDto> {
+    const res = await apiRequest<BackendArchivoMultimediaDto>(
+      `${BACKEND_ROUTES.MEDIA}/archivos/${id}/seleccion-perfil`,
+      { method: 'PUT', body: { fechaSeleccionPerfil } }
+    );
     return res.data;
   },
 

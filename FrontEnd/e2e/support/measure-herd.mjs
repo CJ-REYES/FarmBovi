@@ -107,6 +107,27 @@ function observeStorage() {
       return original.apply(this, args).finally(() => log(operation, started));
     };
   }
+  const originalFetch = window.fetch;
+  window.fetch = async (input, options) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.origin === window.location.origin && url.pathname.startsWith('/api/') && window.__ganabiviApi503) {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      return new Response(null, { status: 503 });
+    }
+    return originalFetch(input, options);
+  };
+
+  const originalTransaction = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (stores, mode, ...options) {
+    const started = performance.now();
+    const transaction = originalTransaction.call(this, stores, mode, ...options);
+    if (mode === 'readwrite' && transaction.objectStoreNames.contains('cattle') &&
+        transaction.objectStoreNames.contains('outbox')) {
+      transaction.addEventListener('complete', () => log('idb.cattleAndOutbox', started), { once: true });
+    }
+    return transaction;
+  };
+
   for (const prototype of [IDBObjectStore.prototype, IDBIndex.prototype]) {
     for (const operation of ['get', 'getAll', 'getAllKeys', 'count']) {
       const original = prototype[operation];
@@ -240,22 +261,51 @@ async function measureVolume(browser, socket, count, clientNumber, fixturePhoto)
       await expect(page.getByTestId('kpi-total-animales')).toHaveText(String(count), { timeout: 120_000 });
       await expect(page.getByTestId('kpi-total-pesajes')).toHaveText(String(weighingCount), { timeout: 120_000 });
     });
-    await page.getByRole('link', { name: 'Bovinos', exact: true }).click();
-    await page.getByRole('button', { name: /Registrar Animal/i }).first().click();
-    await page.waitForURL('**/cattle/new');
-    await toggleNetwork(page, false);
-    const offlineTag = `PERF-${count}-OFFLINE`;
-    await page.locator('#cattle-arete').fill(offlineTag);
-    await page.locator('#cattle-sexo').selectOption('Hembra');
-    await page.locator('#cattle-raza-select').selectOption('Angus');
-    let offlineId;
-    measured.offlineOutboxMs = await timing(async () => {
-      await page.getByRole('button', { name: 'Registrar Animal', exact: true }).click();
-      await page.waitForURL(/\/cattle\/[0-9a-f-]{36}$/);
-      offlineId = new URL(page.url()).pathname.split('/').at(-1);
-      const queued = await inspectLocal(page, account.idUsuario, offlineId);
+    const openCachedRecord = async () => {
+      await page.getByRole('link', { name: 'Bovinos', exact: true }).click();
+      await search.fill(target.arete);
+      measured[`${phase}IdentificationMs`] = await timing(async () => {
+        await page.getByLabel(`Ver expediente de ${target.arete}`).first().click();
+        await expect(page.getByRole('heading', { name: 'Ficha de Identificación' })).toBeVisible();
+      });
+      measured[`${phase}HistoryAfterIdentificationMs`] = await timing(async () => {
+        await expect(page.getByRole('heading', { name: 'Historial del expediente' })).toBeVisible();
+        await expect(page.getByText('Báscula', { exact: true }).last()).toBeVisible();
+      });
+    };
+
+    const register = async (tag) => {
+      await page.getByRole('link', { name: 'Bovinos', exact: true }).click();
+      await page.getByRole('button', { name: /Registrar Animal/i }).first().click();
+      await page.waitForURL('**/cattle/new');
+      await page.locator('#cattle-arete').fill(tag);
+      await page.locator('#cattle-sexo').selectOption('Hembra');
+      await page.locator('#cattle-raza-select').selectOption('Angus');
+      await page.evaluate(() => {
+        for (const key of Object.keys(window.__ganabiviPerf)) delete window.__ganabiviPerf[key];
+      });
+      measured[`${phase}SaveConfirmedMs`] = await timing(async () => {
+        await page.getByRole('button', { name: 'Registrar Animal', exact: true }).click();
+        await expect(page.getByText(new RegExp(`Animal ${tag} guardado localmente`)).first()).toBeVisible();
+      });
+      measured[`${phase}CattleAndOutboxTransaction`] = (await page.evaluate(() => window.__ganabiviPerf))['idb.cattleAndOutbox'];
+      const id = new URL(page.url()).pathname.split('/').at(-1);
+      const queued = await inspectLocal(page, account.idUsuario, id);
       assert.ok(queued.encryptedOperation && queued.operationStates.includes('pending'), 'Operación offline cifrada y pendiente');
-    });
+      return id;
+    };
+
+    let phase = 'api503';
+    await page.evaluate(() => { window.__ganabiviApi503 = true; });
+    await openCachedRecord();
+    await register(`PERF-${count}-API503`);
+    await page.evaluate(() => { window.__ganabiviApi503 = false; });
+
+    phase = 'airplane';
+    await toggleNetwork(page, false);
+    await openCachedRecord();
+    const offlineTag = `PERF-${count}-OFFLINE`;
+    const offlineId = await register(offlineTag);
     await page.getByLabel('Seleccionar foto de perfil').setInputFiles({
       name: 'offline.jpg', mimeType: 'image/jpeg', buffer: fixturePhoto
     });

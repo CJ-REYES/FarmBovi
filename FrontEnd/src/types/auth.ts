@@ -153,13 +153,21 @@ export interface UsuarioRanchoDto {
 
 const RANCH_ADMIN_ROLES = ['Admin', 'Administrador', 'Propietario'];
 
+const RANCH_OPERATIONAL_WRITE_ROLES = ['Operador', 'Veterinario', 'Vaquero', 'Encargado'];
+
 export const RANCH_ROLES = [
-  ...RANCH_ADMIN_ROLES, 'Operador', 'Veterinario', 'Vaquero', 'Encargado',
+  ...RANCH_ADMIN_ROLES, ...RANCH_OPERATIONAL_WRITE_ROLES,
   'Consulta', 'Lectura', 'Visualizador', 'Auditor'
 ];
 
 export function isRanchAdminRole(role?: string): boolean {
   return RANCH_ADMIN_ROLES.some((admin) => admin.toLowerCase() === role?.trim().toLowerCase());
+}
+
+export function isRanchWriteRole(role?: string): boolean {
+  const normalized = role?.trim().toLowerCase();
+  return isRanchAdminRole(role) ||
+    RANCH_OPERATIONAL_WRITE_ROLES.some((operational) => operational.toLowerCase() === normalized);
 }
 
 export type SessionAuthMode = 'bearer' | 'cookie' | 'offline-local';

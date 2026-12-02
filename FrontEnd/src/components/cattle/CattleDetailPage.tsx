@@ -20,8 +20,11 @@ import {
   Loader2,
   X
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useSharedCattle } from '../../hooks/useCattle';
 import { useIsOnline } from '../../hooks/useSyncStatus';
+import { sessionCanWriteRanch } from '../../lib/auth-session-context';
+import { compareProfilePhotos } from '../../types/media';
 import { getProcedenciaLabel, type Cattle } from '../../types/cattle';
 import type { LocalMedia } from '../../lib/database/schema';
 import { calculateAnimalAge } from '../../services/cattle.validation';
@@ -92,6 +95,7 @@ export default function CattleDetailPage() {
 }
 
 function CattleDetailContent({ id }: { id?: string }) {
+  const { session } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const locationState = location.state as DetailLocationState | null;
@@ -303,7 +307,7 @@ function CattleDetailContent({ id }: { id?: string }) {
     : 'Sin potrero asignado';
 
   const profilePhoto = useMemo(
-    () => animalPhotos?.photos.find((p) => p.tipo === 'FotoPerfil') ?? null,
+    () => animalPhotos?.photos.filter((p) => p.tipo === 'FotoPerfil').sort(compareProfilePhotos)[0] ?? null,
     [animalPhotos]
   );
 
@@ -509,7 +513,7 @@ function CattleDetailContent({ id }: { id?: string }) {
                 </div>
               </div>
 
-              {!animal.deletedAt && (
+              {!animal.deletedAt && sessionCanWriteRanch(session, animal.idRancho) && (
                 <CattleProfileCapture
                   key={`${animal.id}:${animal.idRancho}`}
                   cattleId={animal.id}
@@ -562,7 +566,8 @@ function CattleDetailContent({ id }: { id?: string }) {
                             : 'Pendiente subida'}
                     </span>
                   </div>
-                  {profilePhoto.estadoArchivo !== 'subido' && (
+                  {(profilePhoto.estadoArchivo !== 'subido' || (Date.parse(profilePhoto.fechaSeleccionPerfil ?? '') || 0) >
+                    (Date.parse(profilePhoto.fechaSeleccionPerfilRemota ?? '') || 0)) && (
                     <p role="status" className="text-[12px] font-semibold text-brand-slate">
                       Guardada en este dispositivo · Pendiente de sincronizar
                     </p>

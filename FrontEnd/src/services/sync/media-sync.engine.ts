@@ -7,7 +7,7 @@ import { DatabaseManager, db } from '../../lib/database/db';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type { LocalMedia } from '../../lib/database/schema';
-import { PHOTO_CAPTURE_LIMITS, type BackendArchivoMultimediaDto } from '../../types/media';
+import { latestProfileSelection, PHOTO_CAPTURE_LIMITS, type BackendArchivoMultimediaDto } from '../../types/media';
 import { isValidGuid } from '../cattle.validation';
 import { hasUnconfirmedCreate } from './sync-dependencies';
 import { readSyncSession } from './sync-session';
@@ -20,6 +20,7 @@ export interface MediaSyncSummary {
   uploadedCount: number;
   deletedCount: number;
   pulledCount: number;
+  profileSelections?: number;
   errorCount: number;
   skippedDuplicateCount?: number;
   skippedForeignRanchCount?: number;
@@ -131,8 +132,9 @@ async function hasUnconfirmedMediaDependency(item: LocalMedia, ranchId: string |
   const relatedId = item.idEntidadRelacionada;
   const cattleId = mediaCattleId(item);
   if (cattleId) {
-    if (await hasUnconfirmedCreate('cattle', cattleId)) return true;
+    if (await hasUnconfirmedCreate('cattle', cattleId, ranchId)) return true;
     const animal = await db.cattle.get(cattleId);
+    if (animal && (animal.scopeRemoved || animal.deletedAt || (ranchId && animal.ranchId !== ranchId))) return true;
     if (animal?.syncStatus === 'pending' && !animal.remoteId && !animal.serverVersion) return true;
   }
 
@@ -142,7 +144,7 @@ async function hasUnconfirmedMediaDependency(item: LocalMedia, ranchId: string |
 
 async function markMediaOutboxConfirmed(
   mediaId: string,
-  operationType?: 'CREATE' | 'DELETE'
+  operationType: 'CREATE' | 'DELETE'
 ): Promise<void> {
   const ops = await OutboxRepository.getByEntity('media', mediaId);
   const targetOps = ops.filter(
@@ -207,7 +209,7 @@ async function uploadLocalMediaItem(
   }
 
   // Reutilizar una foto confirmada únicamente cuando coincida su documentación.
-  if (item.cattleId && item.checksumSha256) {
+  if (item.cattleId && item.checksumSha256 && !item.fechaSeleccionPerfil) {
     const alreadySyncedSibling = await db.media
       .where('cattleId')
       .equals(item.cattleId)
@@ -361,6 +363,7 @@ async function uploadLocalMediaItem(
     appendMediaIdentity(formData, item, resolvedRanchId);
     formData.append('nombreArchivo', fileName);
     if (item.fechaCaptura) formData.append('fechaCaptura', item.fechaCaptura);
+    if (item.fechaSeleccionPerfil) formData.append('fechaSeleccionPerfil', item.fechaSeleccionPerfil);
     if (item.origenFechaCaptura) formData.append('origenFechaCaptura', item.origenFechaCaptura);
     if (item.vistaCaptura) formData.append('vistaCaptura', item.vistaCaptura);
     if (item.condicionesCaptura) formData.append('condicionesCaptura', item.condicionesCaptura);
@@ -396,6 +399,8 @@ async function uploadLocalMediaItem(
           estadoRemoto: uploaded.estado ?? 'Disponible',
           fechaCarga: uploaded.fechaCarga ?? uploaded.creadoEn ?? confirmedAt,
           fechaCaptura: uploaded.fechaCaptura || item.fechaCaptura,
+          fechaSeleccionPerfil: latestProfileSelection(current.fechaSeleccionPerfil, uploaded.fechaSeleccionPerfil),
+          fechaSeleccionPerfilRemota: latestProfileSelection(current.fechaSeleccionPerfilRemota, uploaded.fechaSeleccionPerfil),
           origenFechaCaptura: uploaded.origenFechaCaptura ?? item.origenFechaCaptura,
           vistaCaptura: uploaded.vistaCaptura ?? item.vistaCaptura,
           condicionesCaptura: uploaded.condicionesCaptura ?? item.condicionesCaptura,
@@ -702,7 +707,7 @@ export const MediaSyncEngine = {
     }
 
     try {
-      if (options?.cattleId && await hasUnconfirmedCreate('cattle', options.cattleId)) return 0;
+      if (options?.cattleId && await hasUnconfirmedCreate('cattle', options.cattleId, options.ranchId)) return 0;
       const remoteList: BackendArchivoMultimediaDto[] = [];
       for (const targetRanchId of ranchQueries) {
         if (!isCurrent()) return 0;
@@ -732,6 +737,8 @@ export const MediaSyncEngine = {
           const isDeletedRemotely =
             Boolean(remote.eliminadoEn) ||
             (remote.estado ?? '').trim().toLowerCase() === 'eliminado';
+
+          if (existing?.serverVersion != null && remote.versionRegistro < Number(existing.serverVersion)) continue;
 
           if (isDeletedRemotely) {
             if (existing && !existing.deletedAt && existing.syncStatus !== 'pending') {
@@ -769,6 +776,8 @@ export const MediaSyncEngine = {
             // Conservar Blob si ya existe localmente en este dispositivo; en un nuevo dispositivo
             // queda undefined para cargarse bajo demanda solo cuando el usuario visualice la foto.
             blobData: existing?.blobData,
+            fechaSeleccionPerfil: latestProfileSelection(existing?.fechaSeleccionPerfil, remote.fechaSeleccionPerfil),
+            fechaSeleccionPerfilRemota: latestProfileSelection(existing?.fechaSeleccionPerfilRemota, remote.fechaSeleccionPerfil),
             urlRemota: resolveRemoteContentUrl(remote),
             rutaArchivoRemota: remote.rutaArchivo ?? existing?.rutaArchivoRemota ?? null,
             proveedorAlmacenamiento:
@@ -1005,6 +1014,69 @@ export const MediaSyncEngine = {
             });
             summary.errorCount++;
           }
+        }
+      }
+
+      // Las selecciones de archivos ya cargados son independientes de la carga binaria.
+      if (!isCurrent() || !hasActiveAuthSession()) return summary;
+      const selections = await db.outbox.where('entidad').equals('media').filter((op) =>
+        op.tipoOperacion === 'UPDATE' && !op.requiereIntervencion &&
+        (op.estado === 'pending' || op.estado === 'retryable') &&
+        (!op.proximoIntento || op.proximoIntento <= nowIso)
+      ).toArray();
+      for (const op of selections) {
+        if (!isCurrent() || !hasActiveAuthSession()) return summary;
+        const local = await db.media.get(op.idEntidad);
+        if (!isCurrent()) return summary;
+        const selectedAt = (op.payload as { fechaSeleccionPerfil?: string } | null)?.fechaSeleccionPerfil;
+        if (!local || local.deletedAt) {
+          await db.outbox.update(op.idOperacion, {
+            estado: 'failed', requiereIntervencion: true, ultimoError: 'La foto seleccionada ya no está disponible.',
+            proximoIntento: null
+          });
+          continue;
+        }
+        if (typeof local.remoteId !== 'string' || !selectedAt ||
+            !isRanchAllowed(op.idRancho, allowedRanchSet) ||
+            await hasUnconfirmedMediaDependency(local, op.idRancho ?? null)) continue;
+        if (!isCurrent() || !hasActiveAuthSession()) return summary;
+
+        try {
+          const confirmed = await mediaApi.selectProfilePhoto(local.remoteId, selectedAt);
+          if (!isCurrent()) return summary;
+          if (confirmed?.idArchivo !== local.remoteId || confirmed.idRancho !== op.idRancho ||
+              !(Date.parse(confirmed.fechaSeleccionPerfil ?? '') >= Date.parse(selectedAt))) {
+            throw new ApiError('El servidor no confirmó la selección de la foto de perfil.', 502);
+          }
+          await db.transaction('rw', [db.media, db.outbox], async () => {
+            const current = await db.media.get(local.id);
+            if (!current || current.deletedAt) return;
+            await db.media.update(local.id, {
+              fechaSeleccionPerfil: latestProfileSelection(current.fechaSeleccionPerfil, confirmed.fechaSeleccionPerfil),
+              fechaSeleccionPerfilRemota: latestProfileSelection(current.fechaSeleccionPerfilRemota, confirmed.fechaSeleccionPerfil),
+              serverVersion: Math.max(Number(current.serverVersion ?? 0), confirmed.versionRegistro)
+            });
+            await db.outbox.update(op.idOperacion, { estado: 'confirmed', ultimoError: null, proximoIntento: null });
+          });
+          summary.profileSelections = (summary.profileSelections ?? 0) + 1;
+        } catch (error) {
+          if (!isCurrent()) return summary;
+          const status = error instanceof ApiError ? error.status : 0;
+          if (status === 401) {
+            summary.authRequired = true;
+            return summary;
+          }
+          const permanent = status === 400 || status === 403 || status === 404;
+          const attempts = op.intentos + 1;
+          const failed = permanent || attempts >= MAX_MEDIA_UPLOAD_RETRIES;
+          await db.outbox.update(op.idOperacion, {
+            estado: failed ? 'failed' : 'retryable',
+            intentos: attempts, requiereIntervencion: failed,
+            categoriaError: status === 403 ? 'FORBIDDEN' : undefined,
+            ultimoError: error instanceof Error ? error.message : 'No se pudo sincronizar la selección.',
+            proximoIntento: failed ? null : computeNextRetryIso(attempts, error instanceof ApiError ? error.retryAfterMs : null)
+          });
+          summary.errorCount++;
         }
       }
 

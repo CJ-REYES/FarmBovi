@@ -1,10 +1,15 @@
+import { Blob as NodeBlob } from 'node:buffer';
 import { render, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BlobImage from '../../components/shared/BlobImage';
 import { ApiError, mediaApi, PERSISTED_SESSION_META_KEY } from '../../lib/api';
+import { setAuthSessionContext } from '../../lib/auth-session-context';
+import type { AuthSession } from '../../types/auth';
 import { DatabaseManager, FarmBoviLocalDB, db } from '../../lib/database/db';
+import { CattleRepository } from '../../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../../lib/database/repositories/media.repository';
+import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
 import type { LocalCattle, LocalMedia, LocalRanch } from '../../lib/database/schema';
 import type { BackendArchivoMultimediaDto } from '../../types/media';
@@ -12,6 +17,7 @@ import { CattleService } from '../cattle.service';
 import { ConnectivityService } from '../connectivity.service';
 import { PhotoCaptureService } from '../photo-capture.service';
 import { MediaSyncEngine } from './media-sync.engine';
+import { hasUnconfirmedPushDependency } from './sync-dependencies';
 import { SyncEngine } from './sync-engine';
 import { SyncHttpClient } from './sync-http.client';
 import { SyncCrossTabLock } from './sync-lock';
@@ -65,6 +71,7 @@ function seedSession(params: { userId: string; ranchIds: string[]; token?: strin
       ranchoPredeterminadoId: params.ranchIds[0] ?? null
     }
   };
+  setAuthSessionContext(sessionObj as AuthSession);
   window.sessionStorage.setItem('farmbovi_access_token', token);
   window.sessionStorage.setItem('farmbovi_session_user', JSON.stringify(sessionObj));
   window.localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify(sessionObj));
@@ -173,6 +180,8 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     await Promise.all([
       db.ranches.clear(),
       db.cattle.clear(),
+      db.cattleScopeExits.clear(),
+      db.weighings.clear(),
       db.media.clear(),
       db.outbox.clear(),
       db.syncCheckpoints.clear(),
@@ -200,7 +209,86 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     SyncCrossTabLock.forceReleaseLocalLease();
     vi.restoreAllMocks();
     setOnline(true);
+    setAuthSessionContext(null);
     DatabaseManager.resetToDefaultDatabase();
+  });
+
+  it('ignora el CREATE retirado solo para hijos del destino confirmado', async () => {
+    await seedRanchAndAnimal(RANCH_B, ANIMAL_A, 'TRASLADO-001');
+    const op = OutboxRepository.createOperationRecord({
+      entidad: 'cattle', idEntidad: ANIMAL_A, idRancho: RANCH_A,
+      tipoOperacion: 'CREATE', versionBase: null, payload: { arete: 'TRASLADO-001' }
+    });
+    await db.outbox.put({ ...op, retiroDeRancho: true, estado: 'failed', requiereIntervencion: true });
+    await expect(hasUnconfirmedPushDependency('weighings', crypto.randomUUID(), RANCH_B, { idAnimal: ANIMAL_A }))
+      .resolves.toBe(false);
+    await expect(hasUnconfirmedPushDependency('weighings', crypto.randomUUID(), RANCH_A, { idAnimal: ANIMAL_A }))
+      .resolves.toBe(true);
+    expect(await db.outbox.get(op.idOperacion)).toMatchObject({ requiereIntervencion: true, payload: op.payload });
+  });
+
+  it.each([true, false])('conserva la identidad y envía hijos después del traslado (retiro primero: %s)', async (retiroPrimero) => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A, RANCH_B] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'MOVED-CHILD', 'pending');
+    await seedRanchAndAnimal(RANCH_B, ANIMAL_B, 'DEST-EXISTENTE');
+    const initial = (await db.cattle.get(ANIMAL_A))!;
+    const origin = OutboxRepository.createOperationRecord({
+      entidad: 'cattle', idEntidad: ANIMAL_A, idRancho: RANCH_A, tipoOperacion: 'CREATE',
+      versionBase: null, payload: { idAnimal: ANIMAL_A, idRancho: RANCH_A, arete: initial.arete }
+    });
+    await db.outbox.put({ ...origin, estado: 'unknown_result' });
+    const pull = (ranchId: string, version: number, withdrawn: boolean) => SyncPullEngine.applyBatchAtomically({
+      entidad: 'cattle', ranchId, response: {
+        entidad: 'cattle', siguienteCursorOpaco: crypto.randomUUID(), hayMasPaginas: false,
+        cambios: [{
+          remoteId: ANIMAL_A, actualizadoEnServidor: initial.createdAt,
+          operacion: withdrawn ? 'DELETE' : 'UPSERT', versionServidor: version,
+          retiradoDelRancho: withdrawn, eliminado: withdrawn,
+          datos: { ...initial, ranchId }
+        }]
+      }
+    });
+    if (retiroPrimero) await pull(RANCH_A, 2, true);
+    await pull(RANCH_B, 2, false);
+    if (!retiroPrimero) await pull(RANCH_A, 2, true);
+    await CattleRepository.upsertFromServer([{ ...initial, remoteId: ANIMAL_A, serverVersion: 1, syncStatus: 'synced' }]);
+    expect(await db.cattle.get(ANIMAL_A)).toMatchObject({ id: ANIMAL_A, ranchId: RANCH_B, serverVersion: 2 });
+
+    const weighing = await WeighingRepository.executeOutboxTransaction({
+      cattleId: ANIMAL_A, ranchId: RANCH_B, fecha: initial.createdAt, peso: 430, origenPesaje: 'manual'
+    }, 'CREATE', { idAnimal: ANIMAL_A, idRancho: RANCH_B, pesoRealKg: 430, fecha: initial.createdAt });
+    const photo = await PhotoCaptureService.savePhoto({
+      tipo: 'FotoPerfil', cattleId: ANIMAL_A, expectedRanchId: RANCH_B, deferUpload: true,
+      blob: new Blob([PNG_BYTES_1], { type: 'image/png' })
+    });
+    const push = vi.spyOn(SyncHttpClient, 'sendOperation').mockImplementation(async (dto) => ({
+      idOperacion: dto.idOperacion, entidad: dto.entidad, idEntidad: dto.idEntidad,
+      remoteId: dto.idEntidad, versionServidor: 1, resultado: 'ACCEPTED'
+    }));
+    mockCompletedPull();
+    const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(async (form) => {
+      expect(form.get('idRancho')).toBe(RANCH_B);
+      return makeServerDto({
+        idArchivo: String(form.get('idArchivo')), idRancho: RANCH_B, idAnimal: ANIMAL_A,
+        fechaSeleccionPerfil: String(form.get('fechaSeleccionPerfil'))
+      });
+    });
+    vi.spyOn(mediaApi, 'list').mockResolvedValue([]);
+    await SyncEngine.sync();
+    await SyncEngine.sync();
+    expect(push).toHaveBeenCalledOnce();
+    expect(push.mock.calls[0][0]).toMatchObject({ idEntidad: weighing.id, ranchId: RANCH_B });
+    expect(upload).toHaveBeenCalledOnce();
+    expect(await db.media.get(photo.photo.id)).toMatchObject({ ranchId: RANCH_B, estadoArchivo: 'subido' });
+    expect(await db.outbox.get(origin.idOperacion)).toMatchObject({
+      estado: 'failed', retiroDeRancho: true, requiereIntervencion: true, payload: origin.payload
+    });
+
+    await pull(RANCH_B, 3, true);
+    await CattleRepository.upsertFromServer([{ ...initial, ranchId: RANCH_B, remoteId: ANIMAL_A, serverVersion: 2, syncStatus: 'synced' }]);
+    expect(await db.cattle.get(ANIMAL_A)).toBeUndefined();
+    await pull(RANCH_A, 3, false);
+    expect(await db.cattle.get(ANIMAL_A)).toMatchObject({ id: ANIMAL_A, ranchId: RANCH_A, serverVersion: 3 });
   });
 
   it('recupera una foto histórica rechazada cuando el UUID del animal se conservó como relación', async () => {
@@ -208,10 +296,10 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'RECUPERA-FOTO');
     const { media } = await MediaRepository.saveCapture({
       fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
-      tipo: 'FotoPerfil', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+      tipo: 'FotoPerfil', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A, ranchId: RANCH_A
     });
     await db.media.update(media.id, {
-      cattleId: undefined,
+      cattleId: undefined, ranchId: undefined,
       estadoArchivo: 'error_subida',
       ultimoErrorSubida: 'Debes indicar el animal o rancho al que pertenece la fotografía.',
       errorSubidaPermanente: true,
@@ -238,7 +326,7 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'FOTO-COMPARTIDA');
     const { media } = await MediaRepository.saveCapture({
       fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
-      tipo: 'BoviScaleVision', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+      tipo: 'BoviScaleVision', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A, ranchId: RANCH_A
     });
     const started = deferred<void>();
     const receipt = deferred<ReturnType<typeof makeServerDto>>();
@@ -816,10 +904,11 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
       if (url.includes(`/media/archivos/${remoteId}/contenido`)) {
         const headers = new Headers(init?.headers);
         contentDownloadHeaders.push(headers.get('Authorization'));
-        return new Response(PNG_BYTES_1, {
-          status: 200,
-          headers: { 'Content-Type': 'image/png' }
+        const response = new Response(PNG_BYTES_1, { headers: { 'Content-Type': 'image/png' } });
+        Object.defineProperty(response, 'blob', {
+          value: async () => new NodeBlob([PNG_BYTES_1], { type: 'image/png' })
         });
+        return response;
       }
       if (url.includes('/media/archivos')) {
         return new Response(JSON.stringify([remoteDto]), {
@@ -869,6 +958,9 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
       expect(img?.getAttribute('loading')).toBe('lazy');
     });
 
+    await vi.waitFor(async () => {
+      expect((await db.media.get(remoteId))?.blobData?.size).toBe(PNG_BYTES_1.byteLength);
+    });
     expect(contentDownloadHeaders).toEqual(['Bearer jwt-device-2']);
     expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
 

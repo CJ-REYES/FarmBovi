@@ -1,5 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
+import { DatabaseManager } from '../../lib/database/db';
+import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import { apiFetchBlob, hasActiveAuthSession, resolveMediaUrl } from '../../lib/api';
 
 interface BlobImageProps {
@@ -56,11 +58,8 @@ function BlobImageComponent({
   }, [localObjectUrl]);
 
   const resolvedRemoteUrl = !blob ? resolveMediaUrl(remoteUrl) : null;
-  const needsAuthorizedFetch = Boolean(
-    resolvedRemoteUrl &&
-      isProtectedMediaContentUrl(resolvedRemoteUrl) &&
-      hasActiveAuthSession()
-  );
+  const isProtected = Boolean(resolvedRemoteUrl && isProtectedMediaContentUrl(resolvedRemoteUrl));
+  const needsAuthorizedFetch = isProtected && hasActiveAuthSession();
 
   // Observar visibilidad solo cuando se requiere descarga remota autorizada
   useEffect(() => {
@@ -93,6 +92,7 @@ function BlobImageComponent({
       return;
     }
 
+    const isCurrent = DatabaseManager.captureContext();
     const controller = new AbortController();
     let createdUrl: string | null = null;
     let active = true;
@@ -100,7 +100,10 @@ function BlobImageComponent({
     void (async () => {
       try {
         const fetchedBlob = await apiFetchBlob(resolvedRemoteUrl, { headers: { Accept: 'image/*' }, signal: controller.signal });
-        if (!active || fetchedBlob.size === 0) return;
+        if (!active || !isCurrent() || fetchedBlob.size === 0) return;
+        const mediaId = /\/api\/media\/archivos\/([^/]+)\/contenido(?:$|\?)/i.exec(resolvedRemoteUrl)?.[1];
+        if (mediaId) await MediaRepository.storeDownloadedPhoto(mediaId, fetchedBlob).catch(() => undefined);
+        if (!active || !isCurrent()) return;
         if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
           createdUrl = URL.createObjectURL(fetchedBlob);
           setRemoteBlobState({
@@ -133,7 +136,7 @@ function BlobImageComponent({
     remoteBlobState && remoteBlobState.url === resolvedRemoteUrl ? remoteBlobState : null;
 
   const resolvedSrc =
-    localObjectUrl || (needsAuthorizedFetch ? activeRemoteState?.objectUrl ?? null : resolvedRemoteUrl);
+    localObjectUrl || (isProtected ? activeRemoteState?.objectUrl ?? null : resolvedRemoteUrl);
 
   const loadFailed =
     Boolean(activeRemoteState?.failed) ||
@@ -142,7 +145,7 @@ function BlobImageComponent({
 
   if (!resolvedSrc || loadFailed) {
     if (fallback !== undefined) {
-      return <>{fallback}</>;
+      return needsAuthorizedFetch && !isVisible ? <div ref={holderRef}>{fallback}</div> : <>{fallback}</>;
     }
     return (
       <div

@@ -136,6 +136,46 @@ public sealed class MediaController(
         return Ok(ToDto(item));
     }
 
+    [HttpPut("archivos/{id:guid}/seleccion-perfil")]
+    [EnableRateLimiting(ApiRateLimits.Media)]
+    [Authorize]
+    public async Task<ActionResult<ArchivoMultimediaDto>> SelectProfilePhoto(
+        Guid id, [FromBody] SeleccionarFotoPerfilDto selection, CancellationToken ct = default)
+    {
+        var userId = RanchAccessService.GetUserId(User);
+        if (userId is null) return this.UnauthorizedProblem();
+
+        var item = await VisibleMedia(userId.Value).AsTracking()
+            .FirstOrDefaultAsync(m => m.IdArchivo == id && m.EliminadoEn == null, ct);
+        if (item is null)
+            return this.ResourceUnavailable();
+        if (!await access.CanWriteAsync(userId.Value, item.IdRancho, ct))
+            return this.ForbiddenProblem("Tu rol en el rancho no tiene permisos para seleccionar la foto de perfil.");
+        if (item.Tipo != "FotoPerfil" || item.IdAnimal is null || item.EntidadRelacionada != "cattle" ||
+            item.Estado != EstadosArchivoMultimedia.Disponible)
+            return this.ValidationError("Selecciona una foto de perfil disponible del bovino.", nameof(id));
+
+        var selectedAt = selection.FechaSeleccionPerfil.UtcDateTime;
+        if (selectedAt.Year < 2000)
+            return this.ValidationError("La fecha de selección no es válida.", nameof(selection.FechaSeleccionPerfil));
+
+        if (item.FechaSeleccionPerfil is null || item.FechaSeleccionPerfil < selectedAt)
+        {
+            item.FechaSeleccionPerfil = selectedAt;
+            item.VersionRegistro++;
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return this.ConflictProblem("La fotografía cambió durante la selección. Reintenta la misma operación.");
+            }
+        }
+
+        return Ok(ToDto(item));
+    }
+
     /// <summary>
     /// Descarga/transmite de forma autorizada el contenido binario de una fotografía privada de animal/rancho.
     /// Exige JWT válido (header Bearer o cookie HttpOnly) y membresía activa en el rancho propietario.
@@ -290,6 +330,10 @@ public sealed class MediaController(
             return await ConfirmPendingDeletionAsync(form, userId.Value, mediaId, resolvedRanchId,
                 resolvedAnimalId, entityType, relatedId, tipoNormalizado, ct);
 
+        if (form.FechaSeleccionPerfil is { } selected &&
+            (selected.Year < 2000 || tipoNormalizado != "FotoPerfil" || resolvedAnimalId is null || entityType != "cattle"))
+            return this.ValidationError("La selección requiere una fecha válida y una foto de perfil del bovino.", nameof(form.FechaSeleccionPerfil));
+
         form.OrigenFechaCaptura = OptionalText(form.OrigenFechaCaptura)?.ToLowerInvariant();
         form.VistaCaptura = OptionalText(form.VistaCaptura);
         form.CondicionesCaptura = OptionalText(form.CondicionesCaptura);
@@ -389,6 +433,7 @@ public sealed class MediaController(
             RutaArchivo = stored.StorageLocation,
             Estado = EstadosArchivoMultimedia.Disponible,
             FechaCaptura = fechaCapturaUtc,
+            FechaSeleccionPerfil = form.FechaSeleccionPerfil?.UtcDateTime,
             OrigenFechaCaptura = form.OrigenFechaCaptura,
             VistaCaptura = form.VistaCaptura,
             CondicionesCaptura = form.CondicionesCaptura,
@@ -586,7 +631,8 @@ public sealed class MediaController(
             EliminadoEn: m.EliminadoEn,
             OrigenFechaCaptura: m.OrigenFechaCaptura,
             VistaCaptura: m.VistaCaptura,
-            CondicionesCaptura: m.CondicionesCaptura);
+            CondicionesCaptura: m.CondicionesCaptura,
+            FechaSeleccionPerfil: m.FechaSeleccionPerfil is { } selected ? DateTime.SpecifyKind(selected, DateTimeKind.Utc) : null);
     }
 
     private static string NormalizeTipo(string raw) =>

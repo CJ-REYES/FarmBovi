@@ -614,6 +614,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
   });
 
   it('entorno PWA instalada (standalone) usa Bearer + credentials: include y nunca guarda JWT en localStorage', async () => {
+    DatabaseManager.resetToDefaultDatabase();
     expect(getApiCredentialsMode()).toBe('include');
 
     const pwaJwt = buildUnsignedTestJwt(3600);

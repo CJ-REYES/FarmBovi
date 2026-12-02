@@ -254,7 +254,7 @@ export const SyncEngine = {
                 (mediaSummary &&
                   (mediaSummary.uploadedCount > 0 ||
                     mediaSummary.deletedCount > 0 ||
-                    mediaSummary.pulledCount > 0))
+                    mediaSummary.pulledCount > 0 || (mediaSummary.profileSelections ?? 0) > 0))
             );
 
             return {
