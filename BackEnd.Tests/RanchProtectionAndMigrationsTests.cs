@@ -448,7 +448,8 @@ public sealed class RanchProtectionAndMigrationsTests : IAsyncLifetime
                 "ProtectAppliedAnimalMovements",
                 "ReservePurgedAnimalEarTags",
                 "SeparateBoviScaleWeights",
-                "SeparatePasturesFromLots"
+                "SeparatePasturesFromLots",
+                "TrackCattleProfileSelection"
             ],
             migrationTypes);
 

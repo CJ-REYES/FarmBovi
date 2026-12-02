@@ -27,6 +27,7 @@ import {
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../../lib/database/schema';
 import { BoviScaleAnalysisService, type PendingBoviScaleRequest } from '../../services/boviscale-analysis.service';
+import { MediaSyncEngine } from '../../services/sync/media-sync.engine';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 import {
@@ -296,58 +297,52 @@ export default function BoviScalePage() {
     };
   }, [pendingCapture]);
 
-  const loadGallery = useCallback(async (filterCattleId: string) => {
-    setLoadingGallery(true);
+  const galleryRead = useRef(0);
+  const loadGallery = useCallback(async (filterCattleId: string, showLoading = true) => {
+    const read = ++galleryRead.current;
+    if (showLoading) setLoadingGallery(true);
     setGalleryError(null);
     try {
       const result = await PhotoCaptureService.listPhotos({
-        tipo: 'BoviScaleVision',
+        tipo: 'BoviScaleVision', preferRemote: false,
         cattleId: filterCattleId !== 'todos' ? filterCattleId : undefined
       });
+      if (read !== galleryRead.current) return;
       setPhotos(result.photos);
       setAnimals(result.animals);
       setStorage(result.storage);
     } catch (err) {
+      if (read !== galleryRead.current) return;
       setGalleryError(
         err instanceof Error
           ? err.message
           : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
       );
     } finally {
-      setLoadingGallery(false);
+      if (read === galleryRead.current) setLoadingGallery(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     void (async () => {
-      try {
-        const result = await PhotoCaptureService.listPhotos({
-          tipo: 'BoviScaleVision',
-          cattleId: galleryAnimalFilter !== 'todos' ? galleryAnimalFilter : undefined
-        });
-        if (!active) return;
-        setPhotos(result.photos);
-        setAnimals(result.animals);
-        setStorage(result.storage);
-        setGalleryError(null);
-      } catch (err) {
-        if (!active) return;
-        setGalleryError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
-        );
-      } finally {
-        if (active) {
-          setLoadingGallery(false);
-        }
-      }
-    })();
+      await loadGallery(galleryAnimalFilter, false);
+      if (!active) return;
+      const pulled = await MediaSyncEngine.pullRemoteMedia({
+        cattleId: galleryAnimalFilter === 'todos' ? undefined : galleryAnimalFilter
+      });
+      if (active && pulled > 0) await loadGallery(galleryAnimalFilter, false);
+    })().catch(() => undefined);
+
+    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['media', 'cattle'], () => {
+      void loadGallery(galleryAnimalFilter, false);
+    });
     return () => {
       active = false;
+      galleryRead.current++;
+      unsubscribe();
     };
-  }, [galleryAnimalFilter]);
+  }, [galleryAnimalFilter, loadGallery]);
 
   useEffect(() => {
     void PermissionsManagerService.refreshPassiveStates().then((snap) => {

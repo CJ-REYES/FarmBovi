@@ -325,9 +325,10 @@ export const PhotoCaptureService = {
     };
   },
 
-  async listPhotos(options?: { cattleId?: string; tipo?: AnimalPhotoType }): Promise<LoadPhotosResult> {
+  async listPhotos(options?: { cattleId?: string; tipo?: AnimalPhotoType; preferRemote?: boolean }): Promise<LoadPhotosResult> {
     const isCurrent = DatabaseManager.captureContext();
-    if (typeof navigator !== 'undefined' && navigator.onLine && hasActiveAuthSession()) {
+    const preferRemote = options?.preferRemote !== false;
+    if (preferRemote && typeof navigator !== 'undefined' && navigator.onLine && hasActiveAuthSession()) {
       await MediaSyncEngine.pullRemoteMedia({ cattleId: options?.cattleId });
       if (!isCurrent()) throw new LocalDatabaseLockedError();
     }
@@ -337,7 +338,7 @@ export const PhotoCaptureService = {
       options?.cattleId
         ? MediaRepository.getAllActive({ cattleId: options.cattleId, tipo: options.tipo })
         : Promise.resolve(null),
-      this.loadAnimals(true)
+      this.loadAnimals(preferRemote)
     ]);
 
     const storage = await this.getStorageSummary(allActive);
