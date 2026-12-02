@@ -38,6 +38,12 @@ const PNG_BYTES_1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x
 const PNG_BYTES_2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x03, 0x04]);
 const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 
+function photoBlob(bytes: Uint8Array<ArrayBuffer>): Blob {
+  return Object.defineProperty(new Blob([bytes], { type: 'image/png' }), 'arrayBuffer', {
+    value: () => new NodeBlob([bytes]).arrayBuffer()
+  });
+}
+
 function setOnline(online: boolean): void {
   Object.defineProperty(window.navigator, 'onLine', {
     configurable: true,
@@ -345,6 +351,128 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
       raw.close();
       await raw.delete();
     }
+  });
+
+  it.each([
+    { vínculo: 'UUID remoto', historical: true, confirmed: true },
+    { vínculo: 'UUID local', historical: false, confirmed: true },
+    { vínculo: 'UUID remoto con CREATE pendiente', historical: true, confirmed: false }
+  ])('reactiva offline una foto con $vínculo sin duplicar el archivo cifrado', async ({ historical, confirmed }) => {
+    const accountId = crypto.randomUUID();
+    const key = await generateAccountDataKey();
+    const installed = DatabaseManager.activateForUser(accountId, key);
+    const raw = new FarmBoviLocalDB(installed.name);
+    const saveProfile = (bytes: Uint8Array<ArrayBuffer>, nombreArchivo: string) => PhotoCaptureService.savePhoto({
+      blob: photoBlob(bytes),
+      cattleId: ANIMAL_A, expectedRanchId: RANCH_A, tipo: 'FotoPerfil', nombreArchivo, deferUpload: true
+    });
+    try {
+      await installed.protectExistingRows();
+      seedSession({ userId: accountId, ranchIds: [RANCH_A] });
+      const remoteAnimalId = crypto.randomUUID();
+      await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'PERFIL-HISTÓRICO');
+      await db.cattle.update(ANIMAL_A, { remoteId: remoteAnimalId });
+
+      const a = await saveProfile(PNG_BYTES_1, 'a.png');
+      const original = (await db.media.get(a.photo.id))!;
+      if (historical) await db.media.update(original.id, { cattleId: remoteAnimalId, idEntidadRelacionada: remoteAnimalId });
+      if (confirmed) {
+        await db.media.update(original.id, {
+          remoteId: original.id, estadoArchivo: 'subido', syncStatus: 'synced', serverVersion: 2,
+          fechaSeleccionPerfilRemota: original.fechaSeleccionPerfil
+        });
+        await db.outbox.update(original.idOperacionSubida!, { estado: 'confirmed' });
+      }
+      const originalUpload = await db.outbox.get(original.idOperacionSubida!);
+      expect(originalUpload).toMatchObject({ tipoOperacion: 'CREATE', estado: confirmed ? 'confirmed' : 'pending' });
+      expect(await raw.media.get(original.id)).toMatchObject({
+        _ganabiviEncrypted: { attachment: expect.anything() }
+      });
+      const b = await saveProfile(PNG_BYTES_2, 'b.png');
+      expect((await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_A])).get(ANIMAL_A)?.id).toBe(b.photo.id);
+
+      setOnline(false);
+      const selection = await saveProfile(PNG_BYTES_1, 'a-repetida.png');
+      expect(await db.media.count()).toBe(2);
+      expect(selection).toMatchObject({ duplicated: true, synced: false, photo: { id: original.id } });
+      const selected = (await db.media.get(original.id))!;
+      expect(selected).toMatchObject({ fechaCaptura: original.fechaCaptura, nombreArchivo: original.nombreArchivo });
+      expect(Array.from(new Uint8Array(await readLocalBlobBytes(selected.blobData!)))).toEqual(Array.from(PNG_BYTES_1));
+      expect(selected.fechaSeleccionPerfil! > original.fechaSeleccionPerfil!).toBe(true);
+      const operations = await db.outbox.where('idEntidad').equals(original.id).toArray();
+      expect(operations).toHaveLength(2);
+      expect(operations).toEqual(expect.arrayContaining([
+        originalUpload,
+        expect.objectContaining({
+          tipoOperacion: 'UPDATE', estado: 'pending', idRancho: RANCH_A, versionBase: confirmed ? 2 : null,
+          payload: { fechaSeleccionPerfil: selected.fechaSeleccionPerfil }
+        })
+      ]));
+      const repeated = await saveProfile(PNG_BYTES_1, 'a-confirmada-otra-vez.png');
+      expect(repeated).toMatchObject({ duplicated: true, photo: { id: original.id } });
+      expect(await db.outbox.filter((op) => op.tipoOperacion === 'UPDATE').count()).toBe(1);
+
+      DatabaseManager.lockActiveDatabase();
+      await DatabaseManager.activateForUser(accountId, key).protectExistingRows();
+      expect((await loadAnimalPhotos(ANIMAL_A, RANCH_A)).photos).toHaveLength(2);
+      expect((await MediaRepository.getProfilePhotosByCattleIds([ANIMAL_A])).get(ANIMAL_A)?.id).toBe(original.id);
+      const repeatedAfterUnlock = await saveProfile(PNG_BYTES_1, 'a-confirmada-al-reabrir.png');
+      expect(repeatedAfterUnlock).toMatchObject({ duplicated: true, photo: { id: original.id } });
+      expect(await db.outbox.where('idEntidad').equals(original.id).toArray()).toEqual(operations);
+
+      setOnline(true);
+      const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(async (form) => makeServerDto({
+        idArchivo: String(form.get('idArchivo')), idAnimal: remoteAnimalId,
+        fechaSeleccionPerfil: String(form.get('fechaSeleccionPerfil'))
+      }));
+      const select = vi.spyOn(mediaApi, 'selectProfilePhoto').mockImplementation(async (idArchivo, fechaSeleccionPerfil) =>
+        makeServerDto({ idArchivo, idAnimal: remoteAnimalId, fechaSeleccionPerfil }));
+      await MediaSyncEngine.syncPendingMedia({ skipPull: true });
+      expect(upload.mock.calls.map(([form]) => form.get('idArchivo')).sort()).toEqual(
+        (confirmed ? [b.photo.id] : [b.photo.id, original.id]).sort()
+      );
+      expect(select).toHaveBeenCalledExactlyOnceWith(original.id, selected.fechaSeleccionPerfil);
+      expect((await db.outbox.where('idEntidad').equals(original.id).toArray()).map((op) => op.estado))
+        .toEqual(['confirmed', 'confirmed']);
+    } finally {
+      DatabaseManager.resetToDefaultDatabase();
+      raw.close();
+      await raw.delete();
+    }
+  });
+
+  it('excluye perfiles ajenos o retirados y conserva la deduplicación documentada de BoviScale', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A, RANCH_B] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'PERFIL-A');
+    await seedRanchAndAnimal(RANCH_B, ANIMAL_B, 'PERFIL-B');
+    const remoteAnimalId = crypto.randomUUID();
+    await db.cattle.update(ANIMAL_A, { remoteId: remoteAnimalId });
+    setOnline(false);
+    const evidence = {
+      blob: photoBlob(PNG_BYTES_1), cattleId: ANIMAL_A, tipo: 'BoviScaleVision' as const, vistaCaptura: 'Lateral'
+    };
+    const first = await PhotoCaptureService.savePhoto(evidence);
+    const source = (await db.media.get(first.photo.id))!;
+    const historical = {
+      ...source, tipo: 'FotoPerfil' as const, cattleId: remoteAnimalId, idEntidadRelacionada: remoteAnimalId
+    };
+    await db.media.bulkPut([
+      { ...historical, id: crypto.randomUUID(), ranchId: RANCH_B },
+      { ...historical, id: crypto.randomUUID(), idEntidadRelacionada: ANIMAL_B },
+      { ...historical, id: crypto.randomUUID(), deletedAt: new Date().toISOString() },
+      { ...historical, id: crypto.randomUUID(), scopeRemoved: true }
+    ]);
+
+    const profile = await PhotoCaptureService.savePhoto({ ...evidence, tipo: 'FotoPerfil' });
+    expect(profile.duplicated).toBeUndefined();
+    expect(await MediaRepository.getAllActive({ cattleId: ANIMAL_A, tipo: 'FotoPerfil' })).toEqual([
+      expect.objectContaining({ id: profile.photo.id, ranchId: RANCH_A })
+    ]);
+    expect(await PhotoCaptureService.savePhoto(evidence)).toMatchObject({ duplicated: true, photo: { id: first.photo.id } });
+    const otherView = await PhotoCaptureService.savePhoto({ ...evidence, vistaCaptura: 'Posterior' });
+    expect(otherView.duplicated).toBeUndefined();
+    expect(otherView.photo.id).not.toBe(first.photo.id);
+    expect(await db.outbox.count()).toBe(3);
   });
 
   it('envía ambos vínculos con el UUID remoto y guarda el recibo con el UUID local', async () => {

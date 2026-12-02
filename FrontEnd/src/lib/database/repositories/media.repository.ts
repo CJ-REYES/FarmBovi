@@ -45,8 +45,7 @@ function requireMediaWritePermission(ranchId?: string): void {
   }
 }
 
-async function stampProfileSelection(media: LocalMedia, photos: LocalMedia[], now: string, created = false): Promise<LocalMedia> {
-  const previous = photos.sort(compareProfilePhotos)[0];
+async function stampProfileSelection(media: LocalMedia, previous: LocalMedia | undefined, now: string, created = false): Promise<LocalMedia> {
   if (previous?.id === media.id) return media;
 
   const previousTime = Date.parse(previous?.fechaSeleccionPerfil ?? '') || 0;
@@ -81,6 +80,7 @@ async function computeBlobSha256(blob: Blob): Promise<string | null> {
   }
 }
 
+// La lectura del bovino y las fotos comparte la transacción de su llamador.
 async function readMediaForCattle(
   cattleIds: string[],
   tipo?: LocalMedia['tipo'],
@@ -90,41 +90,44 @@ async function readMediaForCattle(
   const ids = [...requestedIds];
   if (ids.length === 0) return [];
 
-  return db.transaction('r', [db.cattle, db.media], async () => {
-    const animals = await db.cattle.bulkGet(ids);
-    const scopes = new Map<string, { id: string; ranchId?: string }>();
-    for (const [index, id] of ids.entries()) {
-      const animal = animals[index];
-      const requestedRanch = ranchByCattleId?.get(id);
-      if (animal?.scopeRemoved || (requestedRanch && animal?.ranchId && requestedRanch !== animal.ranchId)) continue;
-      scopes.set(id, { id, ranchId: animal?.ranchId ?? requestedRanch });
+  const animals = await db.cattle.bulkGet(ids);
+  const scopes = new Map<string, { id: string; ranchId?: string; remoteId?: string }>();
+  for (const [index, id] of ids.entries()) {
+    const animal = animals[index];
+    const requestedRanch = ranchByCattleId?.get(id);
+    if (animal?.deletedAt || animal?.scopeRemoved || (requestedRanch && animal?.ranchId && requestedRanch !== animal.ranchId)) continue;
+    scopes.set(id, { id, ranchId: animal?.ranchId ?? requestedRanch });
+  }
+
+  // Las versiones anteriores podían indexar la foto con el UUID remoto.
+  for (const animal of animals) {
+    if (!animal || typeof animal.remoteId !== 'string') continue;
+    const scope = scopes.get(animal.id);
+    if (scope?.ranchId && !scopes.has(animal.remoteId) && !requestedIds.has(animal.remoteId)) {
+      scope.remoteId = animal.remoteId;
+      scopes.set(animal.remoteId, scope);
     }
+  }
+  if (scopes.size === 0) return [];
 
-    // Las versiones anteriores podían indexar la foto con el UUID remoto.
-    for (const animal of animals) {
-      if (!animal || typeof animal.remoteId !== 'string') continue;
-      const scope = scopes.get(animal.id);
-      if (scope?.ranchId && !scopes.has(animal.remoteId) && !requestedIds.has(animal.remoteId)) {
-        scopes.set(animal.remoteId, scope);
-      }
-    }
-    if (scopes.size === 0) return [];
+  const rows = await db.media.where('cattleId').anyOf([...scopes.keys()])
+    .filter((row) => !row.deletedAt && !row.scopeRemoved && (!tipo || row.tipo === tipo)).toArray();
 
-    const rows = await db.media.where('cattleId').anyOf([...scopes.keys()])
-      .filter((row) => !row.deletedAt && !row.scopeRemoved && (!tipo || row.tipo === tipo)).toArray();
-
-    return rows.flatMap((row) => {
-      const scope = row.cattleId && scopes.get(row.cattleId);
-      if (!scope || (scope.ranchId && row.ranchId && row.ranchId !== scope.ranchId)) return [];
-      if (row.cattleId === scope.id) return [row];
-      // Un alias remoto solo acredita la relación si el archivo pertenece al rancho del bovino.
-      if (row.ranchId !== scope.ranchId) return [];
-      return [{
-        ...row,
-        cattleId: scope.id,
-        idEntidadRelacionada: row.entidadRelacionada === 'cattle' ? scope.id : row.idEntidadRelacionada
-      }];
-    });
+  return rows.flatMap((row) => {
+    const scope = row.cattleId && scopes.get(row.cattleId);
+    if (!scope || (scope.ranchId && row.ranchId && row.ranchId !== scope.ranchId)) return [];
+    // Un alias remoto solo acredita la relación si el archivo pertenece al rancho del bovino.
+    const verifiedAlias = row.ranchId === scope.ranchId ? scope.remoteId : undefined;
+    if (row.cattleId !== scope.id && row.cattleId !== verifiedAlias) return [];
+    const relatedId = row.entidadRelacionada === 'cattle' ? row.idEntidadRelacionada : undefined;
+    if (row.tipo === 'FotoPerfil' && relatedId && relatedId !== scope.id && relatedId !== verifiedAlias) return [];
+    const normalizeRelation = verifiedAlias && relatedId === verifiedAlias;
+    if (row.cattleId === scope.id && !normalizeRelation) return [row];
+    return [{
+      ...row,
+      cattleId: scope.id,
+      idEntidadRelacionada: normalizeRelation ? scope.id : row.idEntidadRelacionada
+    }];
   });
 }
 
@@ -136,8 +139,9 @@ export const MediaRepository = {
   }> {
     const isCurrent = DatabaseManager.captureContext();
     requireMediaWritePermission(options.ranchId);
+    const isProfile = options.tipo === 'FotoPerfil';
     const checkCattleScope = options.requireActiveCattle || (
-      Boolean(DatabaseManager.getActiveUserId() || readAuthSessionContext()) && options.tipo === 'FotoPerfil' &&
+      Boolean(DatabaseManager.getActiveUserId() || readAuthSessionContext()) && isProfile &&
       Boolean(options.cattleId || options.idEntidadRelacionada)
     );
     const MAX_SIZE_BYTES = PHOTO_CAPTURE_LIMITS.maxSizeBytes;
@@ -180,7 +184,7 @@ export const MediaRepository = {
     try {
       return await db.transaction(
         'rw',
-        checkCattleScope
+        checkCattleScope || isProfile
           ? [db.media, db.weighingAnalysisJobs, db.outbox, db.cattle]
           : [db.media, db.weighingAnalysisJobs, db.outbox],
         async () => {
@@ -203,10 +207,11 @@ export const MediaRepository = {
             throw new Error('La solicitud de análisis ya está vinculada a otra captura.');
           }
           if (replaceMediaId && !priorJob) throw new Error('La solicitud anterior ya no está disponible.');
-          const selectProfile = options.tipo === 'FotoPerfil' && options.requireActiveCattle;
-          const profiles = selectProfile && cattleUuid ? await db.media.where('cattleId').equals(cattleUuid)
-            .filter((item) => item.tipo === 'FotoPerfil' && !item.deletedAt && item.ranchId === options.ranchId)
-            .toArray() : [];
+          const selectProfile = isProfile && options.requireActiveCattle;
+          const profiles = isProfile && cattleUuid
+            ? (await readMediaForCattle([cattleUuid], 'FotoPerfil'))
+              .filter((item) => item.ranchId === options.ranchId).sort(compareProfilePhotos)
+            : undefined;
           const document = {
             fechaCaptura: captureInstant?.toISOString() ?? now,
             origenFechaCaptura,
@@ -220,28 +225,25 @@ export const MediaRepository = {
 
           // Deduplicación: evitar guardar y encolar dos veces exactamente la misma fotografía para el mismo animal
           if (!preparedJobId && cattleUuid && checksumSha256) {
-            const existingForCattle = await db.media
-              .where('cattleId')
-              .equals(cattleUuid)
-              .filter(
-                (m) =>
-                  !m.deletedAt &&
-                  m.checksumSha256 === checksumSha256 &&
-                  m.tipo === options.tipo &&
-                  m.ranchId === options.ranchId &&
-                  m.entidadRelacionada === (options.entidadRelacionada || 'cattle') &&
-                  m.idEntidadRelacionada === relatedId &&
-                  (m.vistaCaptura ?? null) === vistaCaptura &&
-                  (m.condicionesCaptura ?? null) === condicionesCaptura &&
-                  (selectProfile || !captureInstant || (m.fechaCaptura === document.fechaCaptura && m.origenFechaCaptura === origenFechaCaptura))
-              )
-              .first();
+            const matchesCapture = (m: LocalMedia) =>
+              !m.deletedAt &&
+              m.checksumSha256 === checksumSha256 &&
+              m.tipo === options.tipo &&
+              m.ranchId === options.ranchId &&
+              m.entidadRelacionada === (options.entidadRelacionada || 'cattle') &&
+              m.idEntidadRelacionada === relatedId &&
+              (m.vistaCaptura ?? null) === vistaCaptura &&
+              (m.condicionesCaptura ?? null) === condicionesCaptura &&
+              (selectProfile || !captureInstant || (m.fechaCaptura === document.fechaCaptura && m.origenFechaCaptura === origenFechaCaptura));
+            const existingForCattle = profiles
+              ? profiles.find(matchesCapture)
+              : await db.media.where('cattleId').equals(cattleUuid).filter(matchesCapture).first();
 
             if (existingForCattle) {
               const restored = existingForCattle.blobData ? existingForCattle : {
                 ...existingForCattle, blobData: options.fileOrBlob
               };
-              const selected = selectProfile ? await stampProfileSelection(restored, profiles, now) : restored;
+              const selected = selectProfile ? await stampProfileSelection(restored, profiles?.[0], now) : restored;
               if (selected !== existingForCattle) await db.media.put({ ...selected, updatedAt: now });
               return { media: selected, duplicated: true };
             }
@@ -309,7 +311,7 @@ export const MediaRepository = {
             deletedAt: null
           };
 
-          const selected = selectProfile ? await stampProfileSelection(mediaRecord, profiles, now, true) : mediaRecord;
+          const selected = selectProfile ? await stampProfileSelection(mediaRecord, profiles?.[0], now, true) : mediaRecord;
           await db.media.put(selected);
 
           let weighingJob: LocalWeighingAnalysisJob | undefined;
@@ -394,9 +396,10 @@ export const MediaRepository = {
   },
 
   async getAllActive(options?: { cattleId?: string; tipo?: LocalMedia['tipo'] }): Promise<LocalMedia[]> {
-    const rows = options?.cattleId
-      ? await readMediaForCattle([options.cattleId], options.tipo)
-      : await (options?.tipo ? db.media.where('tipo').equals(options.tipo) : db.media.toCollection())
+    const { cattleId, tipo } = options ?? {};
+    const rows = cattleId
+      ? await db.transaction('r', [db.cattle, db.media], () => readMediaForCattle([cattleId], tipo))
+      : await (tipo ? db.media.where('tipo').equals(tipo) : db.media.toCollection())
         .filter((row) => !row.deletedAt).toArray();
 
     return rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
@@ -420,7 +423,7 @@ export const MediaRepository = {
     }
 
     const rows = cattleIds
-      ? await readMediaForCattle(cattleIds, 'FotoPerfil', ranchByCattleId)
+      ? await db.transaction('r', [db.cattle, db.media], () => readMediaForCattle(cattleIds, 'FotoPerfil', ranchByCattleId))
       : await db.media
           .where('tipo')
           .equals('FotoPerfil')

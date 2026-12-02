@@ -1,4 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import type { LocalMedia } from '../src/lib/database/schema';
 import {
   E2E_API_URL,
   E2E_APP_URL,
@@ -28,6 +30,26 @@ async function createAnimal(request: APIRequestContext, account: ProvisionedUser
   });
   expect(created.status(), await created.text()).toBe(201);
   return { idAnimal, arete, initial: await created.json() };
+}
+
+async function prepareHistoricalProfile(page: Page, photoId: string, remoteAnimalId: string) {
+  const assets = new URL('../dist/assets/', import.meta.url);
+  const databaseChunk = readdirSync(assets).find((name) =>
+    name.endsWith('.js') && readFileSync(new URL(name, assets), 'utf8').includes('GanaBiviPrivateRows')
+  );
+  if (!databaseChunk) throw new Error('No se encontró el módulo de IndexedDB del artefacto de prueba.');
+  await page.evaluate(async ({ databaseChunk, photoId, remoteAnimalId }) => {
+    // Usar el escritor cifrado de la app. Los índices forman parte del cifrado autenticado.
+    const bundle = await import('/assets/' + databaseChunk);
+    const db = Object.values(bundle).find((value) =>
+      value && typeof value === 'object' && 'media' in value && 'outbox' in value
+    ) as {
+      media: { update(id: string, changes: Partial<LocalMedia>): Promise<number> };
+    } | undefined;
+    if (await db?.media.update(photoId, { cattleId: remoteAnimalId, idEntidadRelacionada: remoteAnimalId }) !== 1) {
+      throw new Error('No se pudo preparar el vínculo histórico de la foto.');
+    }
+  }, { databaseChunk, photoId, remoteAnimalId });
 }
 
 async function enrollPin(page: Page) {
@@ -425,12 +447,37 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
     expect(forbidden.status()).toBe(400);
   });
 
-  test('@responsive reactiva A después de B, conserva dos archivos y permite ver A offline en otro dispositivo', async ({ page, browser, context, request }) => {
+  test('@responsive reactiva A histórica después de B, conserva dos archivos y permite ver A offline en otro dispositivo', async ({ page, browser, context, request }) => {
     const account = await provisionIsolatedAccount(request, { prefix: 'profile-select' });
     const { idAnimal, arete } = await createAnimal(request, account);
-    const path = `/cattle/${idAnimal}`;
+    const localId = crypto.randomUUID();
+    const path = `/cattle/${localId}`;
     const headers = authHeaders(account);
+    await page.addInitScript(({ localId, idAnimal }) => {
+      const fromServer = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+        if (url.pathname === '/api/media/archivos' && init?.method === 'POST' && init.body instanceof FormData) {
+          const ids = JSON.parse(sessionStorage.getItem('auditProfileBinaryUploads') ?? '[]') as string[];
+          ids.push(String(init.body.get('idArchivo')));
+          sessionStorage.setItem('auditProfileBinaryUploads', JSON.stringify(ids));
+        }
+        // El Pull de este dispositivo conserva el UUID local que ya tenía el bovino.
+        if (url.pathname === '/api/animales' && (init?.method ?? 'GET') === 'GET') {
+          return new Response('[]', { headers: { 'Content-Type': 'application/json' } });
+        }
+        const response = await fromServer(input, init);
+        if (url.pathname !== '/api/sync/cambios' || url.searchParams.get('entidad') !== 'cattle' || !response.ok) return response;
+        const result = await response.json();
+        for (const change of result.cambios) {
+          if (change.remoteId === idAnimal) change.clientUuid = localId;
+        }
+        return new Response(JSON.stringify(result), { status: response.status, headers: { 'Content-Type': 'application/json' } });
+      };
+    }, { localId, idAnimal });
     await loginViaUi(page, account.correo, account.contrasena);
+    await expect.poll(async () => (await readUserIndexedDb(page, account.idUsuario)).cattle)
+      .toContainEqual(expect.objectContaining({ id: localId, remoteId: idAnimal }));
     await enrollPin(page);
     await page.goto(path);
     await expect(page.getByRole('heading', { level: 1, name: new RegExp(arete) })).toBeVisible();
@@ -452,31 +499,65 @@ test.describe('fotografía desde el expediente y BoviScale', () => {
     }
 
     const mediaUrl = `${E2E_API_URL}/api/media/archivos?idRancho=${account.idRancho}&idAnimal=${idAnimal}`;
-    const first = (await (await request.get(mediaUrl, { headers })).json())
-      .find((photo: { nombreArchivo: string }) => photo.nombreArchivo === 'a.png');
+    const before = await (await request.get(mediaUrl, { headers })).json() as Array<{
+      nombreArchivo: string; idArchivo: string; fechaCaptura: string; fechaSeleccionPerfil: string;
+    }>;
+    expect(before).toHaveLength(2);
+    const first = before.find((photo) => photo.nombreArchivo === 'a.png')!;
+    const second = before.find((photo) => photo.nombreArchivo === 'b.png')!;
     expect(first).toMatchObject({ fechaCaptura: expect.any(String) });
+    const binaryUploads = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('auditProfileBinaryUploads') ?? '[]'));
+    expect(await binaryUploads()).toEqual([first.idArchivo, second.idArchivo]);
+
     await setNetworkOnlineState(context, [page], false);
+    await prepareHistoricalProfile(page, first.idArchivo, idAnimal);
+    expect((await readUserIndexedDb(page, account.idUsuario)).media).toContainEqual(expect.objectContaining({
+      id: first.idArchivo, cattleId: idAnimal, ranchId: account.idRancho,
+      _ganabiviEncrypted: expect.objectContaining({ attachment: expect.anything() })
+    }));
     await file.setInputFiles({ name: 'a-otra-vez.png', buffer: png, mimeType: 'image/png' });
     await confirm.click();
     await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
     await expect(page.getByText('Guardada en este dispositivo · Pendiente de sincronizar', { exact: true })).toBeVisible();
+    const selected = await readUserIndexedDb(page, account.idUsuario);
+    expect(selected.media.map((row) => row.id).sort()).toEqual([first.idArchivo, second.idArchivo].sort());
+    const queued = selected.outbox.filter((op) => op.estado === 'pending');
+    expect(queued).toEqual([expect.objectContaining({
+      idOperacion: expect.any(String), entidad: 'media', idEntidad: first.idArchivo
+    })]);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await unlockPin(page);
     await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await page.getByRole('button', { name: 'Volver al inventario', exact: true }).click();
+    const thumbnail = page.getByRole('img', { name: `Foto de ${arete}`, exact: true }).first();
+    await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await page.getByRole('link', { name: `Ver expediente de ${arete}` }).click();
+    await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    const selectionResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/media/archivos/${first.idArchivo}/seleccion-perfil` &&
+      response.request().method() === 'PUT'
+    );
     await setNetworkOnlineState(context, [page], true);
+    expect((await selectionResponse).status()).toBe(200);
     await waitForZeroPendingOutbox(page, account.idUsuario, 25_000);
+    expect((await readUserIndexedDb(page, account.idUsuario)).outbox).toContainEqual(expect.objectContaining({
+      idOperacion: queued[0].idOperacion, estado: 'confirmed'
+    }));
+    expect(await binaryUploads()).toEqual([first.idArchivo, second.idArchivo]);
     const after = await (await request.get(mediaUrl, { headers })).json();
     expect(after).toHaveLength(2);
     expect(after).toContainEqual(expect.objectContaining({ idArchivo: first.idArchivo, fechaCaptura: first.fechaCaptura }));
     expect(after.find((row: { idArchivo: string }) => row.idArchivo === first.idArchivo).fechaSeleccionPerfil)
       .not.toBe(first.fechaSeleccionPerfil);
+    const content = await request.get(`${E2E_API_URL}/api/media/archivos/${first.idArchivo}/contenido`, { headers });
+    expect(await content.body()).toEqual(png);
 
     const device = await browser.newContext({ baseURL: page.url() });
     try {
       const other = await device.newPage();
       await loginViaUi(other, account.correo, account.contrasena);
       await enrollPin(other);
-      await other.goto(path);
+      await other.goto(`/cattle/${idAnimal}`);
       const otherPhoto = other.getByRole('img', { name: `Foto de perfil de ${arete}`, exact: true });
       await expect.poll(() => otherPhoto.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
       await expect.poll(() => other.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);

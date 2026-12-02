@@ -205,6 +205,8 @@ Un CREATE conservado para intervención tras un traslado lleva `retiroDeRancho`.
 
 Multimedia envía el UUID remoto del bovino en las consultas y en el vínculo de la subida. IndexedDB usa el UUID local en la ficha y el inventario. Si una foto histórica quedó indexada por el UUID remoto, la lectura offline lo resuelve con el bovino del mismo rancho y conserva el archivo y el registro original. Si Pull confirma el retiro, las operaciones de fotos del rancho anterior quedan en revisión con `retiroDeRancho`. El archivo cifrado, el UUID de la operación y su contenido siguen disponibles en el dispositivo.
 
+Al guardar una foto de perfil, se buscan duplicados por ambos UUID dentro de la misma transacción que aplica la selección y escribe en Outbox. Reactivar la misma foto conserva su ID, archivo y fecha de captura. Se encola únicamente la actualización de la selección y se reutiliza cualquier subida pendiente. Confirmar otra vez la foto activa conserva la selección y las operaciones existentes.
+
 ### Garantías transaccionales y migraciones
 
 - **Backend (.NET 10 / EF Core):** No requiere nueva migración SQL: `RegistroSyncServidor` ya tiene clave primaria `IdOperacion` y `CambioServidor` ya cuenta con columna indexada `IdOperacion` y FK a `RegistroSyncServidor`.
