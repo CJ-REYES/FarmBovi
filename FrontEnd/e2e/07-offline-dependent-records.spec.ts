@@ -93,7 +93,7 @@ for (const collision of [false, true]) {
     const detailPath = new URL(page.url()).pathname;
     const animalId = detailPath.split('/').at(-1);
 
-    await page.getByRole('link', { name: 'Añadir foto' }).click();
+    await page.getByRole('link', { name: 'Capturar', exact: true }).click();
     await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(arete);
     await page.locator('#boviscale-file-input').setInputFiles({ name: 'ingreso.png', mimeType: 'image/png', buffer: photo });
     await page.getByLabel(/Vista de la fotografía/).fill(photoView);
@@ -175,7 +175,7 @@ for (const collision of [false, true]) {
       await expect(reopened.getByText(feedingName).first()).toBeVisible();
       await expect(reopened.getByText(`${reminderText} · Pendiente`)).toBeVisible();
     }
-    await expect.poll(() => reopened.getByRole('img', { name: `Foto de perfil de ${arete}` })
+    await expect.poll(() => reopened.getByRole('img', { name: `Foto BoviScale de ${arete}` })
       .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
     const readOutbox = async () => (await readUserIndexedDb(reopened, account.idUsuario)).outbox;
     expect((await readOutbox()).map((op) => op.idOperacion).sort())
@@ -255,7 +255,7 @@ for (const collision of [false, true]) {
     const media = await request.get(`${E2E_API_URL}/api/media/archivos`, { headers: auth, params: { idAnimal: String(animalId) } });
     expect(media.status()).toBe(200);
     expect(await media.json()).toMatchObject([{
-      idArchivo: mediaId, idAnimal: animalId, estado: 'Disponible', origenFechaCaptura: 'registro',
+      idArchivo: mediaId, idAnimal: animalId, tipo: 'BoviScaleVision', estado: 'Disponible', origenFechaCaptura: 'registro',
       vistaCaptura: photoView, condicionesCaptura: photoConditions
     }]);
     expect(String(mediaId)).toMatch(/^[a-f0-9-]{36}$/);
@@ -286,6 +286,8 @@ for (const collision of [false, true]) {
       const otherPage = await otherDevice.newPage();
       await loginViaUi(otherPage, account.correo, account.contrasena);
       await triggerManualSyncUi(otherPage);
+      await expect.poll(async () => (await readUserIndexedDb(otherPage, account.idUsuario)).healthRecords)
+        .toContainEqual(expect.objectContaining({ id: operations.find((op) => op.entidad === 'healthRecords')?.idEntidad }));
       await otherPage.goto(detailPath);
       await expect(otherPage.getByText(savedArete, { exact: true }).first()).toBeVisible();
       await expect(otherPage.getByText(eventName).first()).toBeVisible();
@@ -294,10 +296,12 @@ for (const collision of [false, true]) {
         await expect(otherPage.getByText('Lote de seguimiento').first()).toBeVisible();
       }
       await expect(otherPage.getByText(/375\.5 kg/).first()).toBeVisible();
-      await expect.poll(() => otherPage.getByRole('img', { name: `Foto de perfil de ${savedArete}` })
+      const captureButton = otherPage.getByRole('button', { name: 'Ver foto BoviScale ingreso.png' });
+      await captureButton.scrollIntoViewIfNeeded();
+      await expect.poll(() => otherPage.getByRole('img', { name: `Foto BoviScale de ${savedArete}` })
         .evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
       await expect(otherPage.getByText(`${reminderText} · Pendiente`)).toBeVisible();
-      await otherPage.getByRole('button', { name: `Ampliar foto de perfil de ${savedArete}` }).click();
+      await captureButton.click();
       await expect(otherPage.getByText(`Vista · ${photoView}`)).toBeVisible();
       await expect(otherPage.getByText(`Condiciones · ${photoConditions}`)).toBeVisible();
     } finally {

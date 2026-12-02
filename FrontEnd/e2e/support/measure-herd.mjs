@@ -256,12 +256,11 @@ async function measureVolume(browser, socket, count, clientNumber, fixturePhoto)
       const queued = await inspectLocal(page, account.idUsuario, offlineId);
       assert.ok(queued.encryptedOperation && queued.operationStates.includes('pending'), 'Operación offline cifrada y pendiente');
     });
-    await page.getByRole('link', { name: 'Añadir foto' }).click();
-    await page.locator('#boviscale-file-input').setInputFiles({
+    await page.getByLabel('Seleccionar foto de perfil').setInputFiles({
       name: 'offline.jpg', mimeType: 'image/jpeg', buffer: fixturePhoto
     });
     measured.offlinePhotoMs = await timing(async () => {
-      await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
+      await page.getByRole('button', { name: 'Confirmar foto de perfil' }).click();
       await expect.poll(() => inspectLocal(page, account.idUsuario, offlineId)).toMatchObject({ encryptedPhoto: true });
     });
     measured.reconnectSyncMs = await timing(async () => {
