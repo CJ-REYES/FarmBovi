@@ -157,8 +157,9 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     const sendSpy = vi.spyOn(SyncHttpClient, 'sendOperation').mockImplementation(async (dto) => {
       sentOpIds.push(dto.idOperacion);
       if (sentOpIds.length === 1) {
-        // Simula pérdida repentina de red justo durante el vuelo de la petición HTTP
+        // Simula pérdida repentina de red justo durante el vuelo de la petición HTTP.
         setNavigatorOnline(false);
+        await SyncScheduler.checkConnectivity();
         return {
           idOperacion: dto.idOperacion,
           entidad: dto.entidad,
@@ -193,8 +194,18 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
       }))
     );
 
-    // Intento 1: se corta el internet a mitad del Push
-    const interruptedCycle = await SyncScheduler.triggerSync('manual');
+    // Un contexto sin Service Worker activo nunca resuelve ready.
+    const originalWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    const getRegistration = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: new Promise(() => undefined), getRegistration }
+    });
+    const interruptedCycle = await SyncScheduler.triggerSync('manual').finally(() => {
+      if (originalWorker) Object.defineProperty(navigator, 'serviceWorker', originalWorker);
+      else Reflect.deleteProperty(navigator, 'serviceWorker');
+    });
+    expect(getRegistration).toHaveBeenCalledOnce();
     expect(interruptedCycle?.push.status).toBe('offline');
     expect(interruptedCycle?.offlineInterrupted).toBe(true);
     expect(interruptedCycle?.allTasksCompleted).toBe(false);

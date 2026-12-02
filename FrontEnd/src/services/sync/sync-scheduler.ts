@@ -850,7 +850,10 @@ async function readCountsFromIndexedDb(): Promise<{
 async function tryRegisterProgressiveBackgroundSync(): Promise<void> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
-    const registration = await navigator.serviceWorker.ready;
+    // ready puede quedar pendiente indefinidamente, por ejemplo en una página
+    // sin Service Worker. La sincronización de primer plano debe poder continuar.
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration?.active) return;
     const syncManager = (
       registration as ServiceWorkerRegistration & {
         sync?: { register: (tag: string) => Promise<void> };
@@ -1360,7 +1363,7 @@ export const SyncScheduler = {
         void scheduleNextBackoffRetry(mySessionEpoch);
       }
     } else if (probe && current.totalPendingWork > 0) {
-      await tryRegisterProgressiveBackgroundSync();
+      void tryRegisterProgressiveBackgroundSync();
     }
   },
 
@@ -1379,7 +1382,7 @@ export const SyncScheduler = {
     )) {
       await this.triggerSync('app_resumed', probe);
     } else if (probe && !probe.isOnline && current.totalPendingWork > 0) {
-      await tryRegisterProgressiveBackgroundSync();
+      void tryRegisterProgressiveBackgroundSync();
     }
   },
 
@@ -1400,7 +1403,7 @@ export const SyncScheduler = {
     if (current.totalPendingWork === 0) return;
 
     if (!current.isOnline) {
-      await tryRegisterProgressiveBackgroundSync();
+      void tryRegisterProgressiveBackgroundSync();
       return;
     }
 
@@ -1488,7 +1491,7 @@ export const SyncScheduler = {
     if (mySessionEpoch !== sessionEpoch || !probe) return null;
     if (!probe.isOnline || !snapshot.isOnline) {
       await this.refreshState();
-      await tryRegisterProgressiveBackgroundSync();
+      void tryRegisterProgressiveBackgroundSync();
       return null;
     }
 
@@ -1718,7 +1721,7 @@ export const SyncScheduler = {
         queuedFollowUpTrigger = null;
       } else if (!snapshot.isOnline) {
         clearRetryTimer();
-        await tryRegisterProgressiveBackgroundSync();
+        void tryRegisterProgressiveBackgroundSync();
       } else {
         void scheduleNextBackoffRetry(mySessionEpoch);
       }
