@@ -76,7 +76,7 @@ jobs:
 
       - name: Upload Frontend test & coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-test-and-coverage-reports
           path: |
@@ -88,7 +88,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload PWA production build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-pwa-dist
           path: FrontEnd/dist
@@ -172,7 +172,7 @@ jobs:
 
       - name: Upload Backend MySQL test & coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backend-mysql-reports
           path: |
@@ -182,7 +182,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload Backend API publish artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backend-api-publish
           path: artifacts/backend-publish
@@ -252,7 +252,7 @@ jobs:
 
       - name: Upload Backend MariaDB test & coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backend-mariadb-reports
           path: artifacts/test-results/mariadb/**
@@ -362,7 +362,7 @@ jobs:
 
       - name: Upload migration test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ef-migrations-reports
           path: artifacts/test-results/migrations/**
@@ -433,7 +433,7 @@ jobs:
 
       - name: Upload Contract Validation reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: contract-validation-reports
           path: artifacts/test-results/contracts/**
@@ -512,7 +512,7 @@ jobs:
 
       - name: Upload Security & Dependency Audit reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-and-dependency-audit-reports
           path: artifacts/reports/**
@@ -561,7 +561,7 @@ jobs:
           E2E_BACKEND_DLL: ${{ github.workspace }}/artifacts/e2e-backend/FarmBovi.Api.dll
           PLAYWRIGHT_WEBKIT: "1"
         run: npm run test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: playwright-pwa-reports
