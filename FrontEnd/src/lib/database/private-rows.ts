@@ -90,6 +90,7 @@ async function unseal(
 }
 
 function protectCursor(
+  tableName: string,
   cursor: DBCoreCursor,
   decode: (row: Row | undefined) => Promise<Row | undefined>
 ): DBCoreCursor {
@@ -106,10 +107,36 @@ function protectCursor(
     stop: (result) => cursor.stop(result),
     fail: (error) => cursor.fail(error),
     start: (onNext) => cursor.start(() => {
-      Dexie.waitFor(decode(cursor.value)).then((row) => {
+      const store = (cursor.trans as IDBTransaction).objectStore(tableName);
+      let decrypted = false;
+      let failed = false;
+
+      // Las siguientes iteraciones pueden llegar fuera del contexto de Dexie.
+      // WebKit exige avanzar el cursor desde un evento de la transacción nativa.
+      Dexie.Promise.resolve(decode(cursor.value)).timeout(60_000).then((row) => {
         value = row;
-        onNext();
-      }).catch((error: Error) => cursor.fail(error));
+        decrypted = true;
+      }, (error: Error) => {
+        failed = true;
+        cursor.fail(error);
+      });
+
+      const resumeWhenDecrypted = () => {
+        if (failed) return;
+        try {
+          if (decrypted) {
+            onNext();
+            return;
+          }
+
+          const pending = store.getKey(Dexie.minKey);
+          pending.onsuccess = resumeWhenDecrypted;
+          pending.onerror = () => cursor.fail(pending.error ?? new Error('Falló la lectura local.'));
+        } catch (error) {
+          cursor.fail(error as Error);
+        }
+      };
+      resumeWhenDecrypted();
     }),
     next: () => {
       let skip = true;
@@ -166,7 +193,7 @@ export function installPrivateRows(db: Dexie, userId: string, requireKey: () => 
             },
             openCursor(request) {
               return table.openCursor(request).then((cursor) =>
-                cursor && request.values ? protectCursor(cursor, decode) : cursor
+                cursor && request.values ? protectCursor(name, cursor, decode) : cursor
               );
             }
           };

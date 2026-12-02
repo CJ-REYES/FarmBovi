@@ -49,6 +49,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/login')) {
         return new Response(
           JSON.stringify({
@@ -121,6 +122,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/login')) {
         return new Response(
           JSON.stringify({
@@ -162,6 +164,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/register') && init?.method === 'POST') {
         captured.user = JSON.parse(String(init.body)) as Record<string, unknown>;
         return new Response(
@@ -233,6 +236,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/login')) {
         return new Response(
           JSON.stringify({
@@ -287,6 +291,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     const futureExp = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/login')) {
         return new Response(
           JSON.stringify({
@@ -393,6 +398,7 @@ describe('LandingPage, AuthPage (Login / Crear Cuenta sin formulario de rancho) 
     const futureExp = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/health')) return new Response('Healthy');
       if (url.includes('/auth/login')) {
         return new Response(
           JSON.stringify({

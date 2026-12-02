@@ -117,6 +117,7 @@ describe('Motor Offline-First — Resiliencia ante interrupciones, reinicios, JW
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: 'http://localhost:5000/api/health',

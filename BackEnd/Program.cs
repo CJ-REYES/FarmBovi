@@ -282,6 +282,7 @@ if (railway is not null)
 app.MapControllers().RequireAuthorization();
 // Excepción pública: sonda de salud para despliegue/monitoreo (no expone datos de negocio).
 app.MapHealthChecks("/health").AllowAnonymous();
+app.MapHealthChecks("/api/health").AllowAnonymous();
 
 if (File.Exists(Path.Combine(wwwrootPath, "index.html")))
 {

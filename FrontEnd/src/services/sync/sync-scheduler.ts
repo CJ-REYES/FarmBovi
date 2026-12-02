@@ -8,7 +8,13 @@ import {
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
 import type { SyncEntityName } from '../../lib/database/schema';
 import { StorageMonitor } from '../../lib/database/storage-monitor';
-import { ConnectivityService } from '../connectivity.service';
+import {
+  CONNECTIVITY_LABELS,
+  ConnectivityService,
+  type ConnectivityProbeResult,
+  type ConnectivityState
+} from '../connectivity.service';
+import { SystemNotificationsService } from '../system-notifications.service';
 import { MAX_MEDIA_UPLOAD_RETRIES, MediaSyncEngine } from './media-sync.engine';
 import { SyncHttpClient } from './sync-http.client';
 import { SyncEngine, type FullSyncCycleResult } from './sync-engine';
@@ -23,7 +29,7 @@ export type GlobalSyncState =
   | 'synced';
 
 /** Estado de conectividad de red/servidor, estrictamente separado del estado de sincronización. */
-export type ConnectivityState = 'online' | 'offline' | 'backend_unreachable';
+export type { ConnectivityState } from '../connectivity.service';
 
 /** Estado propio del motor de sincronización independiente de la conectividad. */
 export type DetailedSyncState =
@@ -113,6 +119,7 @@ export interface SyncSchedulerSnapshot {
   lastDataChangeAt: string | null;
   lastCycleResult: FullSyncCycleResult | null;
   lastErrorMessage: string | null;
+  localReadError: string | null;
 }
 
 type SchedulerListener = () => void;
@@ -156,12 +163,6 @@ const STATE_LABELS: Record<GlobalSyncState, string> = {
   error: 'Error',
   pending: 'Pendiente',
   synced: 'Sincronizado'
-};
-
-const CONNECTIVITY_LABELS: Record<ConnectivityState, string> = {
-  online: 'En línea',
-  offline: 'Sin conexión',
-  backend_unreachable: 'Sin conexión al servidor'
 };
 
 const SYNC_STATE_LABELS: Record<DetailedSyncState, string> = {
@@ -218,16 +219,17 @@ function computeDerivedMetrics(counts: SyncQueueCounts, authRequired: boolean) {
 }
 
 function createInitialSnapshot(): SyncSchedulerSnapshot {
-  const initialOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const lastProbe = ConnectivityService.getLastResult();
+  const connectivityState = lastProbe?.state ?? (globalThis.navigator?.onLine === false ? 'offline' : 'online');
+  const initialOnline = connectivityState === 'online';
   const endpoints = SyncHttpClient.getEndpointAvailability();
-  const connectivityState: ConnectivityState = initialOnline ? 'online' : 'offline';
   const counts = createEmptyCounts();
 
   return {
     state: initialOnline ? 'pending' : 'offline',
     stateLabel: initialOnline ? 'Pendiente' : 'Sin conexión',
     connectivityState,
-    connectivityLabel: CONNECTIVITY_LABELS[connectivityState],
+    connectivityLabel: lastProbe ? CONNECTIVITY_LABELS[connectivityState] : 'Verificando conexión…',
     syncState: 'idle',
     syncStateLabel: SYNC_STATE_LABELS.idle,
     statusDetail: initialOnline
@@ -249,7 +251,8 @@ function createInitialSnapshot(): SyncSchedulerSnapshot {
     lastCompletedSyncAt: null,
     lastDataChangeAt: null,
     lastCycleResult: null,
-    lastErrorMessage: null
+    lastErrorMessage: null,
+    localReadError: null
   };
 }
 
@@ -452,7 +455,7 @@ async function scheduleNextBackoffRetry(expectedEpoch: number): Promise<void> {
     const scheduledOps = await db.outbox
       .filter((op) => op.estado === 'retryable' || op.estado === 'unknown_result')
       .toArray();
-    if (expectedEpoch !== sessionEpoch) {
+    if (expectedEpoch !== sessionEpoch || !snapshot.isOnline) {
       return;
     }
 
@@ -494,6 +497,7 @@ function emitSnapshot(next: SyncSchedulerSnapshot): void {
   snapshot = {
     ...next,
     ...derived,
+    hasActionableIssue: derived.hasActionableIssue || next.syncState === 'error',
     statusRevision: snapshot.statusRevision + 1
   };
   for (const listener of listeners) {
@@ -503,6 +507,18 @@ function emitSnapshot(next: SyncSchedulerSnapshot): void {
       console.error('Error notificando estado de sincronización:', err);
     }
   }
+}
+
+function reportLocalReadError(message: string): void {
+  emitSnapshot({
+    ...snapshot,
+    state: 'error',
+    stateLabel: STATE_LABELS.error,
+    syncState: 'error',
+    syncStateLabel: SYNC_STATE_LABELS.error,
+    statusDetail: message,
+    localReadError: message
+  });
 }
 
 function resolveDetailedSyncState(params: {
@@ -537,7 +553,7 @@ function resolveDetailedSyncState(params: {
 }
 
 function resolveStateAndDetail(params: {
-  isOnline: boolean;
+  connectivityState: ConnectivityState;
   isSyncing: boolean;
   authRequired?: boolean;
   counts: SyncQueueCounts;
@@ -545,6 +561,7 @@ function resolveStateAndDetail(params: {
   pullEndpointReady: boolean;
   lastCompletedSyncAt: string | null;
   lastErrorMessage: string | null;
+  localReadError?: string | null;
 }): {
   state: GlobalSyncState;
   connectivityState: ConnectivityState;
@@ -552,17 +569,17 @@ function resolveStateAndDetail(params: {
   statusDetail: string;
 } {
   const {
-    isOnline,
+    connectivityState,
     isSyncing,
     authRequired,
     counts,
     pushEndpointReady,
     pullEndpointReady,
     lastCompletedSyncAt,
-    lastErrorMessage
+    lastErrorMessage,
+    localReadError
   } = params;
 
-  const connectivityState = resolveConnectivityState(isOnline);
   const syncState = resolveDetailedSyncState({
     isSyncing,
     authRequired,
@@ -585,7 +602,11 @@ function resolveStateAndDetail(params: {
     };
   }
 
-  if (!isOnline) {
+  if (localReadError) {
+    return { state: 'error', connectivityState, syncState: 'error', statusDetail: localReadError };
+  }
+
+  if (connectivityState !== 'online') {
     const prefix =
       connectivityState === 'backend_unreachable'
         ? 'Servidor no disponible temporalmente.'
@@ -621,11 +642,11 @@ function resolveStateAndDetail(params: {
     };
   }
 
-  if (counts.failedOperationsCount > 0 || counts.failedFilesCount > 0) {
+  if (lastErrorMessage || counts.failedOperationsCount > 0 || counts.failedFilesCount > 0) {
     return {
       state: 'error',
       connectivityState,
-      syncState,
+      syncState: syncState === 'intervention_required' ? syncState : 'error',
       statusDetail:
         lastErrorMessage ||
         ((counts.exhaustedOperationsCount ?? 0) > 0
@@ -692,17 +713,20 @@ async function readCountsFromIndexedDb(): Promise<{
   counts: SyncQueueCounts;
   latestServerTimestamp: string | null;
   entitiesWithActivePushIssues: Set<string>;
+  localReadError: string | null;
 }> {
   const emptyResult = {
     counts: createEmptyCounts(),
     latestServerTimestamp: null,
-    entitiesWithActivePushIssues: new Set<string>()
+    entitiesWithActivePushIssues: new Set<string>(),
+    localReadError: null
   };
 
   if (DatabaseManager.isLocked()) {
     return emptyResult;
   }
 
+  const existingCounts = snapshot.counts;
   let allOutbox;
   let activeMedia;
   let pendingConflictsCount;
@@ -719,7 +743,12 @@ async function readCountsFromIndexedDb(): Promise<{
     if (name === 'LocalDatabaseLockedError' || name === 'DatabaseClosedError') {
       return emptyResult;
     }
-    throw err;
+    console.error('Error al leer IndexedDB para sincronizar:', err);
+    return {
+      ...emptyResult,
+      counts: existingCounts,
+      localReadError: 'No se pudo leer el almacenamiento local (IndexedDB).'
+    };
   }
 
   let queuedPendingOperationsCount = 0;
@@ -813,7 +842,8 @@ async function readCountsFromIndexedDb(): Promise<{
       pendingConflictsCount
     },
     latestServerTimestamp,
-    entitiesWithActivePushIssues
+    entitiesWithActivePushIssues,
+    localReadError: null
   };
 }
 
@@ -952,11 +982,10 @@ export const SyncScheduler = {
       SyncCrossTabLock.releaseOwnedLocalLease();
 
       // Restablecer estado derivado del usuario anterior antes de leer la BD del nuevo usuario
-      const baseOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
       const endpoints = SyncHttpClient.getEndpointAvailability();
       const emptyCounts = createEmptyCounts();
       const resolved = resolveStateAndDetail({
-        isOnline: baseOnline,
+        connectivityState: snapshot.connectivityState,
         isSyncing: false,
         authRequired: false,
         counts: emptyCounts,
@@ -971,11 +1000,11 @@ export const SyncScheduler = {
         state: resolved.state,
         stateLabel: STATE_LABELS[resolved.state],
         connectivityState: resolved.connectivityState,
-        connectivityLabel: CONNECTIVITY_LABELS[resolved.connectivityState],
+        connectivityLabel: snapshot.connectivityLabel,
         syncState: resolved.syncState,
         syncStateLabel: SYNC_STATE_LABELS[resolved.syncState],
         statusDetail: resolved.statusDetail,
-        isOnline: baseOnline,
+        isOnline: snapshot.isOnline,
         isSyncing: false,
         authRequired: false,
         counts: emptyCounts,
@@ -987,7 +1016,8 @@ export const SyncScheduler = {
         lastCompletedSyncAt: null,
         lastDataChangeAt: null,
         lastCycleResult: null,
-        lastErrorMessage: null
+        lastErrorMessage: null,
+        localReadError: null
       });
     }
 
@@ -995,7 +1025,7 @@ export const SyncScheduler = {
     attachDbHooksIfNeeded();
 
     if (event.hasOnlineSession && event.userId) {
-      void this.refreshState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+      void this.refreshState(undefined, true);
       if (
         started &&
         gainedOnlineSession &&
@@ -1041,22 +1071,22 @@ export const SyncScheduler = {
       }
     }
 
-    void this.refreshState(true);
+    void this.refreshState();
   },
 
   /**
    * Recalcula los contadores reales desde IndexedDB sin bloquear la UI.
    * Protegido contra sobreescritura por lecturas o sesiones antiguas.
    */
-  async refreshState(overrideOnline?: boolean): Promise<SyncSchedulerSnapshot> {
+  async refreshState(overrideOnline?: boolean, renewedSession = false): Promise<SyncSchedulerSnapshot> {
     const mySessionEpoch = sessionEpoch;
     const myReadSeq = ++stateReadSeq;
 
-    const { counts, latestServerTimestamp, entitiesWithActivePushIssues } =
+    const { counts, latestServerTimestamp, entitiesWithActivePushIssues, localReadError } =
       await readCountsFromIndexedDb();
 
     // Limpiar errores persistidos de fase push en syncMetadata para entidades ya resueltas/confirmadas
-    if (!DatabaseManager.isLocked()) {
+    if (!localReadError && !DatabaseManager.isLocked()) {
       await SyncMetadataRepository.reconcileStalePushErrors(entitiesWithActivePushIssues).catch(
         () => 0
       );
@@ -1068,33 +1098,36 @@ export const SyncScheduler = {
     }
 
     const endpoints = SyncHttpClient.getEndpointAvailability();
-    const isOnline = overrideOnline !== undefined ? overrideOnline : snapshot.isOnline;
+    const connectivity = overrideOnline === undefined
+      ? snapshot.connectivityState
+      : resolveConnectivityState(overrideOnline);
+    const isOnline = connectivity === 'online';
 
     const lastCompletedSyncAt =
       snapshot.lastCompletedSyncAt ??
       (endpoints.pushDisponible && endpoints.pullDisponible ? latestServerTimestamp : null);
 
-    // Si el usuario volvió a autenticarse o pasó a offline, limpiar bandera transitoria de 401
-    const effectiveAuthRequired =
-      overrideOnline === true && hasActiveAuthSession() ? false : snapshot.authRequired;
+    const effectiveAuthRequired = renewedSession ? false : snapshot.authRequired;
 
     // Nunca conservar mensajes de error obsoletos cuando ya no existen fallos, conflictos ni 401 activos
     const hasActiveIssues =
       effectiveAuthRequired ||
+      Boolean(snapshot.lastCycleResult?.pull.some((item) => item.httpStatus === 403)) ||
       counts.failedOperationsCount > 0 ||
       counts.failedFilesCount > 0 ||
       counts.pendingConflictsCount > 0;
     const effectiveLastError = hasActiveIssues ? snapshot.lastErrorMessage : null;
 
     const { state, connectivityState, syncState, statusDetail } = resolveStateAndDetail({
-      isOnline,
+      connectivityState: connectivity,
       isSyncing: activeRunPromise !== null,
       authRequired: effectiveAuthRequired,
       counts,
       pushEndpointReady: endpoints.pushDisponible,
       pullEndpointReady: endpoints.pullDisponible,
       lastCompletedSyncAt,
-      lastErrorMessage: effectiveLastError
+      lastErrorMessage: effectiveLastError,
+      localReadError
     });
 
     latestCommittedStateSeq = myReadSeq;
@@ -1104,7 +1137,7 @@ export const SyncScheduler = {
       state,
       stateLabel: STATE_LABELS[state],
       connectivityState,
-      connectivityLabel: CONNECTIVITY_LABELS[connectivityState],
+      connectivityLabel: overrideOnline === undefined ? snapshot.connectivityLabel : CONNECTIVITY_LABELS[connectivityState],
       syncState,
       syncStateLabel: SYNC_STATE_LABELS[syncState],
       statusDetail,
@@ -1116,11 +1149,46 @@ export const SyncScheduler = {
       pushEndpointReady: endpoints.pushDisponible,
       pullEndpointReady: endpoints.pullDisponible,
       lastCompletedSyncAt,
-      lastErrorMessage: effectiveLastError
+      lastErrorMessage: effectiveLastError,
+      localReadError
     };
 
     emitSnapshot(next);
     return snapshot;
+  },
+
+  async checkConnectivity(): Promise<ConnectivityProbeResult | null> {
+    const probe = await ConnectivityService.checkBackendAvailability();
+    const latest = ConnectivityService.getLastResult();
+    if (probe && latest && probe.state !== latest.state) return null;
+    if (probe) this.applyConnectivity(probe);
+    return probe;
+  },
+
+  applyConnectivity(probe: ConnectivityProbeResult): void {
+    const previous = snapshot.connectivityState;
+    const label = CONNECTIVITY_LABELS[probe.state];
+    if (previous === probe.state && snapshot.connectivityLabel === label) return;
+
+    SystemNotificationsService.recordConnectivity(probe.state);
+    const detail = resolveStateAndDetail({ ...snapshot, connectivityState: probe.state });
+    emitSnapshot({
+      ...snapshot,
+      ...detail,
+      stateLabel: STATE_LABELS[detail.state],
+      syncStateLabel: SYNC_STATE_LABELS[detail.syncState],
+      connectivityLabel: label,
+      isOnline: probe.isOnline
+    });
+
+    if (!probe.isOnline) {
+      clearRetryTimer();
+      if (started && snapshot.totalPendingWork > 0) void tryRegisterProgressiveBackgroundSync();
+    } else if (previous !== 'online' && started && hasActiveAuthSession()) {
+      // La transición está confirmada y esa misma sonda habilita el ciclo de recuperación.
+      delete lastTriggerAttemptMs.online_recovered;
+      void this.triggerSync('online_recovered', probe);
+    }
   },
 
   /**
@@ -1138,17 +1206,10 @@ export const SyncScheduler = {
 
     attachDbHooksIfNeeded();
 
-    // 1. Recuperación y pérdida de conexión de red
-    const handleOnline = () => {
-      void this.triggerSync('online_recovered');
+    const handleNetworkChange = () => {
+      void this.checkConnectivity();
     };
 
-    const handleOffline = () => {
-      clearRetryTimer();
-      void this.refreshState(false);
-    };
-
-    // 2. Reanudación de la aplicación después de estar suspendida o en segundo plano
     const handleResumeCheck = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
@@ -1157,24 +1218,21 @@ export const SyncScheduler = {
       void this.handleAppResumed();
     };
 
-    const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        const now = Date.now();
-        if (now - lastResumeTimestamp < RESUME_MIN_COOLDOWN_MS) return;
-        lastResumeTimestamp = now;
-        void this.handleAppResumed();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        ConnectivityService.discardPendingProbe();
+        lastResumeTimestamp = 0;
+      } else {
+        handleResumeCheck();
       }
     };
 
-    // 3. Suscripción a sondas de ConnectivityService
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) handleResumeCheck();
+    };
+
     const unsubscribeConnectivity = ConnectivityService.subscribe((probe) => {
-      const wasOffline = !snapshot.isOnline;
-      if (probe.isOnline && wasOffline) {
-        void this.triggerSync('online_recovered');
-      } else if (!probe.isOnline && snapshot.isOnline) {
-        clearRetryTimer();
-        void this.refreshState(false);
-      }
+      this.applyConnectivity(probe);
     });
 
     // 4. Mensajes del Service Worker (`BACKGROUND_SYNC_REQUESTED`)
@@ -1196,9 +1254,9 @@ export const SyncScheduler = {
       this.handleCrossTabSyncEvent(event);
     });
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleResumeCheck);
+    window.addEventListener('online', handleNetworkChange);
+    window.addEventListener('offline', handleNetworkChange);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleResumeCheck);
     window.addEventListener('pageshow', handlePageShow);
 
@@ -1220,9 +1278,9 @@ export const SyncScheduler = {
         swContainer.removeEventListener('message', handleServiceWorkerMessage as EventListener);
       }
 
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleResumeCheck);
+      window.removeEventListener('online', handleNetworkChange);
+      window.removeEventListener('offline', handleNetworkChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleResumeCheck);
       window.removeEventListener('pageshow', handlePageShow);
 
@@ -1252,19 +1310,28 @@ export const SyncScheduler = {
   },
 
   async handleAppStartup(): Promise<void> {
+    const connectivityCheck = this.checkConnectivity();
     if (DatabaseManager.isLocked()) return;
     const mySessionEpoch = sessionEpoch;
     attachDbHooksIfNeeded();
 
     // 1. Recuperar integridad local tras cualquier cierre inesperado (operaciones `processing`,
     //    archivos `subiendo`, trabajos IA interrumpidos y desalineaciones entidad<->Outbox<->conflicto)
-    await SyncCrossTabLock.runExclusive(async () => {
-      if (mySessionEpoch !== sessionEpoch) return;
-      await Promise.all([
-        StorageMonitor.verifyAndRecoverIntegrity(new Set()),
-        MediaSyncEngine.recoverInterruptedUploads()
-      ]);
-    }, { userId: resolveActiveUserId() });
+    try {
+      await SyncCrossTabLock.runExclusive(async () => {
+        if (mySessionEpoch !== sessionEpoch) return;
+        await Promise.all([
+          StorageMonitor.verifyAndRecoverIntegrity(new Set()),
+          MediaSyncEngine.recoverInterruptedUploads()
+        ]);
+      }, { userId: resolveActiveUserId() });
+    } catch (error) {
+      if (mySessionEpoch === sessionEpoch && !DatabaseManager.isLocked()) {
+        console.error('Error al verificar IndexedDB al abrir la aplicación:', error);
+        reportLocalReadError('No se pudo verificar el almacenamiento local (IndexedDB).');
+      }
+      return;
+    }
 
     if (mySessionEpoch !== sessionEpoch) return;
 
@@ -1277,22 +1344,22 @@ export const SyncScheduler = {
       return;
     }
 
-    const probe = await ConnectivityService.checkBackendAvailability();
+    const probe = await connectivityCheck;
     if (mySessionEpoch !== sessionEpoch) return;
 
-    const current = await this.refreshState(probe.isOnline);
+    const current = await this.refreshState();
     if (mySessionEpoch !== sessionEpoch) return;
 
-    if (probe.isOnline) {
+    if (probe?.isOnline) {
       if (
         hasActionableSyncWork(current.counts) ||
         (current.pushEndpointReady && current.pullEndpointReady)
       ) {
-        await this.triggerSync('startup');
+        await this.triggerSync('startup', probe);
       } else {
         void scheduleNextBackoffRetry(mySessionEpoch);
       }
-    } else if (current.totalPendingWork > 0) {
+    } else if (probe && current.totalPendingWork > 0) {
       await tryRegisterProgressiveBackgroundSync();
     }
   },
@@ -1300,27 +1367,18 @@ export const SyncScheduler = {
   async handleAppResumed(): Promise<void> {
     const mySessionEpoch = sessionEpoch;
     attachDbHooksIfNeeded();
-
-    if (!hasActiveAuthSession()) {
-      await this.refreshState();
-      return;
-    }
-
-    const probe = await ConnectivityService.checkBackendAvailability();
+    const probe = await this.checkConnectivity();
     if (mySessionEpoch !== sessionEpoch) return;
 
-    const current = await this.refreshState(probe.isOnline);
-    if (mySessionEpoch !== sessionEpoch) return;
+    const current = await this.refreshState();
+    if (mySessionEpoch !== sessionEpoch || !hasActiveAuthSession() || activeRunPromise) return;
 
-    // Al volver de segundo plano comprobamos SIEMPRE el estado real (pendientes, unknown_result,
-    // fallidas/reintentables y cambios remotos Pull) si hay conectividad y sesión activa.
-    if (
-      probe.isOnline &&
-      (hasActionableSyncWork(current.counts) ||
-        (current.pushEndpointReady && current.pullEndpointReady))
-    ) {
-      await this.triggerSync('app_resumed');
-    } else if (!probe.isOnline && current.totalPendingWork > 0) {
+    if (probe?.isOnline && (
+      hasActionableSyncWork(current.counts) ||
+      (current.pushEndpointReady && current.pullEndpointReady)
+    )) {
+      await this.triggerSync('app_resumed', probe);
+    } else if (probe && !probe.isOnline && current.totalPendingWork > 0) {
       await tryRegisterProgressiveBackgroundSync();
     }
   },
@@ -1357,19 +1415,17 @@ export const SyncScheduler = {
   },
 
   async handlePeriodicPoll(): Promise<void> {
-    if (!hasActiveAuthSession() || activeRunPromise || DatabaseManager.isLocked()) {
-      return;
-    }
+    const mySessionEpoch = sessionEpoch;
+    const probe = await this.checkConnectivity();
+    if (mySessionEpoch !== sessionEpoch || !probe?.isOnline ||
+        !hasActiveAuthSession() || activeRunPromise || DatabaseManager.isLocked()) return;
 
-    const probe = await ConnectivityService.checkBackendAvailability();
-    const current = await this.refreshState(probe.isOnline);
-
-    if (
-      probe.isOnline &&
-      (hasActionableSyncWork(current.counts) ||
-        (current.pushEndpointReady && current.pullEndpointReady))
-    ) {
-      await this.triggerSync('periodic_poll');
+    const current = await this.refreshState();
+    if (mySessionEpoch === sessionEpoch && (
+      hasActionableSyncWork(current.counts) ||
+      (current.pushEndpointReady && current.pullEndpointReady)
+    )) {
+      await this.triggerSync('periodic_poll', probe);
     }
   },
 
@@ -1405,7 +1461,10 @@ export const SyncScheduler = {
    * respetando límites de frecuencia, aislamiento por usuario y protección contra
    * sobreescritura por sincronizaciones antiguas.
    */
-  async triggerSync(reason: SyncTriggerReason): Promise<FullSyncCycleResult | null> {
+  async triggerSync(
+    reason: SyncTriggerReason,
+    verifiedProbe?: ConnectivityProbeResult
+  ): Promise<FullSyncCycleResult | null> {
     if (DatabaseManager.isLocked()) {
       await this.refreshState();
       return null;
@@ -1425,21 +1484,15 @@ export const SyncScheduler = {
     const expectedUserId = resolveActiveUserId();
     lastTriggerAttemptMs[reason] = Date.now();
 
-    const probe = await ConnectivityService.checkBackendAvailability();
-    if (mySessionEpoch !== sessionEpoch) {
-      return null;
-    }
-    if (!probe.isOnline) {
-      await this.refreshState(false);
+    const probe = verifiedProbe ?? await this.checkConnectivity();
+    if (mySessionEpoch !== sessionEpoch || !probe) return null;
+    if (!probe.isOnline || !snapshot.isOnline) {
+      await this.refreshState();
       await tryRegisterProgressiveBackgroundSync();
       return null;
     }
 
-    // Otra llamada pudo iniciar mientras esperábamos el probe de conectividad
-    if (activeRunPromise) {
-      queueFollowUpTrigger(reason);
-      return await activeRunPromise;
-    }
+    if (activeRunPromise) return await activeRunPromise;
 
     const myRunId = ++syncRunSeq;
     activeRunId = myRunId;
@@ -1450,11 +1503,16 @@ export const SyncScheduler = {
       if (mySessionEpoch !== sessionEpoch) {
         return null;
       }
+      if (preCounts.localReadError) {
+        reportLocalReadError(preCounts.localReadError);
+        return null;
+      }
       const endpoints = SyncHttpClient.getEndpointAvailability();
 
       const syncingDetail = resolveStateAndDetail({
-        isOnline: true,
+        connectivityState: snapshot.connectivityState,
         isSyncing: true,
+        localReadError: null,
         counts: preCounts.counts,
         pushEndpointReady: endpoints.pushDisponible,
         pullEndpointReady: endpoints.pullDisponible,
@@ -1470,13 +1528,11 @@ export const SyncScheduler = {
         state: 'syncing',
         stateLabel: STATE_LABELS.syncing,
         connectivityState: syncingDetail.connectivityState,
-        connectivityLabel: CONNECTIVITY_LABELS[syncingDetail.connectivityState],
         syncState: syncingDetail.syncState,
         syncStateLabel: SYNC_STATE_LABELS[syncingDetail.syncState],
         statusDetail: syncingDetail.statusDetail,
-        isOnline: true,
         isSyncing: true,
-        authRequired: false,
+        localReadError: null,
         counts: preCounts.counts,
         totalPendingWork:
           preCounts.counts.pendingOperationsCount + preCounts.counts.pendingFilesCount,
@@ -1532,10 +1588,12 @@ export const SyncScheduler = {
         } else if (!cycleResult.allTasksCompleted) {
           if (!endpoints.pushDisponible || !endpoints.pullDisponible) {
             cycleError = null; // Pendiente de endpoints en backend, no es error fatal
+          } else if ((cycleResult.push.forbiddenCount ?? 0) > 0 ||
+              cycleResult.pull.some((item) => item.httpStatus === 403)) {
+            cycleError = 'Permisos insuficientes (403) para sincronizar estos cambios.';
           } else if (!cycleResult.pushCompleted) {
             const hasPermanentPushError =
               cycleResult.push.validationErrorCount > 0 ||
-              (cycleResult.push.forbiddenCount ?? 0) > 0 ||
               (cycleResult.push.notFoundErrorCount ?? 0) > 0 ||
               cycleResult.push.conflictCount > 0;
             // Si solo quedan operaciones recuperables (`unknown_result` o `retryable`), no fijar error falso
@@ -1552,11 +1610,6 @@ export const SyncScheduler = {
         }
         cycleError =
           err instanceof Error ? err.message : 'Error inesperado durante la sincronización.';
-      } finally {
-        if (activeRunId === myRunId) {
-          activeRunPromise = null;
-          activeRunId = 0;
-        }
       }
 
       if (mySessionEpoch !== sessionEpoch) {
@@ -1564,7 +1617,7 @@ export const SyncScheduler = {
       }
 
       const postData = await readCountsFromIndexedDb();
-      if (!DatabaseManager.isLocked()) {
+      if (!postData.localReadError && !DatabaseManager.isLocked()) {
         await SyncMetadataRepository.reconcileStalePushErrors(
           postData.entitiesWithActivePushIssues
         ).catch(() => 0);
@@ -1589,7 +1642,7 @@ export const SyncScheduler = {
           )
         );
 
-      const postOnline = !cycleWentOffline;
+      if (cycleWentOffline) void this.checkConnectivity();
 
       // Si el ciclo completó todas las tareas o no quedan errores/conflictos/401 activos, limpiar cualquier error obsoleto
       const hasPostIssues =
@@ -1598,7 +1651,7 @@ export const SyncScheduler = {
         postData.counts.failedFilesCount > 0 ||
         postData.counts.pendingConflictsCount > 0 ||
         Boolean(cycleResult && !cycleResult.pullCompleted && postEndpoints.pullDisponible);
-      const effectiveCycleError = hasPostIssues ? cycleError : null;
+      const effectiveCycleError = hasPostIssues || !cycleResult ? cycleError : null;
 
       // Solo actualizar lastCompletedSyncAt si Push y Pull completaron sus tareas correctamente
       const verifiedCompletedAt =
@@ -1612,14 +1665,15 @@ export const SyncScheduler = {
           : snapshot.lastDataChangeAt;
 
       const resolved = resolveStateAndDetail({
-        isOnline: postOnline,
+        connectivityState: snapshot.connectivityState,
         isSyncing: false,
         authRequired: cycleAuthRequired,
         counts: postData.counts,
         pushEndpointReady: postEndpoints.pushDisponible,
         pullEndpointReady: postEndpoints.pullDisponible,
         lastCompletedSyncAt: verifiedCompletedAt,
-        lastErrorMessage: effectiveCycleError
+        lastErrorMessage: effectiveCycleError,
+        localReadError: postData.localReadError
       });
 
       const postCommitSeq = ++stateReadSeq;
@@ -1630,13 +1684,11 @@ export const SyncScheduler = {
         state: resolved.state,
         stateLabel: STATE_LABELS[resolved.state],
         connectivityState: resolved.connectivityState,
-        connectivityLabel: CONNECTIVITY_LABELS[resolved.connectivityState],
         syncState: resolved.syncState,
         syncStateLabel: SYNC_STATE_LABELS[resolved.syncState],
         statusDetail: skippedByOtherTab
           ? 'Otra pestaña está sincronizando los datos en este momento.'
           : resolved.statusDetail,
-        isOnline: postOnline,
         isSyncing: false,
         authRequired: cycleAuthRequired,
         counts: postData.counts,
@@ -1647,7 +1699,8 @@ export const SyncScheduler = {
         lastCycleResult: cycleResult ?? snapshot.lastCycleResult,
         lastCompletedSyncAt: verifiedCompletedAt,
         lastDataChangeAt: nextDataChangeAt,
-        lastErrorMessage: effectiveCycleError
+        lastErrorMessage: effectiveCycleError,
+        localReadError: postData.localReadError
       });
 
       if (cycleResult) {
@@ -1663,7 +1716,7 @@ export const SyncScheduler = {
       if (cycleAuthRequired) {
         clearRetryTimer();
         queuedFollowUpTrigger = null;
-      } else if (cycleWentOffline) {
+      } else if (!snapshot.isOnline) {
         clearRetryTimer();
         await tryRegisterProgressiveBackgroundSync();
       } else {
@@ -1671,7 +1724,12 @@ export const SyncScheduler = {
       }
 
       return cycleResult;
-    })();
+    })().finally(() => {
+      if (activeRunId === myRunId) {
+        activeRunPromise = null;
+        activeRunId = 0;
+      }
+    });
 
     activeRunPromise = runPromise;
     const result = await runPromise;

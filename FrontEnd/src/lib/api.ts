@@ -739,22 +739,28 @@ export async function apiFetchBlob(
  */
 export async function apiProbeEndpoint(
   urlOrPath: string,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  signal?: AbortSignal
 ): Promise<Response> {
   const targetUrl = requireConfiguredApiUrl(urlOrPath);
-  const account = DatabaseManager.getAccountRequestContext();
-  const headers = buildSafeHeaders();
-  if (account) headers['X-Expected-User-Id'] = account.userId;
-  const response = await fetch(targetUrl, {
-    method: 'GET',
-    headers,
-    credentials: getApiCredentialsMode(),
-    cache: 'no-store',
-    redirect: 'error',
-    signal: buildAbortSignal(timeoutMs, undefined, account?.signal)
-  });
-  account?.signal.throwIfAborted();
-  return response;
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(targetUrl, {
+      method: 'GET',
+      headers: { Accept: 'text/plain' },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 export const cattleApi = {

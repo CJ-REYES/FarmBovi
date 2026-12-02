@@ -55,6 +55,23 @@ describe('Filas privadas de IndexedDB', () => {
     second.close();
   });
 
+  it('descifra el filtro del cursor con orden inverso y respeta sus límites', async () => {
+    const key = await generateAccountDataKey();
+    const database = new FarmBoviLocalDB(name, { userId, key });
+    await database.protectExistingRows();
+    await database.ranches.bulkPut([
+      { ...ranch, id: 'ranch-a', nombre: 'Conservar A' },
+      { ...ranch, id: 'ranch-b', nombre: 'Ignorar B' },
+      { ...ranch, id: 'ranch-c', nombre: 'Conservar C' }
+    ]);
+
+    const matching = await database.ranches.orderBy(':id').reverse()
+      .filter(({ nombre }) => nombre.startsWith('Conservar'))
+      .limit(2).toArray();
+    expect(matching.map(({ nombre }) => nombre)).toEqual(['Conservar C', 'Conservar A']);
+    database.close();
+  });
+
   it('protege el archivo y lo devuelve como Blob con su tipo original', async () => {
     const key = await generateAccountDataKey();
     const database = new FarmBoviLocalDB(name, { userId, key });

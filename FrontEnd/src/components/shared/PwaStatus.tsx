@@ -14,7 +14,6 @@ import {
 import { useSyncStatus } from '../../hooks/useSyncStatus';
 import { usePwaUpdate } from '../../hooks/usePwaUpdate';
 import { useInstallPrompt } from '../../hooks/useInstallPrompt';
-import { SystemNotificationsService } from '../../services/system-notifications.service';
 import { GanaBiviLogo } from '../brand/GanaBiviLogo';
 
 const OFFLINE_TOAST_DURATION_MS = 5500;
@@ -22,16 +21,13 @@ const RECONNECTED_TOAST_DURATION_MS = 5500;
 const SYNC_TOAST_DURATION_MS = 4500;
 
 export default function PwaStatus() {
-  const { isOnline, state, counts, totalPendingWork, syncState, lastTrigger, lastCycleResult,
+  const { isOnline, connectivityState, connectivityLabel, state, counts, totalPendingWork, syncState, lastTrigger, lastCycleResult,
     lastCompletedSyncAt } = useSyncStatus();
   const { updateAvailable, pendingApplyAfterSync, applyUpdate } = usePwaUpdate();
   const { canInstall, isInstalled, promptInstall } = useInstallPrompt();
 
   const [showInstallBanner, setShowInstallBanner] = useState<boolean>(true);
-  const [offlineToast, setOfflineToast] = useState<{
-    visible: boolean;
-    justDisconnected: boolean;
-  }>(() => ({ visible: !isOnline, justDisconnected: false }));
+  const [showOfflineToast, setShowOfflineToast] = useState(!isOnline);
   const [reconnectedBanner, setReconnectedBanner] = useState<{
     visible: boolean;
     pendingAtReconnect: number;
@@ -40,14 +36,12 @@ export default function PwaStatus() {
   const lastObservedConfirmation = useRef(lastCompletedSyncAt);
   const syncNoticeTimers = useRef<{ show: number; hide: number } | null>(null);
 
-  const previousOnlineRef = useRef<boolean>(isOnline);
+  const previousConnectivity = useRef(connectivityState);
   const pendingCountRef = useRef<number>(counts.pendingOperationsCount);
-  const pendingFilesRef = useRef<number>(counts.pendingFilesCount);
 
   useEffect(() => {
     pendingCountRef.current = counts.pendingOperationsCount;
-    pendingFilesRef.current = counts.pendingFilesCount;
-  }, [counts.pendingOperationsCount, counts.pendingFilesCount]);
+  }, [counts.pendingOperationsCount]);
 
   useEffect(() => () => {
     if (syncNoticeTimers.current) {
@@ -72,84 +66,31 @@ export default function PwaStatus() {
     };
   }, [lastCompletedSyncAt, lastCycleResult, lastTrigger, syncState]);
 
-  // Si se entra al proyecto sin conexión, mostrar notificación emergente unos segundos y registrarla en Alertas del Sistema
   useEffect(() => {
-    if (isOnline) return undefined;
+    const previous = previousConnectivity.current;
+    previousConnectivity.current = connectivityState;
 
-    SystemNotificationsService.recordEvent({
-      codigo: 'offline-entry',
-      titulo: 'Modo Offline Activo',
-      descripcion:
-        'Ingresaste sin conexión a Internet. Los cambios se guardan localmente en este dispositivo y se sincronizarán al reconectar.',
-      categoria: 'offline',
-      severidad: 'warning'
-    });
-
-    const hideTimer = window.setTimeout(() => {
-      setOfflineToast((prev) => ({ ...prev, visible: false }));
-    }, OFFLINE_TOAST_DURATION_MS);
-
-    return () => {
-      window.clearTimeout(hideTimer);
-    };
-    // Solo al entrar al proyecto (mount)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Detectar transiciones reales de pérdida y recuperación de conexión
-  useEffect(() => {
-    const prevOnline = previousOnlineRef.current;
-    previousOnlineRef.current = isOnline;
-
-    if (prevOnline && !isOnline) {
-      SystemNotificationsService.recordEvent({
-        codigo: 'offline-lost',
-        titulo: 'Conexión perdida · Modo Offline Activo',
-        descripcion:
-          'Se perdió la conexión a Internet. Tus cambios se seguirán guardando localmente en este dispositivo hasta reconectar.',
-        categoria: 'offline',
-        severidad: 'warning'
-      });
-
+    if (connectivityState !== 'online') {
       const showTimer = window.setTimeout(() => {
-        setOfflineToast({ visible: true, justDisconnected: true });
+        setShowOfflineToast(true);
         setReconnectedBanner({ visible: false, pendingAtReconnect: 0 });
       }, 0);
-
-      const hideTimer = window.setTimeout(() => {
-        setOfflineToast((prev) => ({ ...prev, visible: false }));
-      }, OFFLINE_TOAST_DURATION_MS);
-
+      const hideTimer = window.setTimeout(() => setShowOfflineToast(false), OFFLINE_TOAST_DURATION_MS);
       return () => {
         window.clearTimeout(showTimer);
         window.clearTimeout(hideTimer);
       };
     }
 
-    if (!prevOnline && isOnline) {
-      const pendingNow = pendingCountRef.current;
-      const pendingFilesNow = pendingFilesRef.current;
-
-      SystemNotificationsService.recordEvent({
-        codigo: 'online-restored',
-        titulo: 'Conexión recuperada',
-        descripcion:
-          pendingNow > 0 || pendingFilesNow > 0
-            ? `Conectado nuevamente. ${pendingNow} operación(es) y ${pendingFilesNow} fotografía(s) listas para sincronizar.`
-            : 'Conectado nuevamente con el servidor.',
-        categoria: 'offline',
-        severidad: 'success'
-      });
-
+    if (previous !== 'online') {
+      const pendingAtReconnect = pendingCountRef.current;
       const showTimer = window.setTimeout(() => {
-        setOfflineToast({ visible: false, justDisconnected: false });
-        setReconnectedBanner({ visible: true, pendingAtReconnect: pendingNow });
+        setShowOfflineToast(false);
+        setReconnectedBanner({ visible: true, pendingAtReconnect });
       }, 0);
-
       const hideTimer = window.setTimeout(() => {
-        setReconnectedBanner((prev) => ({ ...prev, visible: false }));
+        setReconnectedBanner({ visible: false, pendingAtReconnect: 0 });
       }, RECONNECTED_TOAST_DURATION_MS);
-
       return () => {
         window.clearTimeout(showTimer);
         window.clearTimeout(hideTimer);
@@ -157,7 +98,7 @@ export default function PwaStatus() {
     }
 
     return undefined;
-  }, [isOnline]);
+  }, [connectivityState]);
 
   const handleInstallClick = async () => {
     await promptInstall();
@@ -181,7 +122,7 @@ export default function PwaStatus() {
         </div>
       )}
       {/* Notificación emergente temporal de Modo Offline (se oculta automáticamente y queda en Alertas del Sistema) */}
-      {!isOnline && offlineToast.visible && (
+      {!isOnline && showOfflineToast && (
         <div
           role="status"
           aria-live="polite"
@@ -191,9 +132,7 @@ export default function PwaStatus() {
             <WifiOff size={18} className="text-brand-yellow shrink-0 mt-0.5" />
             <div className="min-w-0">
               <p className="text-[13px] font-bold leading-tight">
-                {offlineToast.justDisconnected
-                  ? 'Conexión perdida · Modo Offline Activo'
-                  : 'Modo Offline Activo'}
+                {connectivityLabel} · Modo Offline Activo
               </p>
               <p className="text-[11px] text-white/75 mt-0.5">
                 Los cambios se guardan localmente en este dispositivo y se sincronizarán al reconectar.
@@ -206,7 +145,7 @@ export default function PwaStatus() {
                 </span>
                 <Link
                   to="/alerts?seccion=sistema"
-                  onClick={() => setOfflineToast((prev) => ({ ...prev, visible: false }))}
+                  onClick={() => setShowOfflineToast(false)}
                   className="text-[11px] font-semibold text-brand-yellow hover:underline"
                 >
                   Ver en Alertas del sistema
@@ -216,7 +155,7 @@ export default function PwaStatus() {
           </div>
           <button
             type="button"
-            onClick={() => setOfflineToast((prev) => ({ ...prev, visible: false }))}
+            onClick={() => setShowOfflineToast(false)}
             aria-label="Cerrar aviso de modo offline"
             className="p-1 hover:bg-white/15 rounded transition-colors shrink-0 cursor-pointer"
           >

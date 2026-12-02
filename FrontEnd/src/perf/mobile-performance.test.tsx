@@ -372,7 +372,7 @@ describe('Rendimiento móvil y regresiones de IndexedDB, DOM, memoria y red', ()
       .mockImplementation(
         () =>
           new Promise((resolve) =>
-            setTimeout(() => resolve(new Response(null, { status: 200 })), 20)
+            setTimeout(() => resolve(new Response('Healthy', { status: 200 })), 20)
           )
       );
     await Promise.all([

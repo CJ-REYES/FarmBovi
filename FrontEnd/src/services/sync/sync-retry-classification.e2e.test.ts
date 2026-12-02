@@ -143,6 +143,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: 'http://localhost:5000/health',

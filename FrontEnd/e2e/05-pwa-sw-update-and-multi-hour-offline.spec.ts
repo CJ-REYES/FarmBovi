@@ -110,12 +110,11 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         await closeReconnectedBtn.click();
       }
 
-      // 3. Navegar primero a Configuración -> PWA (con todas las peticiones de red ya en reposo)
+      // 3. Navegar a Configuración -> PWA y esperar el control de actualizaciones.
       await page.getByRole('link', { name: 'Configuración' }).click();
       await page.waitForURL('**/settings*');
       await page.getByRole('button', { name: /Instalación y App \(PWA\)/i }).click();
       await expect(page.getByRole('heading', { name: /Actualizaciones del Service Worker/i })).toBeVisible();
-      await page.waitForLoadState('networkidle');
 
       // 4. Publicar una nueva versión real de /sw.js en el servidor (cambia el hash real de bytes) y comprobar actualización
       const nextSwRelease = `v2-e2e-${Date.now()}`;

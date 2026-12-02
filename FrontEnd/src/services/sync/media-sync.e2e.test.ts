@@ -186,6 +186,7 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: 'http://localhost:5000/api/health',

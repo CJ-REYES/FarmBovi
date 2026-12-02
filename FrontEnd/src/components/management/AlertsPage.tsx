@@ -132,7 +132,7 @@ function renderSyncBadge(syncStatus: AlertRecord['syncStatus']) {
 export default function AlertsPage() {
   const [searchParams] = useSearchParams();
   const { session } = useAuth();
-  const { isOnline, counts } = useSyncStatus();
+  const { isOnline, connectivityState, counts } = useSyncStatus();
   const { updateAvailable, swVersion, applyUpdate } = usePwaUpdate();
 
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
@@ -322,7 +322,7 @@ export default function AlertsPage() {
 
   const allSystemAlerts = useMemo(() => {
     const live = SystemNotificationsService.getLiveSystemAlerts({
-      isOnline,
+      connectivityState,
       pendingOperationsCount: counts.pendingOperationsCount,
       pendingFilesCount: counts.pendingFilesCount,
       pendingConflictsCount: counts.pendingConflictsCount,
@@ -331,7 +331,7 @@ export default function AlertsPage() {
     });
     return [...live, ...systemHistory];
   }, [
-    isOnline,
+    connectivityState,
     counts.pendingOperationsCount,
     counts.pendingFilesCount,
     counts.pendingConflictsCount,

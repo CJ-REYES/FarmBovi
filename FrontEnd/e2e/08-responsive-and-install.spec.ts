@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect, test, type Locator, type Page } from '@playwright/test';
 import {
+  E2E_API_URL,
   loginViaUi,
   provisionIsolatedAccount,
+  readUserIndexedDb,
   setNetworkOnlineState
 } from './support/e2e-helpers';
 
@@ -190,6 +192,63 @@ test('mantiene los controles y formularios dentro del viewport útil y abre Sani
   } finally {
     await context.close();
   }
+});
+
+test('lee varias filas cifradas en Ranchos, Inventario y Resumen', {
+  tag: '@responsive'
+}, async ({ page, request }) => {
+  await page.setViewportSize(mobileViewports[1]);
+  const account = await provisionIsolatedAccount(request, { prefix: 'inventory-cursor' });
+  const additionalRanches = ['Rancho Cursor Norte', 'Rancho Cursor Sur'];
+  for (const nombre of additionalRanches) {
+    const ranch = await request.post(`${E2E_API_URL}/api/ranchos`, {
+      headers: { Authorization: `Bearer ${account.token}` },
+      data: { nombre, ubicacionGeneral: 'Chihuahua Norte', estado: 'Activo' }
+    });
+    expect(ranch.status()).toBe(201);
+  }
+  const aretes = Array.from({ length: 3 }, () => `PWA-${crypto.randomUUID().slice(0, 8)}`);
+  for (const arete of aretes) {
+    const animal = await request.post(`${E2E_API_URL}/api/animales`, {
+      headers: { Authorization: `Bearer ${account.token}` },
+      data: {
+        idRancho: account.idRancho, arete, raza: 'Angus', sexo: 'Hembra',
+        fechaIngreso: '2026-11-29', procedencia: 'PROPIO', estado: 'Activo'
+      }
+    });
+    expect(animal.status()).toBe(201);
+  }
+
+  await loginViaUi(page, account.correo, account.contrasena);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await expect.poll(async () => {
+    const { cattle, ranches } = await readUserIndexedDb(page, account.idUsuario);
+    return {
+      cattle: cattle.filter((row) => '_ganabiviEncrypted' in row && !('arete' in row)).length,
+      ranches: ranches.filter((row) => '_ganabiviEncrypted' in row && !('nombre' in row)).length
+    };
+  }).toEqual({ cattle: 3, ranches: 3 });
+
+  await page.goto('/ranches');
+  await expect(page.getByRole('heading', { name: 'Ranchos', exact: true })).toBeVisible();
+  for (const nombre of additionalRanches) {
+    await expect(page.getByText(nombre, { exact: true }).last()).toBeVisible();
+  }
+  await page.goto('/dashboard');
+  await expect(page.getByRole('heading', { name: 'Resumen del Rancho' })).toBeVisible();
+  await page.getByRole('button', { name: 'Abrir menú de navegación' }).click();
+  await page.locator('#sidebar-active-ranch-select').selectOption(account.idRancho);
+  await page.getByRole('button', { name: 'Cerrar menú de navegación' }).click();
+  await expect(page.getByText('Hembras: 3 | Machos: 0')).toBeVisible();
+
+  await page.goto('/cattle');
+  await expect(page.getByRole('heading', { name: 'Inventario de Animales' })).toBeVisible();
+  for (const arete of aretes) {
+    await expect(page.getByText(arete, { exact: true }).first()).toBeVisible();
+  }
+  await expect(page.getByText('No se pudo cargar el inventario')).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
 });
 
 test('mantiene los controles de cabeceras públicas dentro de los insets al desplazar y rotar', {

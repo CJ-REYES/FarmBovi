@@ -163,6 +163,7 @@ describe('SyncScheduler — Ciclo de vida, recuperación automática, locks, rat
       quotaExceeded: false
     });
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: '/api/animales',

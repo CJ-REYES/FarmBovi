@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { db } from '../../lib/database/db';
 import { CattleProvider } from '../../context/CattleContext';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
+import { ConnectivityService } from '../../services/connectivity.service';
 import { SystemNotificationsService } from '../../services/system-notifications.service';
 import { PwaUpdateManager } from '../../pwa/update-manager';
 import Topbar from '../layout/Topbar';
@@ -14,11 +15,19 @@ import SyncStatusPanel from './SyncStatusPanel';
 const RANCH_ID = '11111111-1111-4111-8111-111111111111';
 const ANIMAL_ID = '22222222-2222-4222-8222-222222222222';
 
+function confirmInternet(isOnline: boolean) {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(isOnline);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('Healthy'));
+  return SyncScheduler.checkConnectivity();
+}
+
 describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos Locales)', () => {
   beforeEach(async () => {
     vi.restoreAllMocks();
+    ConnectivityService.discardPendingProbe();
     window.localStorage.clear();
     SystemNotificationsService.resetInMemoryCache();
+    await confirmInternet(true);
     await db.ranches.clear();
     await db.cattle.clear();
     await db.outbox.clear();
@@ -62,7 +71,7 @@ describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos 
 
   it('refleja pérdida y recuperación de conexión en Topbar y PwaStatus, y gestiona actualizaciones PWA', async () => {
     const user = userEvent.setup();
-    await SyncScheduler.refreshState(true);
+    await confirmInternet(true);
 
     render(
       <MemoryRouter>
@@ -77,15 +86,15 @@ describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos 
 
     // 1. Pérdida de conexión -> Topbar y PwaStatus reflejan modo offline
     await act(async () => {
-      await SyncScheduler.refreshState(false);
+      await confirmInternet(false);
     });
 
-    expect(await screen.findByText(/Sin conexión/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Conexión perdida · Modo Offline Activo/i)).toBeInTheDocument();
+    expect(await screen.findByText('Sin Internet', { exact: true })).toBeInTheDocument();
+    expect(await screen.findByText(/Sin Internet · Modo Offline Activo/i)).toBeInTheDocument();
 
     // 2. Recuperación de conexión -> aparece aviso de reconexión
     await act(async () => {
-      await SyncScheduler.refreshState(true);
+      await confirmInternet(true);
     });
 
     expect(await screen.findByText(/Conexión recuperada/i)).toBeInTheDocument();
@@ -106,7 +115,7 @@ describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos 
   });
 
   it('muestra en SyncStatusPanel el inventario de datos disponibles localmente en IndexedDB', async () => {
-    await SyncScheduler.refreshState(false);
+    await confirmInternet(false);
 
     render(<SyncStatusPanel />);
 
@@ -116,8 +125,23 @@ describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos 
     expect(screen.getByText(/Bovinos:/i)).toBeInTheDocument();
   });
 
+  it('muestra el error de IndexedDB y mantiene la conectividad en línea', async () => {
+    vi.spyOn(db.outbox, 'toArray').mockRejectedValueOnce(new DOMException('Read failed', 'UnknownError'));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(SyncScheduler.refreshState()).resolves.toMatchObject({
+        connectivityLabel: 'En línea',
+        syncState: 'error',
+        statusDetail: expect.stringContaining('IndexedDB')
+      });
+      expect(SystemNotificationsService.getHistory()).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('al entrar offline muestra notificación emergente temporal que se oculta automáticamente y queda registrada en Alertas del Sistema', async () => {
-    await SyncScheduler.refreshState(false);
+    await confirmInternet(false);
     vi.useFakeTimers();
 
     try {
@@ -128,18 +152,18 @@ describe('FE-03 — Experiencia Offline (Topbar, PwaStatus, Reconexión y Datos 
       );
 
       // Al entrar offline aparece inmediatamente el toast emergente
-      expect(screen.getByText('Modo Offline Activo')).toBeInTheDocument();
+      expect(screen.getByText('Sin Internet · Modo Offline Activo')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /Ver en Alertas del sistema/i })).toBeInTheDocument();
 
       // Tras unos segundos el toast desaparece automáticamente
       act(() => {
         vi.advanceTimersByTime(6000);
       });
-      expect(screen.queryByText('Modo Offline Activo')).not.toBeInTheDocument();
+      expect(screen.queryByText('Sin Internet · Modo Offline Activo')).not.toBeInTheDocument();
 
       // Queda registrada en el historial de alertas del sistema
       const history = SystemNotificationsService.getHistory();
-      expect(history.some((item) => item.titulo === 'Modo Offline Activo')).toBe(true);
+      expect(history.filter((item) => item.titulo === 'Sin Internet')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
