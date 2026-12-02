@@ -203,7 +203,7 @@ Toda operación local conserva su UUID `idOperacion` inmutable desde la creació
 
 Un CREATE conservado para intervención tras un traslado lleva `retiroDeRancho`. Con el bovino confirmado en el destino, un pesaje o una foto de ese destino pueden enviarse. El CREATE del origen mantiene `idOperacion`, ámbito y contenido. Si el bovino aún depende de un CREATE vigente, los registros y medios asociados siguen esperando su confirmación.
 
-Multimedia envía el UUID remoto del bovino en las consultas y en el vínculo de la subida. IndexedDB usa el UUID local en la ficha y el inventario. Si Pull confirma el retiro, las operaciones de fotos del rancho anterior quedan en revisión con `retiroDeRancho`. El archivo cifrado, el UUID de la operación y su contenido siguen disponibles en el dispositivo.
+Multimedia envía el UUID remoto del bovino en las consultas y en el vínculo de la subida. IndexedDB usa el UUID local en la ficha y el inventario. Si una foto histórica quedó indexada por el UUID remoto, la lectura offline lo resuelve con el bovino del mismo rancho y conserva el archivo y el registro original. Si Pull confirma el retiro, las operaciones de fotos del rancho anterior quedan en revisión con `retiroDeRancho`. El archivo cifrado, el UUID de la operación y su contenido siguen disponibles en el dispositivo.
 
 ### Garantías transaccionales y migraciones
 

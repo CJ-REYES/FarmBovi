@@ -81,6 +81,53 @@ async function computeBlobSha256(blob: Blob): Promise<string | null> {
   }
 }
 
+async function readMediaForCattle(
+  cattleIds: string[],
+  tipo?: LocalMedia['tipo'],
+  ranchByCattleId?: ReadonlyMap<string, string>
+): Promise<LocalMedia[]> {
+  const requestedIds = new Set(cattleIds);
+  const ids = [...requestedIds];
+  if (ids.length === 0) return [];
+
+  return db.transaction('r', [db.cattle, db.media], async () => {
+    const animals = await db.cattle.bulkGet(ids);
+    const scopes = new Map<string, { id: string; ranchId?: string }>();
+    for (const [index, id] of ids.entries()) {
+      const animal = animals[index];
+      const requestedRanch = ranchByCattleId?.get(id);
+      if (animal?.scopeRemoved || (requestedRanch && animal?.ranchId && requestedRanch !== animal.ranchId)) continue;
+      scopes.set(id, { id, ranchId: animal?.ranchId ?? requestedRanch });
+    }
+
+    // Las versiones anteriores podían indexar la foto con el UUID remoto.
+    for (const animal of animals) {
+      if (!animal || typeof animal.remoteId !== 'string') continue;
+      const scope = scopes.get(animal.id);
+      if (scope?.ranchId && !scopes.has(animal.remoteId) && !requestedIds.has(animal.remoteId)) {
+        scopes.set(animal.remoteId, scope);
+      }
+    }
+    if (scopes.size === 0) return [];
+
+    const rows = await db.media.where('cattleId').anyOf([...scopes.keys()])
+      .filter((row) => !row.deletedAt && !row.scopeRemoved && (!tipo || row.tipo === tipo)).toArray();
+
+    return rows.flatMap((row) => {
+      const scope = row.cattleId && scopes.get(row.cattleId);
+      if (!scope || (scope.ranchId && row.ranchId && row.ranchId !== scope.ranchId)) return [];
+      if (row.cattleId === scope.id) return [row];
+      // Un alias remoto solo acredita la relación si el archivo pertenece al rancho del bovino.
+      if (row.ranchId !== scope.ranchId) return [];
+      return [{
+        ...row,
+        cattleId: scope.id,
+        idEntidadRelacionada: row.entidadRelacionada === 'cattle' ? scope.id : row.idEntidadRelacionada
+      }];
+    });
+  });
+}
+
 export const MediaRepository = {
   async saveCapture(options: SaveMediaCaptureOptions): Promise<{
     media: LocalMedia;
@@ -347,10 +394,10 @@ export const MediaRepository = {
   },
 
   async getAllActive(options?: { cattleId?: string; tipo?: LocalMedia['tipo'] }): Promise<LocalMedia[]> {
-    const collection = options?.cattleId
-      ? db.media.where('cattleId').equals(options.cattleId)
-      : options?.tipo ? db.media.where('tipo').equals(options.tipo) : db.media.toCollection();
-    const rows = await collection.filter((m) => !m.deletedAt && (!options?.tipo || m.tipo === options.tipo)).toArray();
+    const rows = options?.cattleId
+      ? await readMediaForCattle([options.cattleId], options.tipo)
+      : await (options?.tipo ? db.media.where('tipo').equals(options.tipo) : db.media.toCollection())
+        .filter((row) => !row.deletedAt).toArray();
 
     return rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
   },
@@ -372,13 +419,8 @@ export const MediaRepository = {
       return map;
     }
 
-    const uniqueIds = cattleIds ? Array.from(new Set(cattleIds)) : undefined;
-    const rows = uniqueIds
-      ? await db.media
-          .where('cattleId')
-          .anyOf(uniqueIds)
-          .filter((m) => !m.deletedAt && m.tipo === 'FotoPerfil')
-          .toArray()
+    const rows = cattleIds
+      ? await readMediaForCattle(cattleIds, 'FotoPerfil', ranchByCattleId)
       : await db.media
           .where('tipo')
           .equals('FotoPerfil')

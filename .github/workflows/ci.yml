@@ -523,7 +523,8 @@ jobs:
     name: Playwright PWA & Offline Integration
     needs: frontend-quality-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Browser system packages can take over 15 minutes on a slow Ubuntu mirror.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -544,13 +545,16 @@ jobs:
         with:
           name: frontend-pwa-dist
           path: FrontEnd/dist
-      - name: Install dependencies and browser engines
-        working-directory: FrontEnd
+      - name: Install MariaDB for the isolated test database
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mariadb-server mariadb-client
-          npm ci
-          npx playwright install --with-deps chromium webkit
+      - name: Install frontend dependencies
+        working-directory: FrontEnd
+        run: npm ci
+      - name: Install Chromium and WebKit with system dependencies
+        working-directory: FrontEnd
+        run: npx playwright install --with-deps chromium webkit
       - name: Run browser scenarios against .NET and isolated MariaDB
         working-directory: FrontEnd
         env:
