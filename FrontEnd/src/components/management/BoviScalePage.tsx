@@ -26,7 +26,8 @@ import {
 } from 'lucide-react';
 import { WeighingRepository } from '../../lib/database/repositories/weighing.repository';
 import type { LocalWeighing, LocalWeighingAnalysisJob } from '../../lib/database/schema';
-import { BoviScaleAnalysisService } from '../../services/boviscale-analysis.service';
+import { BoviScaleAnalysisService, type PendingBoviScaleRequest } from '../../services/boviscale-analysis.service';
+import { MediaSyncEngine } from '../../services/sync/media-sync.engine';
 import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
 import {
@@ -43,7 +44,6 @@ import type { Cattle } from '../../types/cattle';
 import {
   MEDIA_BACKEND_DEPENDENCY,
   PHOTO_CAPTURE_LIMITS,
-  type AnimalPhotoType,
   type PhotoStorageSummary,
   type StoredAnimalPhoto
 } from '../../types/media';
@@ -172,10 +172,6 @@ export default function BoviScalePage() {
   const [selectedCattleId, setSelectedCattleId] = useState<string>(
     () => searchParams.get('animal') || ''
   );
-  const [photoType, setPhotoType] = useState<AnimalPhotoType>(() => {
-    const paramTipo = searchParams.get('tipo');
-    return paramTipo === 'FotoPerfil' ? 'FotoPerfil' : 'BoviScaleVision';
-  });
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -211,10 +207,12 @@ export default function BoviScalePage() {
     idSolicitud: string;
     cattleId: string;
     mediaId?: string;
+    replaceLegacyEvidence: boolean;
   } | null>(null);
   const [animalWeighings, setAnimalWeighings] = useState<LocalWeighing[]>([]);
   const [loadingWeighings, setLoadingWeighings] = useState<boolean>(false);
-  const [pendingOfflineJobs, setPendingOfflineJobs] = useState<LocalWeighingAnalysisJob[]>([]);
+  const [pendingOfflineJobs, setPendingOfflineJobs] = useState<PendingBoviScaleRequest[]>([]);
+  const [legacyReplacement, setLegacyReplacement] = useState<PendingBoviScaleRequest | null>(null);
 
   // Referencias de hardware y control de concurrencia
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -300,56 +298,53 @@ export default function BoviScalePage() {
     };
   }, [pendingCapture]);
 
-  const loadGallery = useCallback(async (filterCattleId: string) => {
-    setLoadingGallery(true);
+  const galleryRead = useRef({ revision: 0 });
+  const loadGallery = useCallback(async (filterCattleId: string, showLoading = true) => {
+    const read = ++galleryRead.current.revision;
+    if (showLoading) setLoadingGallery(true);
     setGalleryError(null);
     try {
       const result = await PhotoCaptureService.listPhotos({
+        tipo: 'BoviScaleVision', preferRemote: false,
         cattleId: filterCattleId !== 'todos' ? filterCattleId : undefined
       });
+      if (read !== galleryRead.current.revision) return;
       setPhotos(result.photos);
       setAnimals(result.animals);
       setStorage(result.storage);
     } catch (err) {
+      if (read !== galleryRead.current.revision) return;
       setGalleryError(
         err instanceof Error
           ? err.message
           : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
       );
     } finally {
-      setLoadingGallery(false);
+      if (read === galleryRead.current.revision) setLoadingGallery(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
+    const reads = galleryRead.current;
     void (async () => {
-      try {
-        const result = await PhotoCaptureService.listPhotos({
-          cattleId: galleryAnimalFilter !== 'todos' ? galleryAnimalFilter : undefined
-        });
-        if (!active) return;
-        setPhotos(result.photos);
-        setAnimals(result.animals);
-        setStorage(result.storage);
-        setGalleryError(null);
-      } catch (err) {
-        if (!active) return;
-        setGalleryError(
-          err instanceof Error
-            ? err.message
-            : 'No se pudieron recuperar las fotografías guardadas en este dispositivo.'
-        );
-      } finally {
-        if (active) {
-          setLoadingGallery(false);
-        }
-      }
-    })();
+      await loadGallery(galleryAnimalFilter, false);
+      if (!active) return;
+      const pulled = await MediaSyncEngine.pullRemoteMedia({
+        cattleId: galleryAnimalFilter === 'todos' ? undefined : galleryAnimalFilter
+      });
+      if (active && pulled > 0) await loadGallery(galleryAnimalFilter, false);
+    })().catch(() => undefined);
+
+    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['media', 'cattle'], () => {
+      void loadGallery(galleryAnimalFilter, false);
+    });
     return () => {
       active = false;
+      reads.revision++;
+      unsubscribe();
     };
-  }, [galleryAnimalFilter]);
+  }, [galleryAnimalFilter, loadGallery]);
 
   useEffect(() => {
     void PermissionsManagerService.refreshPassiveStates().then((snap) => {
@@ -588,7 +583,8 @@ export default function BoviScalePage() {
       const result = await PhotoCaptureService.savePhoto({
         blob: pendingCapture.blob,
         cattleId: selectedCattleId,
-        tipo: photoType,
+        tipo: 'BoviScaleVision',
+        deferUpload: true,
         nombreArchivo: pendingCapture.nombreArchivo,
         fechaCaptura: pendingCapture.fechaCaptura,
         origenFechaCaptura: pendingCapture.source === 'camera' ? 'captura' : 'registro',
@@ -598,6 +594,7 @@ export default function BoviScalePage() {
 
       setPendingCapture(null);
       setFeedbackMsg(result.syncMessage);
+      void SyncScheduler.handleLocalMutationDetected().catch(() => undefined);
       await loadGallery(galleryAnimalFilter);
     } catch (err) {
       setCaptureError(
@@ -615,13 +612,15 @@ export default function BoviScalePage() {
   }) => {
     if (isEstimating || isSaving) return;
 
+    const previous = options?.retry ? lastEstimationContext : null;
+    const replace = !options?.existingPhoto && !options?.retry ? legacyReplacement : null;
+    const replaceLegacyEvidence = previous?.replaceLegacyEvidence ?? Boolean(replace);
     const targetCattleId =
+      replace?.idBovino ||
       options?.existingPhoto?.cattleId ||
-      (options?.retry ? lastEstimationContext?.cattleId : undefined) ||
+      previous?.cattleId ||
       selectedCattleId;
-    const targetMediaId =
-      options?.existingPhoto?.id ||
-      (options?.retry ? lastEstimationContext?.mediaId : undefined);
+    const targetMediaId = options?.existingPhoto?.id ?? previous?.mediaId;
     const targetBlob = !targetMediaId ? pendingCapture?.blob : undefined;
 
     setCaptureError(null);
@@ -647,10 +646,7 @@ export default function BoviScalePage() {
       setSelectedCattleId(targetCattleId);
     }
 
-    const requestId =
-      options?.retry && lastEstimationContext?.idSolicitud
-        ? lastEstimationContext.idSolicitud
-        : generateUuid();
+    const requestId = previous?.idSolicitud ?? replace?.idTrabajo ?? generateUuid();
 
     setIsEstimating(true);
     setRetryableEstimation(false);
@@ -661,24 +657,23 @@ export default function BoviScalePage() {
           cattleId: targetCattleId,
           blob: targetBlob,
           existingMediaId: targetMediaId,
-          tipo:
-            options?.existingPhoto?.tipo === 'FotoPerfil'
-              ? 'FotoPerfil'
-              : options?.existingPhoto
-                ? 'BoviScaleVision'
-                : photoType,
+          tipo: 'BoviScaleVision',
           nombreArchivo: options?.existingPhoto?.nombreArchivo ?? pendingCapture?.nombreArchivo,
           fechaCaptura: targetBlob ? pendingCapture?.fechaCaptura : undefined,
           origenFechaCaptura: targetBlob ? pendingCapture?.source === 'camera' ? 'captura' : 'registro' : undefined,
           vistaCaptura: targetBlob ? pendingCapture?.vistaCaptura : undefined,
           condicionesCaptura: targetBlob ? pendingCapture?.condicionesCaptura : undefined,
-          idSolicitud: requestId
+          idSolicitud: requestId,
+          replaceLegacyEvidence
         },
         (step) => {
           setEstimationStep(step);
         }
       );
 
+      if (replaceLegacyEvidence && (result.ok || result.mediaId)) {
+        setLegacyReplacement((current) => current?.idTrabajo === requestId ? null : current);
+      }
       if (result.ok && result.estimation) {
         setEstimationResult(result.estimation);
         setEstimationStep('pesaje_registrado');
@@ -706,9 +701,11 @@ export default function BoviScalePage() {
         setLastEstimationContext({
           idSolicitud: result.idSolicitud,
           cattleId: targetCattleId,
-          mediaId: result.mediaId
+          mediaId: result.mediaId,
+          replaceLegacyEvidence: replaceLegacyEvidence && !result.mediaId
         });
         if (result.mediaId) {
+          if (result.queuedOffline) setPendingCapture(null);
           await Promise.all([loadGallery(galleryAnimalFilter), loadPendingOfflineJobs()]);
         } else if (result.queuedOffline) {
           await loadPendingOfflineJobs();
@@ -928,43 +925,20 @@ export default function BoviScalePage() {
           </div>
 
           <div className="p-5 space-y-4 flex-1 flex flex-col">
-            {/* Selector de Animal (con buscador interno por arete) + Tipo */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <AnimalSelectField
-                  id="boviscale-animal"
-                  name="idAnimal"
-                  label="Animal Asociado"
-                  required
-                  value={selectedCattleId}
-                  options={animalOptions}
-                  placeholder="Selecciona un animal por arete"
-                  searchPlaceholder="Buscar animal por arete o raza..."
-                  onChange={(id) => {
-                    setSelectedCattleId(id);
-                    setCaptureError(null);
-                  }}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="boviscale-tipo"
-                  className="block text-[13px] font-semibold text-brand-slate mb-1.5"
-                >
-                  Tipo de Fotografía
-                </label>
-                <select
-                  id="boviscale-tipo"
-                  value={photoType}
-                  onChange={(e) => setPhotoType(e.target.value as AnimalPhotoType)}
-                  className="w-full h-[42px] px-3 bg-surface-white border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
-                >
-                  <option value="BoviScaleVision">BoviScale (Perfil lateral)</option>
-                  <option value="FotoPerfil">Foto de perfil</option>
-                </select>
-              </div>
-            </div>
+            <AnimalSelectField
+              id="boviscale-animal"
+              name="idAnimal"
+              label="Animal Asociado"
+              required
+              value={selectedCattleId}
+              options={animalOptions}
+              placeholder="Selecciona un animal por arete"
+              searchPlaceholder="Buscar animal por arete o raza..."
+              onChange={(id) => {
+                setSelectedCattleId(id);
+                setCaptureError(null);
+              }}
+            />
 
             {/* Errores de permisos de cámara o validación */}
             {cameraError && (
@@ -989,6 +963,17 @@ export default function BoviScalePage() {
 
             {/* Área Visual: Vista previa Blob, Cámara en vivo o Estado inactivo */}
             <div className="relative flex-1 bg-black/5 rounded-xl border border-border-light overflow-hidden flex items-center justify-center min-h-[320px]">
+              {legacyReplacement && (
+                <div role="status" className="flex flex-wrap items-center gap-2 text-[12px] text-brand-slate">
+                  <span>Captura o selecciona una imagen BoviScale para sustituir la evidencia de {animalById.get(legacyReplacement.idBovino)?.arete ?? 'este bovino'}.</span>
+                  <button type="button" className="font-semibold underline" onClick={() => {
+                    setLegacyReplacement(null);
+                    setLastEstimationContext(null);
+                  }}>
+                    Dejar de sustituir
+                  </button>
+                </div>
+              )}
               {pendingCapture && previewObjectUrl ? (
                 <div className="w-full flex flex-col items-center p-2 space-y-2">
                   <img
@@ -1303,17 +1288,53 @@ export default function BoviScalePage() {
                               {formatDateTimeDisplay(job.fechaCreacion)}
                             </p>
                             <p className="text-[11px] text-brand-slate/65 truncate">
-                              {job.ultimoError || 'Esperando conexión con el servidor para estimar peso.'}
+                              {job.requiereNuevaEvidencia
+                                ? 'Requiere una captura BoviScale para continuar.'
+                                : job.ultimoError || 'Pendiente de análisis'}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            disabled={isEstimating}
-                            onClick={() => void handleProcessPendingJob(job)}
-                            className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
-                          >
-                            Procesar pendiente
-                          </button>
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {job.requiereNuevaEvidencia ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isEstimating}
+                                  onClick={() => {
+                                    setLegacyReplacement(job);
+                                    setLastEstimationContext(null);
+                                    setSelectedCattleId(job.idBovino);
+                                    setPendingCapture(null);
+                                  }}
+                                  className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
+                                >
+                                  Sustituir evidencia
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isEstimating}
+                                  onClick={() => void BoviScaleAnalysisService.cancelOfflineRequest(job.idTrabajo).then(async () => {
+                                    if (legacyReplacement?.idTrabajo === job.idTrabajo) setLegacyReplacement(null);
+                                    setLastEstimationContext((current) => current?.idSolicitud === job.idTrabajo ? null : current);
+                                    await loadPendingOfflineJobs();
+                                  }).catch((error: unknown) => {
+                                    setEstimationError(error instanceof Error ? error.message : 'No se pudo cancelar la solicitud.');
+                                  })}
+                                  className="shrink-0 px-2.5 py-1 text-brand-slate font-semibold text-[11px] disabled:opacity-50"
+                                >
+                                  Cancelar solicitud
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isEstimating}
+                                onClick={() => void handleProcessPendingJob(job)}
+                                className="shrink-0 px-2.5 py-1 rounded-md bg-brand-primary/10 hover:bg-brand-primary/20 text-brand-primary font-semibold text-[11px] disabled:opacity-50"
+                              >
+                                Procesar pendiente
+                              </button>
+                            )}
+                          </div>
                         </li>
                       );
                     })}
@@ -1414,7 +1435,7 @@ export default function BoviScalePage() {
                       </div>
 
                       <p className="text-[11px] text-brand-slate/70">
-                        {photo.tipo === 'FotoPerfil' ? 'Foto de perfil' : 'BoviScale'} ·{' '}
+                        BoviScale ·{' '}
                         {formatBytesHuman(photo.tamanoBytes)} · {photo.mimeType}
                       </p>
 
@@ -1559,7 +1580,7 @@ export default function BoviScalePage() {
               <div>
                 <h3 id="inspect-photo-title" className="font-bold text-[15px] text-brand-forest">
                   {animalById.get(inspectPhoto.cattleId)?.arete || inspectPhoto.cattleId} —{' '}
-                  {inspectPhoto.tipo === 'FotoPerfil' ? 'Foto de perfil' : 'BoviScale'}
+                  BoviScale
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}

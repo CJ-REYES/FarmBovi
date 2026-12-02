@@ -1,6 +1,6 @@
 import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
+import { ApiError, authApi, hasActiveAuthSession, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
 import { AuthTokenStore } from '../lib/auth-storage';
 import { DatabaseManager, FarmBoviLocalDB, db } from '../lib/database/db';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
@@ -10,6 +10,7 @@ import { exportAccountDataKey } from '../lib/security/local-crypto';
 import { redactSensitiveText, sanitizeErrorForLog } from '../lib/security/log-sanitizer';
 import { securityVaultDb } from '../lib/security/pwa-vault.db';
 import { AuthService } from './auth.service';
+import { ConnectivityService } from './connectivity.service';
 import { InactivityLockService } from './inactivity-lock.service';
 import { OfflineUnlockService } from './offline-unlock.service';
 import { PushSyncEngine } from './sync/push-sync.engine';
@@ -276,7 +277,67 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect(preservedOps[0].estado).toBe('pending');
   });
 
-  it('ignora una revalidación offline antigua rechazada después de autenticar la cuenta siguiente', async () => {
+  it('comparte la revalidación y reintenta si la salud se recupera mientras sigue pendiente', async () => {
+    const a = {
+      token: buildJwt(USER_A, 3600), expiraEn: new Date(Date.now() + 3600_000).toISOString(),
+      idUsuario: USER_A, nombre: 'Usuario A', correo: 'a@farmbovi.test', ranchos: []
+    };
+    vi.spyOn(authApi, 'login').mockResolvedValue(a);
+    vi.spyOn(ranchesApi, 'list').mockResolvedValue([]);
+    const { session } = await AuthService.login(a.correo, 'ClaveA123!');
+    await OfflineUnlockService.enrollPinForOnlineSession(session, '482913');
+    await AuthService.lockNativeSession();
+    setOnline(false);
+    expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
+    await ConnectivityService.checkBackendAvailability();
+
+    setOnline(true);
+    let rejectOffline!: (error: Error) => void;
+    const revalidation = vi.spyOn(authApi, 'revalidate')
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOffline = reject; }))
+      .mockResolvedValueOnce({
+        autorizado: true, permitirSincronizacion: true, estadoSesion: 'Activa', estadoDispositivo: 'Activo',
+        idUsuario: USER_A, nombre: a.nombre, correo: a.correo, expiraEn: a.expiraEn, ranchos: [],
+        idSesion: 'sesion-a', idDispositivoUsuario: 'usuario-dispositivo-a', idDispositivo: 'dispositivo-a',
+        ranchosRevocados: [], fechaServidorUtc: new Date().toISOString()
+      });
+    vi.spyOn(authApi, 'getSession').mockRejectedValueOnce(new ApiError('Sin servicio', 503));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('Healthy', { headers: { 'Content-Type': 'text/plain' } })
+    );
+    const sync = vi.spyOn(SyncScheduler, 'handleAuthSessionChanged');
+    const stop = AuthService.startLifecycleListeners();
+    try {
+      const pending = AuthService.revalidateOfflineSessionOnline();
+      window.dispatchEvent(new Event('online'));
+      const healthy = await ConnectivityService.checkBackendAvailability();
+      expect(healthy).toMatchObject({ state: 'online' });
+      window.dispatchEvent(new Event('focus'));
+      // Metadatos de una pestaña anterior todavía presentes durante el desbloqueo local.
+      localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify({ idUsuario: USER_A, expiraEn: a.expiraEn }));
+      expect(hasActiveAuthSession()).toBe(false);
+      expect(await SyncScheduler.triggerSync('manual', healthy!)).toBeNull();
+      expect(await SyncScheduler.triggerSync('periodic_poll', healthy!)).toBeNull();
+      await SyncScheduler.handleBackgroundSyncRequested();
+      expect(await SyncScheduler.retryFailedOperations()).toBeNull();
+      expect(await PushSyncEngine.pushPendingOperations()).toMatchObject({ status: 'session_changed' });
+      expect(AuthService.revalidateOfflineSessionOnline()).toBe(pending);
+      expect(revalidation).toHaveBeenCalledOnce();
+      expect(sync).not.toHaveBeenCalled();
+      rejectOffline(new ApiError('Sin servicio', 503));
+
+      expect(await pending).toBe(true);
+      expect(revalidation).toHaveBeenCalledTimes(2);
+      expect(AuthService.getSnapshot()).toMatchObject({ idUsuario: USER_A, authMode: 'cookie' });
+      expect(sync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        userId: USER_A, hasOnlineSession: true, triggerSyncIfOnline: true
+      }));
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(['cambio de cuenta', 'cierre de sesión'])('ignora una respuesta de revalidación anterior tras %s', async (transition) => {
     const loginResponse = (idUsuario: string, correo: string) => ({
       token: buildJwt(idUsuario, 3600),
       expiraEn: new Date(Date.now() + 3600_000).toISOString(),
@@ -293,20 +354,41 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     expect((await AuthService.unlockOfflineWithPin('482913', USER_A)).unlocked).toBe(true);
 
     setOnline(true);
-    let rejectOld!: (error: Error) => void;
-    const revalidation = vi.spyOn(authApi, 'revalidate').mockImplementation(() =>
-      new Promise((_resolve, reject) => { rejectOld = reject; })
-    );
+    let settleOld!: () => void;
+    const revalidation = vi.spyOn(authApi, 'revalidate').mockImplementation(() => new Promise((resolve, reject) => {
+      settleOld = () => {
+        if (transition === 'cambio de cuenta') {
+          reject(new ApiError('Sesión anterior denegada', 401));
+        } else {
+          resolve({
+            autorizado: true, permitirSincronizacion: true, estadoSesion: 'Activa', estadoDispositivo: 'Activo',
+            idUsuario: USER_A, nombre: a.nombre, correo: a.correo, expiraEn: a.expiraEn, ranchos: [],
+            idSesion: 'sesion-a', idDispositivoUsuario: 'usuario-dispositivo-a', idDispositivo: 'dispositivo-a',
+            ranchosRevocados: [], fechaServidorUtc: new Date().toISOString()
+          });
+        }
+      };
+    }));
     const pending = AuthService.revalidateOfflineSessionOnline();
     expect(revalidation).toHaveBeenCalledOnce();
-    await AuthService.login(b.correo, 'ClaveB123!');
-    rejectOld(new ApiError('Sesión anterior denegada', 401));
+    if (transition === 'cambio de cuenta') {
+      await AuthService.login(b.correo, 'ClaveB123!');
+    } else {
+      AuthService.logout({ skipServerCall: true });
+    }
+    settleOld();
 
     expect(await pending).toBe(false);
-    expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_B);
-    expect(AuthTokenStore.getAccessToken()).toBe(b.token);
     expect(AuthService.needsOnlineRevalidation()).toBe(false);
-    expect(DatabaseManager.getActiveUserId()).toBe(USER_B);
+    if (transition === 'cambio de cuenta') {
+      expect(AuthService.getSnapshot()?.idUsuario).toBe(USER_B);
+      expect(AuthTokenStore.getAccessToken()).toBe(b.token);
+      expect(DatabaseManager.getActiveUserId()).toBe(USER_B);
+    } else {
+      expect(AuthService.getSnapshot()).toBeNull();
+      expect(AuthTokenStore.getAccessToken()).toBeNull();
+      expect(DatabaseManager.isLocked()).toBe(true);
+    }
   });
 
   it('conserva el bloqueo ante una recarga con metadatos anteriores y lo borra tras un PIN válido', async () => {

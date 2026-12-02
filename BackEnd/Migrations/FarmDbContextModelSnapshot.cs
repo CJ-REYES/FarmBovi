@@ -246,6 +246,9 @@ namespace FarmBovi.Api.Migrations
                     b.Property<DateTime>("FechaCarga")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<DateTime?>("FechaSeleccionPerfil")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<Guid?>("IdAnimal")
                         .HasColumnType("char(36)");
 

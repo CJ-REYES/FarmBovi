@@ -35,12 +35,14 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
 
     try {
       return await db.transaction('rw', [this.table, db.outbox, db.syncConflicts], async () => {
-        const duplicate = await this.table.filter((animal) => {
+        // La comparación usa los campos descifrados. La consulta en bloque evita
+        // un descifrado por evento del cursor y permite conservar el esquema.
+        const duplicate = (await this.table.toArray()).some((animal) => {
           const reservesTag = !animal.deletedAt || animal.remoteId || animal.serverVersion != null ||
             animal.syncStatus !== 'synced';
           const assignedTag = localEarTagKey(animal.arete) || localEarTagKey(animal.areteSiniiga);
           return animal.id !== data.id && Boolean(reservesTag) && assignedTag === tag;
-        }).first();
+        });
 
         if (duplicate) {
           throw new CattleValidationError(EAR_TAG_UNAVAILABLE_MESSAGE, { arete: EAR_TAG_UNAVAILABLE_MESSAGE });
@@ -103,9 +105,9 @@ class CattleTransactionalRepository extends BaseTransactionalRepository<LocalCat
       ? db.cattle.where('ranchId').equals(options.ranchId)
       : db.cattle.toCollection();
 
-    const items = await collection.filter((c) =>
+    const items = (await collection.toArray()).filter((c) =>
       !c.scopeRemoved && (options?.includeDeleted || !c.deletedAt)
-    ).toArray();
+    );
 
     return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }

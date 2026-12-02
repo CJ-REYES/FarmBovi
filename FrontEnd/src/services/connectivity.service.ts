@@ -1,6 +1,15 @@
-import { BACKEND_ROUTES, apiProbeEndpoint, buildApiUrl } from '../lib/api';
+import { apiProbeEndpoint, buildApiUrl } from '../lib/api';
+
+export type ConnectivityState = 'online' | 'offline' | 'backend_unreachable';
+
+export const CONNECTIVITY_LABELS: Record<ConnectivityState, string> = {
+  online: 'En línea',
+  offline: 'Sin Internet',
+  backend_unreachable: 'Sin conexión al servidor'
+};
 
 export interface ConnectivityProbeResult {
+  state: ConnectivityState;
   isOnline: boolean;
   backendReachable: boolean;
   checkedEndpoint: string;
@@ -10,24 +19,64 @@ export interface ConnectivityProbeResult {
 
 type ConnectivityListener = (result: ConnectivityProbeResult) => void;
 
+const RETRY_DELAY_MS = 750;
 const listeners = new Set<ConnectivityListener>();
 let lastKnownResult: ConnectivityProbeResult | null = null;
-let inFlightProbe: Promise<ConnectivityProbeResult> | null = null;
+let inFlightProbe: { controller: AbortController; result: Promise<ConnectivityProbeResult | null> } | null = null;
 
-function notifyListeners(result: ConnectivityProbeResult): void {
+function publish(state: ConnectivityState, httpStatus: number | null): ConnectivityProbeResult {
+  const isOnline = state === 'online';
+  const result = {
+    state, isOnline, backendReachable: isOnline, httpStatus,
+    checkedEndpoint: ConnectivityService.getProbeEndpoint(),
+    checkedAt: new Date().toISOString()
+  };
+  const changed = lastKnownResult?.state !== result.state;
   lastKnownResult = result;
-  for (const listener of listeners) {
-    try {
-      listener(result);
-    } catch (err) {
-      console.error('Error en suscriptor de conectividad:', err);
+  if (changed) {
+    for (const listener of listeners) {
+      try {
+        listener(result);
+      } catch (err) {
+        console.error('Error en suscriptor de conectividad:', err);
+      }
     }
   }
+  return result;
+}
+
+function deviceIsOffline(): boolean {
+  return globalThis.navigator?.onLine === false;
+}
+
+async function probeServer(signal: AbortSignal, timeoutMs: number): Promise<ConnectivityProbeResult | null> {
+  let httpStatus: number | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await apiProbeEndpoint(ConnectivityService.getProbeEndpoint(), timeoutMs, signal);
+      if (signal.aborted) return null;
+      if (deviceIsOffline()) return publish('offline', null);
+      httpStatus = response.status;
+      if (response.ok && /^text\/plain(?:;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
+        return publish('online', httpStatus);
+      }
+    } catch {
+      if (signal.aborted) return null;
+      if (deviceIsOffline()) return publish('offline', null);
+      httpStatus = null;
+    }
+    if (attempt === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      if (signal.aborted) return null;
+      if (deviceIsOffline()) return publish('offline', null);
+    }
+  }
+  return publish('backend_unreachable', httpStatus);
 }
 
 export const ConnectivityService = {
   getProbeEndpoint(): string {
-    return buildApiUrl(BACKEND_ROUTES.ANIMALES);
+    return buildApiUrl('/health');
   },
 
   getLastResult(): ConnectivityProbeResult | null {
@@ -41,86 +90,24 @@ export const ConnectivityService = {
     };
   },
 
-  async checkBackendAvailability(timeoutMs = 5000): Promise<ConnectivityProbeResult> {
-    // Coalescer sondas concurrentes en vuelo para evitar ráfagas HTTP redundantes
-    if (inFlightProbe) {
-      return await inFlightProbe;
+  discardPendingProbe(): void {
+    const stale = inFlightProbe;
+    inFlightProbe = null;
+    stale?.controller.abort();
+  },
+
+  async checkBackendAvailability(timeoutMs = 5000): Promise<ConnectivityProbeResult | null> {
+    if (deviceIsOffline()) {
+      this.discardPendingProbe();
+      return publish('offline', null);
     }
 
-    const probeTask = (async (): Promise<ConnectivityProbeResult> => {
-      const checkedEndpoint = this.getProbeEndpoint();
-      const checkedAt = new Date().toISOString();
-
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        const offlineResult: ConnectivityProbeResult = {
-          isOnline: false,
-          backendReachable: false,
-          checkedEndpoint,
-          httpStatus: null,
-          checkedAt
-        };
-        notifyListeners(offlineResult);
-        return offlineResult;
-      }
-
-      try {
-        const response = await apiProbeEndpoint(checkedEndpoint, timeoutMs);
-
-        const contentType = response.headers.get('Content-Type') || '';
-        const isBadGateway =
-          response.status === 502 ||
-          response.status === 503 ||
-          response.status === 504 ||
-          contentType.includes('text/html');
-
-        if (isBadGateway) {
-          const gatewayResult: ConnectivityProbeResult = {
-            isOnline: false,
-            backendReachable: false,
-            checkedEndpoint,
-            httpStatus: response.status,
-            checkedAt
-          };
-          notifyListeners(gatewayResult);
-          return gatewayResult;
-        }
-
-        // 200-299, 401, 403 o 405 confirman respuesta real del controlador ASP.NET Core
-        const reachable =
-          response.ok ||
-          response.status === 401 ||
-          response.status === 403 ||
-          response.status === 405;
-
-        const probeResult: ConnectivityProbeResult = {
-          isOnline: reachable,
-          backendReachable: reachable,
-          checkedEndpoint,
-          httpStatus: response.status,
-          checkedAt
-        };
-        notifyListeners(probeResult);
-        return probeResult;
-      } catch {
-        const failedResult: ConnectivityProbeResult = {
-          isOnline: false,
-          backendReachable: false,
-          checkedEndpoint,
-          httpStatus: null,
-          checkedAt
-        };
-        notifyListeners(failedResult);
-        return failedResult;
-      }
-    })();
-
-    inFlightProbe = probeTask;
-    try {
-      return await probeTask;
-    } finally {
-      if (inFlightProbe === probeTask) {
-        inFlightProbe = null;
-      }
-    }
+    if (inFlightProbe) return await inFlightProbe.result;
+    const controller = new AbortController();
+    const result = probeServer(controller.signal, timeoutMs).finally(() => {
+      if (inFlightProbe?.controller === controller) inFlightProbe = null;
+    });
+    inFlightProbe = { controller, result };
+    return await result;
   }
 };

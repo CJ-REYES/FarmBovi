@@ -10,7 +10,7 @@ import {
 import { BoviScaleAnalysisService } from '../boviscale-analysis.service';
 import { MediaSyncEngine, type MediaSyncSummary } from './media-sync.engine';
 import { SyncCrossTabLock } from './sync-lock';
-import { readSyncSession } from './sync-session';
+import { canSyncActiveAccount, readSyncSession } from './sync-session';
 
 /**
  * Resuelve la lista ordenada de ranchos a sincronizar (priorizando el rancho predeterminado):
@@ -89,6 +89,7 @@ export const SyncEngine = {
       ignoreReconciliationBackoff?: boolean;
       expectedUserId?: string | null;
       isSessionStillValid?: () => boolean;
+      waitForAccountLock?: boolean;
     }
   ): Promise<FullSyncCycleResult | null> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -96,7 +97,7 @@ export const SyncEngine = {
       return null;
     }
 
-    if (DatabaseManager.isLocked()) {
+    if (DatabaseManager.isLocked() || !canSyncActiveAccount()) {
       lastSkipReason = 'session_changed';
       return null;
     }
@@ -114,7 +115,7 @@ export const SyncEngine = {
     const isDatabaseCurrent = DatabaseManager.captureContext();
 
     const isContextStillValid = (): boolean => {
-      if (!isDatabaseCurrent()) return false;
+      if (!isDatabaseCurrent() || !canSyncActiveAccount()) return false;
       if (expectedUserId !== null) {
         const currentStoredUserId = readSyncSession()?.userId ?? null;
         if (currentStoredUserId !== null && currentStoredUserId !== expectedUserId) {
@@ -253,7 +254,7 @@ export const SyncEngine = {
                 (mediaSummary &&
                   (mediaSummary.uploadedCount > 0 ||
                     mediaSummary.deletedCount > 0 ||
-                    mediaSummary.pulledCount > 0))
+                    mediaSummary.pulledCount > 0 || (mediaSummary.profileSelections ?? 0) > 0))
             );
 
             return {
@@ -279,7 +280,10 @@ export const SyncEngine = {
               finishedAt: new Date().toISOString()
             };
           },
-          { userId: expectedUserId }
+          {
+            userId: expectedUserId,
+            waitSignal: pullOptions?.waitForAccountLock ? DatabaseManager.getAccountRequestContext()?.signal : undefined
+          }
         );
 
         if (!lockOutcome.acquired) {
@@ -289,6 +293,10 @@ export const SyncEngine = {
 
         return lockOutcome.value;
       } catch (err) {
+        if (!isContextStillValid()) {
+          lastSkipReason = 'session_changed';
+          return null;
+        }
         console.error('Error en el ciclo de sincronización:', err);
         return null;
       } finally {

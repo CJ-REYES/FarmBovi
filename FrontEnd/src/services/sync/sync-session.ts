@@ -9,6 +9,13 @@ interface SyncSession {
   preferredRanchId?: string;
 }
 
+export function canSyncActiveAccount(): boolean {
+  const userId = DatabaseManager.getActiveUserId();
+  const session = readAuthSessionContext();
+  // La base de cuenta puede estar abierta antes de terminar de autorizar la sesión.
+  return session?.authMode !== 'offline-local' && (!userId || session?.idUsuario === userId);
+}
+
 function readStorage(storage: 'sessionStorage' | 'localStorage', key: string): string | null {
   try {
     return typeof window === 'undefined' ? null : window[storage]?.getItem(key) ?? null;

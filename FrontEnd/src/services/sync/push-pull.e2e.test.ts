@@ -552,6 +552,7 @@ describe('PAQUETE FE-05 — Integración Push/Pull extremo a extremo entre 2 dis
     server = new BackendSyncServerSimulator();
     vi.spyOn(globalThis, 'fetch').mockImplementation(server.handleFetch);
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: '/api/sync/cambios',

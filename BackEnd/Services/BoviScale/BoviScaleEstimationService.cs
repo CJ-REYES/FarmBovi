@@ -120,6 +120,7 @@ public sealed class BoviScaleEstimationService(
                 ValidationField: "idSolicitud");
         }
 
+        using var requestLock = await idempotencyCoordinator.AcquireAsync(idSolicitud, ct);
         var activeRanches = access.ActiveRanchIds(userId);
         var existing = await (from p in db.Pesajes.AsNoTracking()
                               join a in db.Animales.AsNoTracking() on p.IdAnimal equals a.IdAnimal
@@ -135,7 +136,8 @@ public sealed class BoviScaleEstimationService(
             return new BoviScaleServiceOutcome(
                 StatusCodes.Status404NotFound,
                 ErrorTitle: "Recurso no encontrado.",
-                ErrorDetail: "No existe una estimación registrada para el identificador de solicitud indicado.");
+                ErrorDetail: "No existe una estimación registrada para el identificador de solicitud indicado.",
+                ErrorCode: "BOVISCALE_ESTIMATION_NOT_FOUND");
         }
 
         return new BoviScaleServiceOutcome(
@@ -247,6 +249,9 @@ public sealed class BoviScaleEstimationService(
                 "La fotografía seleccionada debe estar asociada al bovino indicado.",
                 nameof(request.IdArchivo));
         }
+
+        if (!string.Equals(media.Tipo, "BoviScaleVision", StringComparison.OrdinalIgnoreCase))
+            return ValidationFail("Selecciona una captura BoviScale para solicitar el análisis.", nameof(request.IdArchivo));
 
         if (!BoviScalePythonOptions.SupportsBoviScaleIaMimeType(media.MimeType))
             return ValidationFail("Selecciona una fotografía en formato JPEG, PNG o WebP.", nameof(request.IdArchivo));

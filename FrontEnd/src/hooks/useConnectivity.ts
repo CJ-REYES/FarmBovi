@@ -14,44 +14,27 @@ export function useConnectivity(pollIntervalMs = 30000) {
   const { isOnline, connectivityState, connectivityLabel } = useSyncStatus();
 
   const checkRealConnectivity = useCallback(async () => {
-    const probe = await ConnectivityService.checkBackendAvailability();
-    await SyncScheduler.refreshState(probe.isOnline);
-    return probe.isOnline;
+    const probe = await SyncScheduler.checkConnectivity();
+    return probe?.isOnline ?? SyncScheduler.getSnapshot().isOnline;
   }, []);
 
   useEffect(() => {
-    // Si SyncScheduler ya está gestionando el ciclo de vida global, solo sincronizamos
-    // una sonda inicial en caso de que aún no haya resultado conocido.
-    const handleOnline = () => {
+    if (SyncScheduler.isStarted()) return;
+
+    const handleNetworkChange = () => {
       void checkRealConnectivity();
     };
-    const handleOffline = () => {
-      void SyncScheduler.refreshState(false);
-    };
-
-    if (!SyncScheduler.isStarted()) {
-      window.addEventListener('online', handleOnline);
-      window.addEventListener('offline', handleOffline);
-      void checkRealConnectivity();
-    } else if (!ConnectivityService.getLastResult()) {
-      void checkRealConnectivity();
-    }
-
-    const interval = !SyncScheduler.isStarted()
-      ? window.setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-            return;
-          }
-          void checkRealConnectivity();
-        }, pollIntervalMs)
-      : null;
+    window.addEventListener('online', handleNetworkChange);
+    window.addEventListener('offline', handleNetworkChange);
+    if (!ConnectivityService.getLastResult()) void checkRealConnectivity();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void checkRealConnectivity();
+    }, pollIntervalMs);
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      if (interval !== null) {
-        window.clearInterval(interval);
-      }
+      window.removeEventListener('online', handleNetworkChange);
+      window.removeEventListener('offline', handleNetworkChange);
+      window.clearInterval(interval);
     };
   }, [pollIntervalMs, checkRealConnectivity]);
 

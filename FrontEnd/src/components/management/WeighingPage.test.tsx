@@ -301,6 +301,7 @@ describe('WeighingPage — Registro de pesajes, gráfica real, último peso, rec
     const connectivitySpy = vi
       .spyOn(ConnectivityService, 'checkBackendAvailability')
       .mockResolvedValue({
+        state: 'online',
         isOnline: true,
         backendReachable: true,
         checkedEndpoint: 'http://localhost:5000/api/animales',

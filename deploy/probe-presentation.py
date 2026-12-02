@@ -61,12 +61,14 @@ def main():
         animal = api(f'/api/animales/{state["animal"]}', token=token)
         assert animal['arete'] == state['tag'] and animal['idLote'] == state['destination']
         assert animal['versionRegistro'] >= 2
-        assert api(f'/api/media/archivos/{state["file"]}/contenido', token=token) == image
+        for file_id in (state['file'], state['capture']):
+            assert api(f'/api/media/archivos/{file_id}/contenido', token=token) == image
         assert api(f'/api/media/archivos/{state["baselineFile"]}/contenido', token=token) == image
         if railway:
             request('/api/ranchos', 200, extra_headers={'Cookie': state['authCookie']})
-        api('/api/boviscale/estimaciones', 503, dict(idSolicitud=str(uuid.uuid4()), idAnimal=state['animal'],
-            idRancho=state['ranch'], idArchivo=state['file']), token)
+        for field, status in (('file', 400), ('capture', 503)):
+            api('/api/boviscale/estimaciones', status, dict(idSolicitud=str(uuid.uuid4()), idAnimal=state['animal'],
+                idRancho=state['ranch'], idArchivo=state[field]), token)
         response = api('/api/auth/local-storage-key', data={'envelope': state['envelope']}, token=token)
         assert key_hash(response) == state['dataKeySha256']
         for entity, expected in [('weighings', state['weight']), ('movements', state['movement'])]:
@@ -82,8 +84,8 @@ def main():
             else:
                 raise RuntimeError(f'Pull de {entity} excedió el límite de páginas de QA.')
             assert seen == 1, entity
-        print('Reinicio y nuevo despliegue: sesión, clave protegida, UUID, pesaje, movimiento y dos imágenes persistieron.')
-        print('BoviScale sin proveedor: disponibilidad 503 y pesaje manual conservado.')
+        print('Reinicio y nuevo despliegue: sesión, clave protegida, UUID, pesaje, movimiento y tres imágenes persistieron.')
+        print('BoviScale sin proveedor: FotoPerfil rechazada, captura BoviScale devuelve 503 y pesaje manual conservado.')
         return
 
     credentials = json.loads((workspace / 'credentials.json').read_text())
@@ -142,26 +144,32 @@ def main():
                                   responsable='Operación de presentación', fecha=today.isoformat()))
     api('/api/sync/operaciones', 201, operation, token)
 
-    boundary = uuid.uuid4().hex
-    fields = {'idRancho': ranch, 'idAnimal': animal_id, 'tipo': 'FotoPerfil', 'vistaCaptura': 'Ilustración QA'}
-    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-             for key, value in fields.items()]
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="archivo"; filename="qa.png"\r\nContent-Type: image/png\r\n\r\n'.encode())
-    parts.extend([image, f'\r\n--{boundary}--\r\n'.encode()])
-    picture, _ = request('/api/media/archivos', 201, b''.join(parts), token, f'multipart/form-data; boundary={boundary}')
+    def upload_photo(kind):
+        boundary = uuid.uuid4().hex
+        fields = {'idRancho': ranch, 'idAnimal': animal_id, 'tipo': kind, 'vistaCaptura': 'Ilustración QA'}
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                 for key, value in fields.items()]
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="archivo"; filename="qa.png"\r\nContent-Type: image/png\r\n\r\n'.encode())
+        parts.extend([image, f'\r\n--{boundary}--\r\n'.encode()])
+        photo, _ = request('/api/media/archivos', 201, b''.join(parts), token, f'multipart/form-data; boundary={boundary}')
+        assert photo['tipo'] == kind
+        return photo['idArchivo']
+
+    profile_id = upload_photo('FotoPerfil')
+    capture_id = upload_photo('BoviScaleVision')
     movement = api('/api/movimientos-animales', 201, dict(idAnimal=animal_id, idLoteOrigen=before,
                    idLoteDestino=destination, tipo='CambioInterno', fecha=datetime.now(timezone.utc).isoformat(),
                    motivo='Movimiento sintético de persistencia'), token)
     protected = api('/api/auth/local-storage-key', data={}, token=token)
     state = dict(token=token, ranch=ranch, animal=animal_id, tag=tag, destination=destination,
-                 weight=weight, movement=movement['idMovimiento'], file=picture['idArchivo'],
+                 weight=weight, movement=movement['idMovimiento'], file=profile_id, capture=capture_id,
                  baselineFile=baseline_file, envelope=protected['envelope'], dataKeySha256=key_hash(protected))
     fd = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, 'w') as file:
         if railway:
             state['authCookie'] = auth_cookie
         json.dump(state, file)
-    print('15 cuentas, permisos y conteos aprobados. Alta, pesaje por Push, imagen privada y movimiento confirmados.')
+    print('15 cuentas, permisos y conteos aprobados. Alta, pesaje por Push, fotos privadas y movimiento confirmados.')
 
 
 if __name__ == '__main__':

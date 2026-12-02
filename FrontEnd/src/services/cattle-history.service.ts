@@ -16,7 +16,7 @@ import { MOVEMENT_TYPE_LABELS, type MovementType } from '../types/movement';
 import { WeighingService } from './weighing.service';
 import { buildAnimalLotHistory } from './animal-lot-history';
 
-interface AnimalHistoryEvent {
+export interface AnimalHistoryEvent {
   key: string;
   date: string;
   category: string;
@@ -24,19 +24,49 @@ interface AnimalHistoryEvent {
   status?: BaseLocalEntity['syncStatus'];
 }
 
+function historyEvent(
+  category: string,
+  item: BaseLocalEntity,
+  date: string,
+  summary: string
+): AnimalHistoryEvent {
+  return { key: `${category}-${item.id}`, date, category, summary, status: item.syncStatus };
+}
+
+export async function loadAnimalWeighings(cattleId: string): Promise<AnimalHistoryEvent[]> {
+  const weighings = await WeighingRepository.getByCattleId(cattleId);
+  return weighings.map((item) => {
+    const weighing = WeighingService.toWeighing(item);
+    const weight = weighingAmount(weighing);
+    return historyEvent(
+      WEIGHING_ORIGIN_LABELS[weighing.origenPesaje],
+      item,
+      weighing.fecha,
+      weight === null ? 'Peso sin dato' : `${weight} kg`
+    );
+  });
+}
+
+export async function loadAnimalPhotos(cattleId: string, ranchId: string) {
+  const photos = (await MediaRepository.getByCattleId(cattleId))
+    .filter((photo) => !photo.ranchId || photo.ranchId === ranchId);
+  const events = photos.map((item) =>
+    historyEvent(item.tipo === 'Documento' ? 'Documento' : 'Fotografía', item, item.fechaCaptura, item.nombreArchivo)
+  );
+  return { ranchId, photos, events };
+}
+
 export async function loadAnimalHistory(animal: Cattle) {
   const id = animal.id;
-  const [movements, weighings, health, treatments, individualDiet, reproduction, genealogy, descendants, photos] =
+  const [movements, health, treatments, individualDiet, reproduction, genealogy, descendants] =
     await Promise.all([
       MovementRepository.getAllWithOptions({ cattleId: id, includeDeleted: true }),
-      WeighingRepository.getByCattleId(id),
       HealthRepository.getByCattleId(id),
       TreatmentRepository.getAllWithOptions({ cattleId: id }),
       FeedingRepository.getByCattleId(id),
       ReproductionRepository.getByCattleId(id),
       GenealogyRepository.getByCattleId(id),
-      GenealogyRepository.getDescendantsOf(id),
-      MediaRepository.getByCattleId(id)
+      GenealogyRepository.getDescendantsOf(id)
     ]);
   const lotHistory = buildAnimalLotHistory(movements.map((move) => ({
     ...move,
@@ -54,50 +84,26 @@ export async function loadAnimalHistory(animal: Cattle) {
   ));
   const visibleMovements = movements.filter((move) => !move.deletedAt);
 
-  const event = (
-    category: string,
-    item: BaseLocalEntity,
-    date: string,
-    summary: string
-  ): AnimalHistoryEvent => ({
-    key: `${category}-${item.id}`,
-    date,
-    category,
-    summary,
-    status: item.syncStatus
-  });
-
   const events = [
     ...visibleMovements.map((move) =>
-      event('Movimiento', move, move.fecha, [
+      historyEvent('Movimiento', move, move.fecha, [
         MOVEMENT_TYPE_LABELS[move.tipo as MovementType] ?? move.tipo,
         move.motivo
       ].filter(Boolean).join(' · '))
     ),
-    ...weighings.map((item) => {
-      const weighing = WeighingService.toWeighing(item);
-      const weight = weighingAmount(weighing);
-      return event(
-        WEIGHING_ORIGIN_LABELS[weighing.origenPesaje],
-        item,
-        weighing.fecha,
-        weight === null ? 'Peso sin dato' : `${weight} kg`
-      );
-    }),
-    ...health.map((item) => event('Sanidad', item, item.fecha, [item.tipo, item.descripcion].filter(Boolean).join(' · '))),
-    ...treatments.map((item) => event('Tratamiento', item, item.fechaInicio, `${item.producto} · ${item.dosis} ${item.unidadDosis}`)),
+    ...health.map((item) => historyEvent('Sanidad', item, item.fecha, [item.tipo, item.descripcion].filter(Boolean).join(' · '))),
+    ...treatments.map((item) => historyEvent('Tratamiento', item, item.fechaInicio, `${item.producto} · ${item.dosis} ${item.unidadDosis}`)),
     ...[...individualDiet, ...lotDiet].map((item) =>
-      event(item.lotId ? 'Alimentación del lote' : 'Alimentación', item, item.fecha, [
+      historyEvent(item.lotId ? 'Alimentación del lote' : 'Alimentación', item, item.fecha, [
         item.tipoAlimento,
         item.racion,
         [item.cantidadKg, item.unidad].filter((value) => value != null).join(' '),
         item.cambioDieta
       ].filter(Boolean).join(' · '))
     ),
-    ...reproduction.map((item) => event('Reproducción', item, item.fecha, [item.evento, item.resultado].filter(Boolean).join(' · '))),
-    ...reminders.map((item) => event('Recordatorio', item, item.fecha,
-      `${item.mensaje} · ${item.estado ?? (item.leida ? 'Completado' : 'Pendiente')}`)),
-    ...photos.map((item) => event(item.tipo === 'Documento' ? 'Documento' : 'Fotografía', item, item.fechaCaptura, item.nombreArchivo))
+    ...reproduction.map((item) => historyEvent('Reproducción', item, item.fecha, [item.evento, item.resultado].filter(Boolean).join(' · '))),
+    ...reminders.map((item) => historyEvent('Recordatorio', item, item.fecha,
+      `${item.mensaje} · ${item.estado ?? (item.leida ? 'Completado' : 'Pendiente')}`))
   ];
   if (animal.fechaNacimiento) {
     events.push({
@@ -116,9 +122,8 @@ export async function loadAnimalHistory(animal: Cattle) {
     });
   }
   if (genealogy) {
-    events.push(event('Genealogía documental', genealogy, genealogy.createdAt, genealogy.observaciones || 'Parentesco registrado'));
+    events.push(historyEvent('Genealogía documental', genealogy, genealogy.createdAt, genealogy.observaciones || 'Parentesco registrado'));
   }
 
-  events.sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.key.localeCompare(b.key));
-  return { events, genealogy, descendantsCount: descendants.length, photos, lotHistoryIncomplete: lotHistory.hasGaps };
+  return { events, genealogy, descendantsCount: descendants.length, lotHistoryIncomplete: lotHistory.hasGaps };
 }

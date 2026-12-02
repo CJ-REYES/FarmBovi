@@ -148,6 +148,8 @@ SELECT DatasetVersion, SourceSha, Digest FROM __GanaBiviPresentation WHERE Id = 
 
 [Acciones sobre publicaciones](https://docs.railway.com/deployments/deployment-actions) · [Política y restauración de backups](https://docs.railway.com/volumes/backups) · [Despliegues GitHub y Wait for CI](https://docs.railway.com/deployments/github-autodeploys)
 
+La migración `TrackCattleProfileSelection` añade una columna opcional a `ArchivoMultimedia`. El procedimiento `migrate` conserva el manifiesto y los archivos del volumen actual. Para un entorno nuevo, el importador admite el dataset v1 publicado con su huella original y esta migración aditiva. Las fotos importadas conservan el orden histórico hasta que se seleccione un perfil.
+
 ## 6. Diagnóstico y BoviScale Vision
 
 | Síntoma | Comprobación |

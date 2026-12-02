@@ -23,7 +23,7 @@ test('confirma la baja de una foto cuya respuesta de subida se pierde tras el gu
   const idAnimal = new URL(page.url()).pathname.split('/').at(-1);
   await waitForZeroPendingOutbox(page, account.idUsuario);
 
-  await page.goto(`/boviscale?animal=${idAnimal}&tipo=FotoPerfil`);
+  await page.goto(`/boviscale?animal=${idAnimal}`);
   await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(arete);
   await setNetworkOnlineState(context, [page], false);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');

@@ -2,6 +2,7 @@ import type { Table, UpdateSpec } from 'dexie';
 import { ApiError } from '../../lib/api';
 import { generateUuid } from '../../lib/uuid';
 import { DatabaseManager, db } from '../../lib/database/db';
+import { canHydrateCattle, recordCattleScopeExit } from '../../lib/database/cattle-scope';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
 import { resolveEntitySyncStatusFromRemainingOps } from '../../lib/database/repositories/outbox.repository';
 import { SyncMetadataRepository } from '../../lib/database/repositories/sync-metadata.repository';
@@ -18,6 +19,7 @@ import type { SyncPullResponseDto, SyncRemoteChangeItemDto } from '../../types/s
 import { classifySyncError, computeBackoffWithJitterMs } from './sync-error-classifier';
 import { SyncHttpClient } from './sync-http.client';
 import { getSyncEntityTable, mapRemoteChangeToLocalEntity } from './sync-pull.mapper';
+import { canSyncActiveAccount } from './sync-session';
 
 export type PullEntityStatus =
   | 'completed'
@@ -77,6 +79,21 @@ export const PULL_ENTITY_ORDER: readonly SyncEntityName[] = [
 ];
 
 const inFlightPullEntities = new Set<SyncEntityName>();
+
+async function holdRetiredOperations(operations: LocalOutboxQueue[], ranchId: string | undefined) {
+  for (const operation of operations) {
+    if (operation.retiroDeRancho) continue;
+    await db.outbox.update(operation.idOperacion, {
+      idRancho: operation.idRancho ?? ranchId,
+      estado: 'failed',
+      categoriaError: 'FORBIDDEN',
+      ultimoError: 'El expediente cambió de rancho. El cambio local se conserva en la cola.',
+      requiereIntervencion: true,
+      ...(operation.entidad === 'cattle' ? { retiroDeRancho: true } : {}),
+      proximoIntento: null
+    });
+  }
+}
 
 function toRecordObject(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -147,6 +164,9 @@ export const SyncPullEngine = {
     if (params.entidad === 'cattle' || params.entidad === 'movements') {
       tables.push(db.pastures as unknown as Table<unknown, string>);
     }
+    if (params.entidad === 'cattle') {
+      tables.push(db.cattleScopeExits as unknown as Table<unknown, string>);
+    }
     if (params.entidad !== 'healthRecords') {
       tables.push(db.healthRecords as unknown as Table<unknown, string>);
     }
@@ -163,36 +183,47 @@ export const SyncPullEngine = {
 
       for (const change of params.response.cambios) {
         const existing = await this.findExistingLocalRecord(entityTable, change, params.entidad);
+        const cattleRemoteId = params.entidad === 'cattle' && typeof change.remoteId === 'string'
+          ? change.remoteId : undefined;
+        const pullRanch = params.ranchId;
+        const scopeExit = cattleRemoteId && change.retiradoDelRancho && pullRanch
+          ? await recordCattleScopeExit(cattleRemoteId, pullRanch, change.versionServidor, existing)
+          : false;
         if (change.retiradoDelRancho &&
-            (!existing || existing.ranchId !== params.ranchId ||
+            (!existing || existing.ranchId !== pullRanch ||
              Number(existing.serverVersion) > Number(change.versionServidor))) {
+          if (scopeExit) deletedCount++;
           continue;
         }
-        const pendingOps = existing
-          ? await this.findUnconfirmedOutboxOps(params.entidad, existing.id)
-          : [];
+        const exit = cattleRemoteId && !change.retiradoDelRancho
+          ? await db.cattleScopeExits.get(cattleRemoteId)
+          : undefined;
+        if (!canHydrateCattle(exit, pullRanch, change.versionServidor)) continue;
 
-        const hasPendingLocalChanges =
+        const pendingOps = existing
+          ? (await this.findUnconfirmedOutboxOps(params.entidad, existing.id)).filter((op) => !op.retiroDeRancho)
+          : [];
+        const isRemoteDelete = change.eliminado === true || change.operacion === 'DELETE';
+        const receivedAtDestination = Boolean(cattleRemoteId && pullRanch && existing?.ranchId &&
+          pullRanch !== existing.ranchId && !isRemoteDelete &&
+          (existing.scopeRemoved || Number(change.versionServidor) > Number(existing.serverVersion ?? 0)));
+        if (receivedAtDestination && cattleRemoteId && existing?.ranchId) {
+          await holdRetiredOperations(pendingOps, existing.ranchId);
+          await recordCattleScopeExit(cattleRemoteId, existing.ranchId, change.versionServidor, existing);
+        }
+
+        const hasPendingLocalChanges = !receivedAtDestination && (
           Boolean(
-            existing &&
+            existing && !(exit && existing.scopeRemoved) &&
               (existing.syncStatus === 'pending' ||
                 existing.syncStatus === 'conflict' ||
                 existing.syncStatus === 'error')
-          ) || pendingOps.length > 0;
-
-        const isRemoteDelete = change.eliminado === true || change.operacion === 'DELETE';
+          ) || pendingOps.length > 0
+        );
 
         if (change.retiradoDelRancho && existing) {
           if (hasPendingLocalChanges) {
-            for (const operation of pendingOps) {
-              await db.outbox.update(operation.idOperacion, {
-                estado: 'failed',
-                categoriaError: 'FORBIDDEN',
-                ultimoError: 'El expediente cambió de rancho. El cambio local se conserva en la cola.',
-                requiereIntervencion: true,
-                proximoIntento: null
-              });
-            }
+            await holdRetiredOperations(pendingOps, pullRanch);
             await entityTable.update(existing.id, { scopeRemoved: true, syncStatus: 'error' });
           } else {
             await entityTable.delete(existing.id);
@@ -251,9 +282,10 @@ export const SyncPullEngine = {
         // UPSERT limpio sin mutaciones locales pendientes
         const mappedRecord = await mapRemoteChangeToLocalEntity(
           params.entidad,
-          change,
+          !existing && exit ? { ...change, clientUuid: exit.idEntidad } : change,
           existing
         );
+        if (!existing && exit?.localNumericId != null) mappedRecord.localNumericId = exit.localNumericId;
         await entityTable.put(mappedRecord);
         appliedCount++;
       }
@@ -572,7 +604,8 @@ export const SyncPullEngine = {
     options: PullOptions = {}
   ): Promise<PullEntitySummary> {
     const isDatabaseCurrent = DatabaseManager.captureContext();
-    const isCurrent = () => isDatabaseCurrent() && (options.isSessionStillValid?.() ?? true);
+    const isCurrent = () => isDatabaseCurrent() && canSyncActiveAccount() &&
+      (options.isSessionStillValid?.() ?? true);
     const initialCheckpoint = isCurrent() ? await CheckpointRepository.getByEntity(entidad) : undefined;
     const previousCursor = CheckpointRepository.extractCursorForRanch(
       initialCheckpoint,

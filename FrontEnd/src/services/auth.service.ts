@@ -41,6 +41,7 @@ import {
   type UserConfig,
   type UsuarioResponseDto
 } from '../types/auth';
+import { ConnectivityService } from './connectivity.service';
 import { SyncCrossTabLock } from './sync/sync-lock';
 import { getOrCreateDeviceId } from './sync/sync-http.client';
 import { SyncScheduler } from './sync/sync-scheduler';
@@ -59,6 +60,11 @@ const listeners = new Set<AuthListener>();
 let expirationTimerId: ReturnType<typeof setTimeout> | null = null;
 let bootstrapInFlight: { epoch: number; task: Promise<AuthSession | null> } | null = null;
 let accountEpoch = 0;
+let offlineRevalidationInFlight: {
+  epoch: number;
+  attempt: { retryAfterRecovery: boolean };
+  task: Promise<boolean>;
+} | null = null;
 let serverLogout: Promise<unknown> | null = null;
 let sessionRefreshInFlight: { token: string; task: Promise<boolean> } | null = null;
 let refreshThrottle: { token: string; retryAt: number; error: ApiError } | null = null;
@@ -752,6 +758,131 @@ export interface RegisterUserResult {
   hasRanch?: boolean;
 }
 
+// Un fallo transitorio permite un reintento si la recuperación se confirmó durante la consulta.
+async function revalidateOfflineSession(
+  offlineSession: AuthSession,
+  isCurrent: () => boolean
+): Promise<boolean | null> {
+  const knownRanchIds = offlineSession.ranchos.map((r) => r.idRancho);
+
+  try {
+    let info: SessionInfoResponseDto | null = null;
+    let revokedRanches: string[] = [];
+
+    // Intentar primero el endpoint oficial de revalidación de permisos y ranchos
+    try {
+      const reval = await authApi.revalidate({
+        ranchosConocidosCliente: knownRanchIds
+      });
+      if (!isCurrent()) return false;
+
+      if (reval && typeof reval.autorizado === 'boolean') {
+        if (!reval.autorizado || !reval.permitirSincronizacion) {
+          AuthTokenStore.clearAccessToken();
+          needsOnlineRevalidationFlag = true;
+          await OfflineUnlockService.recordSecurityEvent(
+            'ONLINE_REVALIDATION_DENIED',
+            `El servidor denegó la revalidación de la sesión (${reval.estadoSesion}/${reval.estadoDispositivo}). El Outbox local permanece intacto.`,
+            offlineSession.idUsuario
+          );
+          if (isCurrent()) notifyAuthListeners();
+          return false;
+        }
+        if (reval.idUsuario !== offlineSession.idUsuario) {
+          AuthTokenStore.clearAccessToken();
+          needsOnlineRevalidationFlag = true;
+          await OfflineUnlockService.recordSecurityEvent(
+            'ONLINE_REVALIDATION_USER_MISMATCH',
+            'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
+            offlineSession.idUsuario
+          );
+          if (isCurrent()) notifyAuthListeners();
+          return false;
+        }
+        revokedRanches = Array.isArray(reval.ranchosRevocados) ? reval.ranchosRevocados : [];
+        info = {
+          expiraEn: reval.expiraEn ?? offlineSession.expiraEn,
+          idUsuario: reval.idUsuario,
+          nombre: reval.nombre,
+          correo: reval.correo,
+          ranchos: Array.isArray(reval.ranchos) ? reval.ranchos : [],
+          fotoPerfilUrl: offlineSession.fotoPerfilUrl ?? null,
+          configuracion: offlineSession.configuracion
+        };
+      }
+    } catch (revalErr) {
+      if (!isCurrent()) return false;
+      if (revalErr instanceof ApiError && (revalErr.status === 401 || revalErr.status === 403)) {
+        throw revalErr;
+      }
+      // Fallback compatible hacia GET /api/auth/session si el entorno/test solo expone /session
+    }
+
+    if (!info) {
+      info = await authApi.getSession();
+    }
+    if (!isCurrent()) return false;
+
+    if (info.idUsuario !== offlineSession.idUsuario) {
+      AuthTokenStore.clearAccessToken();
+      needsOnlineRevalidationFlag = true;
+      await OfflineUnlockService.recordSecurityEvent(
+        'ONLINE_REVALIDATION_USER_MISMATCH',
+        'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
+        offlineSession.idUsuario
+      );
+      if (isCurrent()) notifyAuthListeners();
+      return false;
+    }
+
+    const refreshed = buildSessionFromServerInfo(info);
+    const key = DatabaseManager.getDataKey(refreshed.idUsuario);
+    if (!key) return false;
+    await linkOnlineDomainKey(refreshed.idUsuario, key, isCurrent);
+    if (!isCurrent()) return false;
+    await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
+    if (!isCurrent()) return false;
+    if (revokedRanches.length > 0) {
+      await applyRevokedRanchMemberships(refreshed.idUsuario, revokedRanches);
+    }
+    if (!isCurrent()) return false;
+    await AuthService.refreshDownloadedRanchIds();
+    if (!isCurrent()) return false;
+    await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
+    if (!isCurrent()) return false;
+    emit(refreshed);
+    if (currentSession !== refreshed) return false;
+    SyncScheduler.handleAuthSessionChanged({
+      userId: refreshed.idUsuario,
+      hasOnlineSession: true,
+      authMode: refreshed.authMode,
+      triggerSyncIfOnline: true
+    });
+    return true;
+  } catch (err) {
+    if (isCurrent() && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (err.errorCode && REVOKED_OFFLINE_SESSION_CODES.has(err.errorCode)) {
+        const revoked = OfflineUnlockService.markRevalidationRequired(
+          'El servidor revocó la autorización de acceso de este dispositivo.', offlineSession.idUsuario
+        );
+        closeAccountContext();
+        await revoked;
+        return false;
+      }
+      AuthTokenStore.clearAccessToken();
+      needsOnlineRevalidationFlag = true;
+      await OfflineUnlockService.recordSecurityEvent(
+        'ONLINE_REVALIDATION_REQUIRED',
+        `Se requiere inicio de sesión online para sincronizar (HTTP ${err.status}). El Outbox local permanece intacto.`,
+        offlineSession.idUsuario
+      );
+      if (isCurrent()) notifyAuthListeners();
+      return false;
+    }
+    return isCurrent() ? null : false;
+  }
+}
+
 export const AuthService = {
   subscribe(listener: AuthListener): () => void {
     listeners.add(listener);
@@ -983,132 +1114,32 @@ export const AuthService = {
    * - Si algún rancho fue revocado, marca las operaciones pendientes de ese rancho como `FORBIDDEN` sin borrarlas.
    * - Si el servidor rechaza (401/403 o `autorizado: false`), exige login online conservando intacto el Outbox.
    */
-  async revalidateOfflineSessionOnline(): Promise<boolean> {
-    if (!currentSession || currentSession.authMode !== 'offline-local') {
-      return false;
-    }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return false;
+  revalidateOfflineSessionOnline(recovered = false): Promise<boolean> {
+    const session = currentSession;
+    if (session?.authMode !== 'offline-local' || globalThis.navigator?.onLine === false) {
+      return Promise.resolve(false);
     }
 
-    const offlineSession = currentSession;
     const epoch = accountEpoch;
-    const knownRanchIds = offlineSession.ranchos.map((r) => r.idRancho);
-
-    try {
-      let info: SessionInfoResponseDto | null = null;
-      let revokedRanches: string[] = [];
-
-      // Intentar primero el endpoint oficial de revalidación de permisos y ranchos
-      try {
-        const reval = await authApi.revalidate({
-          ranchosConocidosCliente: knownRanchIds
-        });
-        if (currentSession !== offlineSession) return false;
-
-        if (reval && typeof reval.autorizado === 'boolean') {
-          if (!reval.autorizado || !reval.permitirSincronizacion) {
-            AuthTokenStore.clearAccessToken();
-            needsOnlineRevalidationFlag = true;
-            await OfflineUnlockService.recordSecurityEvent(
-              'ONLINE_REVALIDATION_DENIED',
-              `El servidor denegó la revalidación de la sesión (${reval.estadoSesion}/${reval.estadoDispositivo}). El Outbox local permanece intacto.`,
-              offlineSession.idUsuario
-            );
-            if (epoch === accountEpoch) notifyAuthListeners();
-            return false;
-          }
-          if (reval.idUsuario !== offlineSession.idUsuario) {
-            AuthTokenStore.clearAccessToken();
-            needsOnlineRevalidationFlag = true;
-            await OfflineUnlockService.recordSecurityEvent(
-              'ONLINE_REVALIDATION_USER_MISMATCH',
-              'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
-              offlineSession.idUsuario
-            );
-            if (epoch === accountEpoch) notifyAuthListeners();
-            return false;
-          }
-          revokedRanches = Array.isArray(reval.ranchosRevocados) ? reval.ranchosRevocados : [];
-          info = {
-            expiraEn: reval.expiraEn ?? offlineSession.expiraEn,
-            idUsuario: reval.idUsuario,
-            nombre: reval.nombre,
-            correo: reval.correo,
-            ranchos: Array.isArray(reval.ranchos) ? reval.ranchos : [],
-            fotoPerfilUrl: offlineSession.fotoPerfilUrl ?? null,
-            configuracion: offlineSession.configuracion
-          };
-        }
-      } catch (revalErr) {
-        if (currentSession !== offlineSession) return false;
-        if (revalErr instanceof ApiError && (revalErr.status === 401 || revalErr.status === 403)) {
-          throw revalErr;
-        }
-        // Fallback compatible hacia GET /api/auth/session si el entorno/test solo expone /session
-      }
-
-      if (!info) {
-        info = await authApi.getSession();
-      }
-      if (currentSession !== offlineSession) return false;
-
-      if (info.idUsuario !== offlineSession.idUsuario) {
-        AuthTokenStore.clearAccessToken();
-        needsOnlineRevalidationFlag = true;
-        await OfflineUnlockService.recordSecurityEvent(
-          'ONLINE_REVALIDATION_USER_MISMATCH',
-          'La sesión del servidor no corresponde a la cuenta desbloqueada localmente; se exige login online.',
-          offlineSession.idUsuario
-        );
-        if (epoch === accountEpoch) notifyAuthListeners();
-        return false;
-      }
-
-      const refreshed = buildSessionFromServerInfo(info);
-      const key = DatabaseManager.getDataKey(refreshed.idUsuario);
-      if (!key) return false;
-      await linkOnlineDomainKey(refreshed.idUsuario, key, () => currentSession === offlineSession);
-      if (currentSession !== offlineSession) return false;
-      await hydrateRanchesToIndexedDb(refreshed.ranchos, refreshed.idUsuario);
-      if (currentSession !== offlineSession) return false;
-      emit(refreshed);
-      if (revokedRanches.length > 0) {
-        await applyRevokedRanchMemberships(refreshed.idUsuario, revokedRanches);
-      }
-      if (epoch !== accountEpoch) return false;
-      await this.refreshDownloadedRanchIds();
-      if (epoch !== accountEpoch) return false;
-      await OfflineUnlockService.refreshOnlineAuthorization(refreshed);
-      if (epoch !== accountEpoch) return false;
-      SyncScheduler.handleAuthSessionChanged({
-        userId: refreshed.idUsuario,
-        hasOnlineSession: true,
-        authMode: refreshed.authMode,
-        triggerSyncIfOnline: true
-      });
-      return true;
-    } catch (err) {
-      if (currentSession === offlineSession && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        if (err.errorCode && REVOKED_OFFLINE_SESSION_CODES.has(err.errorCode)) {
-          const revoked = OfflineUnlockService.markRevalidationRequired(
-            'El servidor revocó la autorización de acceso de este dispositivo.', offlineSession.idUsuario
-          );
-          closeAccountContext();
-          await revoked;
-          return false;
-        }
-        AuthTokenStore.clearAccessToken();
-        needsOnlineRevalidationFlag = true;
-        await OfflineUnlockService.recordSecurityEvent(
-          'ONLINE_REVALIDATION_REQUIRED',
-          `Se requiere inicio de sesión online para sincronizar (HTTP ${err.status}). El Outbox local permanece intacto.`,
-          currentSession?.idUsuario
-        );
-        if (epoch === accountEpoch) notifyAuthListeners();
-      }
-      return false;
+    if (offlineRevalidationInFlight?.epoch === epoch) {
+      offlineRevalidationInFlight.attempt.retryAfterRecovery ||= recovered;
+      return offlineRevalidationInFlight.task;
     }
+
+    const isCurrent = () => accountEpoch === epoch && currentSession?.authMode === 'offline-local';
+    const attempt = { retryAfterRecovery: false };
+    const task = (async () => {
+      const result = await revalidateOfflineSession(session, isCurrent);
+      if (result === null && attempt.retryAfterRecovery && isCurrent()) {
+        return (await revalidateOfflineSession(session, isCurrent)) === true;
+      }
+      return result === true;
+    })().finally(() => {
+      if (offlineRevalidationInFlight?.task === task) offlineRevalidationInFlight = null;
+    });
+
+    offlineRevalidationInFlight = { epoch, attempt, task };
+    return task;
   },
 
   /**
@@ -1277,13 +1308,27 @@ export const AuthService = {
       }
     };
 
+    const handleFocus = () => {
+      if (document.visibilityState === 'visible' && ConnectivityService.getLastResult()?.backendReachable) {
+        handleOnline();
+      }
+    };
+
+    const unsubscribeConnectivity = ConnectivityService.subscribe(({ backendReachable }) => {
+      if (backendReachable && currentSession?.authMode === 'offline-local') {
+        void this.revalidateOfflineSessionOnline(true);
+      }
+    });
     window.addEventListener('storage', handleStorage);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      unsubscribeConnectivity();
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   },

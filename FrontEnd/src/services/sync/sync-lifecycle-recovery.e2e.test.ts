@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setAuthSessionContext } from '../../lib/auth-session-context';
+import type { AuthSession } from '../../types/auth';
 import { AuthTokenStore } from '../../lib/auth-storage';
 import { PERSISTED_SESSION_META_KEY } from '../../lib/api';
 import { DatabaseManager, db } from '../../lib/database/db';
@@ -51,7 +53,7 @@ function createFakeJwt(userId: string): string {
 function setActiveSessionStorage(userId: string, ranchId: string): void {
   const token = createFakeJwt(userId);
   const expiraEn = new Date(Date.now() + 3600_000).toISOString();
-  const sessionObj = {
+  const sessionObj: AuthSession = {
     token,
     authMode: 'bearer',
     expiraEn,
@@ -68,6 +70,7 @@ function setActiveSessionStorage(userId: string, ranchId: string): void {
       ranchoPredeterminadoId: ranchId
     }
   };
+  setAuthSessionContext(sessionObj);
   AuthTokenStore.setAccessToken(token);
   window.sessionStorage.setItem('farmbovi_session_user', JSON.stringify(sessionObj));
   window.localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify(sessionObj));
@@ -163,6 +166,7 @@ describe('SyncScheduler — Ciclo de vida, recuperación automática, locks, rat
       quotaExceeded: false
     });
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: '/api/animales',
@@ -172,6 +176,7 @@ describe('SyncScheduler — Ciclo de vida, recuperación automática, locks, rat
   });
 
   afterEach(async () => {
+    setAuthSessionContext(null);
     SyncScheduler.stop();
     SyncScheduler.resetRateLimitsForTests();
     SyncCrossTabLock.forceReleaseLocalLease();

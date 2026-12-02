@@ -6,7 +6,8 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
-import { DatabaseManager, LocalDatabaseLockedError } from '../lib/database/db';
+import { DatabaseManager, db, LocalDatabaseLockedError } from '../lib/database/db';
+import { findCattleScopeExit } from '../lib/database/cattle-scope';
 import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
@@ -40,6 +41,11 @@ import { PastureService } from './pasture.service';
 import type { LocalPasture } from '../lib/database/schema';
 
 export { CattleValidationError } from './cattle.validation';
+
+export interface CattleLookupOptions {
+  preferRemote?: boolean;
+  reportUncachedRemoteError?: boolean;
+}
 
 export interface CattleMutationResult {
   animal: Cattle;
@@ -318,29 +324,52 @@ export const CattleService = {
     };
   },
 
-  async getById(id: string): Promise<Cattle | undefined> {
+  async isOutsideLocalScope(id: string): Promise<boolean> {
+    return db.transaction('r', [db.cattle, db.cattleScopeExits], async () => {
+      const row = await CattleRepository.getByIdIncludingDeleted(id);
+      return row ? row.scopeRemoved === true : Boolean(await findCattleScopeExit(id));
+    });
+  },
+
+  async getById(id: string, options?: CattleLookupOptions): Promise<Cattle | undefined> {
     const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
     if (!isCurrent()) return undefined;
 
-    if (
-      typeof navigator !== 'undefined' &&
-      navigator.onLine &&
-      (!local || local.syncStatus === 'synced')
-    ) {
-      try {
-        const remote = await cattleApi.getById(id);
-        if (!isCurrent()) return undefined;
-        const mapped = mapBackendAnimalToLocal(remote, local);
-        await CattleRepository.upsertFromServer([mapped]);
-        if (!isCurrent()) return undefined;
-        local = await CattleRepository.getByIdIncludingDeleted(mapped.id);
-      } catch {
-        // Fallback silencioso a datos locales si está sin sesión o sin red
-      }
+    if (options?.preferRemote === false || (local && !local.scopeRemoved && local.syncStatus !== 'synced')) {
+      return local && !local.scopeRemoved ? this.toCattle(local) : undefined;
+    }
+    if (!globalThis.navigator?.onLine) {
+      if (local && !local.scopeRemoved) return this.toCattle(local);
+      if (options?.reportUncachedRemoteError) throw new Error('La ficha no está disponible sin conexión.');
+      return undefined;
     }
 
-    return local && !local.scopeRemoved && isCurrent() ? this.toCattle(local) : undefined;
+    let lookupId = id;
+    let remoteError: unknown;
+    try {
+      const exit = !local ? await findCattleScopeExit(id) : undefined;
+      if (!isCurrent()) return undefined;
+      const remoteId = typeof local?.remoteId === 'string' ? local.remoteId : exit?.id ?? id;
+      const remote = await cattleApi.getById(remoteId);
+      if (!isCurrent()) return undefined;
+      const mapped = mapBackendAnimalToLocal(remote, local);
+      await CattleRepository.upsertFromServer([mapped]);
+      lookupId = mapped.id;
+    } catch (error) {
+      remoteError = error;
+    }
+
+    if (!isCurrent()) return undefined;
+    local = await CattleRepository.getByIdIncludingDeleted(lookupId);
+    if (!isCurrent()) return undefined;
+    if (local && !local.scopeRemoved) return this.toCattle(local);
+    if (options?.reportUncachedRemoteError && remoteError &&
+        !(remoteError instanceof ApiError && remoteError.status === 404) &&
+        !await this.isOutsideLocalScope(id)) {
+      throw remoteError;
+    }
+    return undefined;
   },
 
   async attemptPushForEntity(idEntidad: string): Promise<{ synced: boolean; syncMessage?: string }> {
@@ -406,7 +435,7 @@ export const CattleService = {
     };
   },
 
-  async create(rawInput: CattleInput): Promise<CattleMutationResult> {
+  async create(rawInput: CattleInput, options?: { deferSync?: boolean }): Promise<CattleMutationResult> {
     const normalized = normalizeCattleInput(rawInput);
     const catalogs = await this.loadCatalogsFromLocal();
     const fieldErrors = validateCattleInput(normalized, {
@@ -444,6 +473,12 @@ export const CattleService = {
       },
       payload
     );
+
+    if (options?.deferSync) {
+      // La transacción ya confirmó el registro y su Outbox. Los hooks del
+      // planificador se encargan de la sincronización en segundo plano.
+      return { animal: this.toCattle(createdLocal), synced: false };
+    }
 
     const syncOutcome = await this.attemptPushForEntity(createdLocal.id);
     const refreshed = (await CattleRepository.getByIdIncludingDeleted(createdLocal.id)) ?? createdLocal;

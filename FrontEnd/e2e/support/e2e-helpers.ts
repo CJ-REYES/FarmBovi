@@ -213,9 +213,11 @@ export async function readUserIndexedDb(
 ): Promise<{
   dbName: string;
   cattle: Array<Record<string, unknown>>;
+  ranches: Array<Record<string, unknown>>;
   lots: Array<Record<string, unknown>>;
   media: Array<Record<string, unknown>>;
   weighings: Array<Record<string, unknown>>;
+  healthRecords: Array<Record<string, unknown>>;
   alerts: Array<Record<string, unknown>>;
   genealogy: Array<Record<string, unknown>>;
   outbox: Array<Record<string, unknown>>;
@@ -252,11 +254,13 @@ export async function readUserIndexedDb(
 
     const db = await openDb();
     try {
-      const [cattle, lots, media, weighings, alerts, genealogy, outbox, syncConflicts, syncCheckpoints] = await Promise.all([
+      const [cattle, ranches, lots, media, weighings, healthRecords, alerts, genealogy, outbox, syncConflicts, syncCheckpoints] = await Promise.all([
         readStore(db, 'cattle'),
+        readStore(db, 'ranches'),
         readStore(db, 'lots'),
         readStore(db, 'media'),
         readStore(db, 'weighings'),
+        readStore(db, 'healthRecords'),
         readStore(db, 'alerts'),
         readStore(db, 'genealogy'),
         readStore(db, 'outbox'),
@@ -266,7 +270,7 @@ export async function readUserIndexedDb(
       const storedMedia = media.map(({ blobData, ...row }) => ({
         ...row, blobBytes: blobData instanceof Blob ? blobData.size : null
       }));
-      return { dbName: targetDbName, cattle, lots, media: storedMedia, weighings, alerts, genealogy, outbox, syncConflicts, syncCheckpoints };
+      return { dbName: targetDbName, cattle, ranches, lots, media: storedMedia, weighings, healthRecords, alerts, genealogy, outbox, syncConflicts, syncCheckpoints };
     } finally {
       db.close();
     }

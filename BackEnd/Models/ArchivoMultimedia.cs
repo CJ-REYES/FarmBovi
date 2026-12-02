@@ -82,6 +82,7 @@ public sealed class ArchivoMultimedia
     /// </summary>
     public string Estado { get; set; } = EstadosArchivoMultimedia.Disponible;
 
+    public DateTime? FechaSeleccionPerfil { get; set; }
     public DateTime FechaCaptura { get; set; } = DateTime.UtcNow;
     public string? OrigenFechaCaptura { get; set; }
     public string? VistaCaptura { get; set; }

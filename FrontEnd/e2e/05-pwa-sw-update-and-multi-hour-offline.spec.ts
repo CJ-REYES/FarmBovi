@@ -91,7 +91,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         if (route.request().method() !== 'POST') return route.continue();
         await route.fulfill({ status: 503, headers: { 'Retry-After': '120' }, json: { title: 'Servicio temporalmente no disponible' } });
       });
-      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await page.goto(`/boviscale?animal=${animalId}`);
       await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(areteSw);
       await page.locator('#boviscale-file-input').setInputFiles({ name: 'actualizacion.png', mimeType: 'image/png', buffer: photo });
       await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
@@ -110,12 +110,11 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         await closeReconnectedBtn.click();
       }
 
-      // 3. Navegar primero a Configuración -> PWA (con todas las peticiones de red ya en reposo)
+      // 3. Navegar a Configuración -> PWA y esperar el control de actualizaciones.
       await page.getByRole('link', { name: 'Configuración' }).click();
       await page.waitForURL('**/settings*');
       await page.getByRole('button', { name: /Instalación y App \(PWA\)/i }).click();
       await expect(page.getByRole('heading', { name: /Actualizaciones del Service Worker/i })).toBeVisible();
-      await page.waitForLoadState('networkidle');
 
       // 4. Publicar una nueva versión real de /sw.js en el servidor (cambia el hash real de bytes) y comprobar actualización
       const nextSwRelease = `v2-e2e-${Date.now()}`;
@@ -176,7 +175,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         idEntidad: pendingPhoto?.id
       });
       await page.unroute(photoRoute);
-      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await page.goto(`/boviscale?animal=${animalId}`);
       await page.getByRole('button', { name: 'Reintentar subida de actualizacion.png' }).click();
       await waitForZeroPendingOutbox(page, account.idUsuario);
       const storedPhoto = await request.get(`${E2E_API_URL}/api/media/archivos/${pendingPhoto?.id}/contenido`, {
@@ -290,6 +289,9 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     const offlineSnap = await readUserIndexedDb(page, account.idUsuario);
     const queuedBeforeReconnect = offlineSnap.outbox.filter((op) => op.estado !== 'confirmed');
     expect(queuedBeforeReconnect.map((op) => op.idOperacion)).toEqual(operationIds);
+    await page.getByRole('link', { name: `Ver expediente de ${arete1}` }).click();
+    await expect(page.getByRole('heading', { name: new RegExp(arete1) })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ficha de Identificación' })).toBeVisible();
 
     // =========================================================================
     // ESCENARIO N: Reconectar y recuperar todas las operaciones en orden topológico
@@ -307,8 +309,12 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
     expect(syncedLot).toBeTruthy();
 
     const serverAnimals = await fetchServerAnimals(request, account.token);
-    const syncedA1 = serverAnimals.find((a) => a.arete === arete1);
-    const syncedA2 = serverAnimals.find((a) => a.arete === arete2);
+    const firstMatches = serverAnimals.filter((a) => a.arete === arete1);
+    const secondMatches = serverAnimals.filter((a) => a.arete === arete2);
+    expect(firstMatches).toHaveLength(1);
+    expect(secondMatches).toHaveLength(1);
+    const [syncedA1] = firstMatches;
+    const [syncedA2] = secondMatches;
     expect(syncedA1?.idLote).toBe(syncedLot?.idLote);
     expect(syncedA1?.idPotrero).toBe(pastureId[0]);
     expect(syncedA2?.idLote).toBe(syncedLot?.idLote);

@@ -46,6 +46,7 @@ export interface BackendArchivoMultimediaDto extends PhotoDocumentation {
   urlContenido?: string;
   urlPublica: string;
   fechaCaptura: string;
+  fechaSeleccionPerfil?: string | null;
   fechaCarga?: string;
   creadoEn: string;
   versionRegistro: number;
@@ -75,8 +76,22 @@ export interface StoredAnimalPhoto extends PhotoDocumentation {
   proximoIntentoSubida?: string | null;
   errorSubidaPermanente?: boolean;
   fechaCaptura: string;
+  fechaSeleccionPerfil?: string | null;
   syncStatus: LocalMedia['syncStatus'];
   deletedAt: string | null;
+}
+
+export function latestProfileSelection(a?: string | null, b?: string | null): string | null {
+  return (Date.parse(b ?? '') || 0) > (Date.parse(a ?? '') || 0) ? b ?? null : a ?? null;
+}
+
+export function compareProfilePhotos(
+  a: Pick<LocalMedia, 'id' | 'remoteId' | 'fechaCaptura' | 'fechaSeleccionPerfil'>,
+  b: Pick<LocalMedia, 'id' | 'remoteId' | 'fechaCaptura' | 'fechaSeleccionPerfil'>
+): number {
+  return (Date.parse(b.fechaSeleccionPerfil ?? '') || 0) - (Date.parse(a.fechaSeleccionPerfil ?? '') || 0) ||
+    b.fechaCaptura.localeCompare(a.fechaCaptura) ||
+    String(a.remoteId ?? a.id).localeCompare(String(b.remoteId ?? b.id));
 }
 
 export interface PhotoStorageSummary {

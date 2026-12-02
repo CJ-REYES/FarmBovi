@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
-import type { CattleMutationResult } from '../services/cattle.service';
+import type { CattleLookupOptions, CattleMutationResult } from '../services/cattle.service';
 import type { LocalPasture } from '../lib/database/schema';
 
 export interface CattleContextType {
@@ -13,7 +13,7 @@ export interface CattleContextType {
   error: string | null;
   apiWarning: string | null;
   refresh: (options?: { ranchId?: string; includeDeleted?: boolean }) => Promise<void>;
-  getById: (id: string) => Promise<Cattle | undefined>;
+  getById: (id: string, options?: CattleLookupOptions) => Promise<Cattle | undefined>;
   create: (data: CattleInput) => Promise<CattleMutationResult>;
   update: (id: string, data: CattleInput) => Promise<CattleMutationResult>;
   registerExit: (

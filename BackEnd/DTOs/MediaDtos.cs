@@ -26,7 +26,10 @@ public sealed record ArchivoMultimediaDto(
     DateTime? EliminadoEn,
     string? OrigenFechaCaptura = null,
     string? VistaCaptura = null,
-    string? CondicionesCaptura = null);
+    string? CondicionesCaptura = null,
+    DateTime? FechaSeleccionPerfil = null);
+
+public sealed record SeleccionarFotoPerfilDto(DateTimeOffset FechaSeleccionPerfil);
 
 public sealed class UploadArchivoMultimediaForm
 {
@@ -51,6 +54,7 @@ public sealed class UploadArchivoMultimediaForm
     public string? ChecksumSha256 { get; set; }
 
     public DateTime? FechaCaptura { get; set; }
+    public DateTimeOffset? FechaSeleccionPerfil { get; set; }
 
     [MaxLength(10)]
     public string? OrigenFechaCaptura { get; set; }

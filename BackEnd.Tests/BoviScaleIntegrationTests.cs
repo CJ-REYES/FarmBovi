@@ -161,7 +161,8 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
     }
 
     private async Task<Guid> UploadAnimalPhotoAsync(
-        Guid userId, Guid ranchId, Guid animalId, WebApplicationFactory<Program>? factory = null)
+        Guid userId, Guid ranchId, Guid animalId, WebApplicationFactory<Program>? factory = null,
+        string tipo = "BoviScaleVision")
     {
         using var client = Client(userId, factory);
         var mediaId = Guid.NewGuid();
@@ -172,7 +173,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         form.Add(new StringContent(mediaId.ToString()), "idArchivo");
         form.Add(new StringContent(ranchId.ToString()), "idRancho");
         form.Add(new StringContent(animalId.ToString()), "idAnimal");
-        form.Add(new StringContent("BoviScaleVision"), "tipo");
+        form.Add(new StringContent(tipo), "tipo");
 
         using var res = await client.PostAsync("/api/media/archivos", form);
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
@@ -227,6 +228,21 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
+
+    [Fact]
+    public async Task FotoDePerfil_NoInvocaAlProveedor()
+    {
+        _pythonHandler.Reset();
+        var mediaId = await UploadAnimalPhotoAsync(_userA, _ranchA, _animalA1, tipo: "FotoPerfil");
+        using var client = Client(_userA);
+        using var response = await client.PostAsJsonAsync("/api/boviscale/estimaciones", new
+        {
+            idSolicitud = Guid.NewGuid(), idAnimal = _animalA1, idRancho = _ranchA, idArchivo = mediaId
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("captura BoviScale", await response.Content.ReadAsStringAsync());
+        Assert.Equal(0, _pythonHandler.CallCount);
+    }
 
     [Fact]
     public async Task RespuestaExitosa_EnviaJsonAcordadoAPython_RegistraPesajeYNoExponeSecretosNiFotosEnLogs()
@@ -1140,6 +1156,7 @@ public sealed class BoviScaleIntegrationTests : IAsyncLifetime
             form.Add(new StringContent(photoId.ToString()), "idArchivo");
             form.Add(new StringContent(_ranchA.ToString()), "idRancho");
             form.Add(new StringContent(_animalA1.ToString()), "idAnimal");
+            form.Add(new StringContent("BoviScaleVision"), "tipo");
             Assert.Equal(HttpStatusCode.Created, (await client.PostAsync("/api/media/archivos", form)).StatusCode);
         }
 

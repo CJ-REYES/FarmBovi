@@ -1,4 +1,5 @@
 import { generateUuid } from '../lib/uuid';
+import { CONNECTIVITY_LABELS, type ConnectivityState } from './connectivity.service';
 
 export type SystemAlertSeverity = 'warning' | 'info' | 'success' | 'danger';
 export type SystemAlertCategory = 'offline' | 'sync' | 'update' | 'system';
@@ -15,7 +16,7 @@ export interface SystemAlertItem {
 }
 
 export interface LiveSystemAlertsContext {
-  isOnline: boolean;
+  connectivityState: ConnectivityState;
   pendingOperationsCount: number;
   pendingFilesCount: number;
   pendingConflictsCount: number;
@@ -28,6 +29,12 @@ type SystemAlertListener = () => void;
 const STORAGE_KEY = 'farmbovi_system_alerts_v1';
 const MAX_HISTORY_ITEMS = 40;
 const DEDUPE_WINDOW_MS = 2000;
+
+const CONNECTIVITY_EVENT_CODES: Record<ConnectivityState, string> = {
+  online: 'online-restored',
+  offline: 'internet-lost',
+  backend_unreachable: 'server-unreachable'
+};
 
 const listeners = new Set<SystemAlertListener>();
 
@@ -85,8 +92,15 @@ function emit(): void {
 export const SystemNotificationsService = {
   subscribe(listener: SystemAlertListener): () => void {
     listeners.add(listener);
+    const updateFromStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY) return;
+      historyCache = null;
+      listener();
+    };
+    window.addEventListener('storage', updateFromStorage);
     return () => {
       listeners.delete(listener);
+      window.removeEventListener('storage', updateFromStorage);
     };
   },
 
@@ -131,6 +145,28 @@ export const SystemNotificationsService = {
     return item;
   },
 
+  recordConnectivity(state: ConnectivityState): void {
+    // Consultar el historial compartido antes de escribir, también al abrir otra ventana.
+    historyCache = readHistoryFromStorage();
+    const latest = historyCache.find(({ codigo }) =>
+      Object.values(CONNECTIVITY_EVENT_CODES).some((code) => codigo === code)
+    );
+    const codigo = CONNECTIVITY_EVENT_CODES[state];
+    if (latest?.codigo === codigo || (!latest && state === 'online')) return;
+
+    this.recordEvent({
+      codigo,
+      titulo: state === 'online' ? 'Conexión recuperada' : CONNECTIVITY_LABELS[state],
+      descripcion: state === 'online'
+        ? 'La API de GanaBivi vuelve a estar disponible.'
+        : state === 'offline'
+          ? 'El dispositivo perdió la conexión a Internet. Los cambios se guardan localmente.'
+          : 'El dispositivo conserva la conexión a Internet, pero la API de GanaBivi no responde. Los cambios se guardan localmente.',
+      categoria: 'offline',
+      severidad: state === 'online' ? 'success' : 'warning'
+    });
+  },
+
   clearHistory(): void {
     historyCache = [];
     writeHistoryToStorage([]);
@@ -151,7 +187,7 @@ export const SystemNotificationsService = {
     const nowIso = new Date().toISOString();
     const live: SystemAlertItem[] = [];
 
-    if (!ctx.isOnline) {
+    if (ctx.connectivityState !== 'online') {
       const pendingDetail =
         ctx.pendingOperationsCount > 0 || ctx.pendingFilesCount > 0
           ? ` Pendientes locales: ${ctx.pendingOperationsCount} operación(es) y ${ctx.pendingFilesCount} fotografía(s).`
@@ -159,8 +195,8 @@ export const SystemNotificationsService = {
       live.push({
         id: 'live-offline-mode',
         codigo: 'offline-active',
-        titulo: 'Modo Offline Activo',
-        descripcion: `Trabajando sin conexión a Internet. Los registros y fotografías se guardan localmente en IndexedDB y se sincronizarán al reconectar.${pendingDetail}`,
+        titulo: CONNECTIVITY_LABELS[ctx.connectivityState],
+        descripcion: `${CONNECTIVITY_LABELS[ctx.connectivityState]}. Los registros y fotografías se guardan en este dispositivo y se sincronizarán al recuperar el acceso al servidor.${pendingDetail}`,
         categoria: 'offline',
         severidad: 'warning',
         fecha: nowIso,

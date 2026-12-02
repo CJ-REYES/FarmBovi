@@ -38,7 +38,7 @@ import {
 export default function ProfilePage() {
   const navigate = useNavigate();
   const { session, activeRanch, isAuthenticated, logout } = useAuth();
-  const { totalBadgeCount, isOnline } = useSyncStatus();
+  const { totalBadgeCount, isOnline, connectivityLabel } = useSyncStatus();
   const { ranches } = useSharedCattle();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -232,9 +232,8 @@ export default function ProfilePage() {
         >
           <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
           <span>
-            Estás sin conexión: puedes consultar tu perfil y administrar tu acceso offline local,
-            pero actualizar datos de cuenta, contraseña, foto o preferencias en el servidor requiere
-            conexión a Internet.
+            <strong>{connectivityLabel}.</strong> Puedes consultar tu perfil y administrar tu
+            acceso offline. Los cambios de cuenta, contraseña, foto o preferencias requieren acceso al servidor.
           </span>
         </div>
       )}

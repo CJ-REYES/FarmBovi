@@ -1,3 +1,4 @@
+import { compareProfilePhotos } from '../types/media';
 import { jsPDF } from 'jspdf';
 import { apiFetchBlob, resolveMediaUrl } from '../lib/api';
 import { GenealogyRepository } from '../lib/database/repositories/genealogy.repository';
@@ -478,6 +479,7 @@ async function resolveAnimalProfilePhoto(
       (m) =>
         !m.deletedAt &&
         Boolean(m.blobData || m.urlRemota) &&
+        (!m.ranchId || m.ranchId === animal.idRancho) &&
         (m.cattleId === animal.id || m.cattleId === animal.idAnimal)
     )
     .sort((a, b) => {
@@ -485,7 +487,7 @@ async function resolveAnimalProfilePhoto(
       const scoreA = a.tipo === 'FotoPerfil' ? 2 : a.tipo === 'BoviScaleVision' ? 1 : 0;
       const scoreB = b.tipo === 'FotoPerfil' ? 2 : b.tipo === 'BoviScaleVision' ? 1 : 0;
       if (scoreA !== scoreB) return scoreB - scoreA;
-      return b.fechaCaptura.localeCompare(a.fechaCaptura);
+      return scoreA === 2 ? compareProfilePhotos(a, b) : b.fechaCaptura.localeCompare(a.fechaCaptura);
     });
 
   for (const candidate of candidates) {

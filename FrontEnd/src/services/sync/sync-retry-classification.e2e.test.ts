@@ -6,6 +6,8 @@ import {
   notifyAuthenticatedSessionEstablished,
   registerTokenRefreshHandler
 } from '../../lib/api';
+import { setAuthSessionContext } from '../../lib/auth-session-context';
+import type { AuthSession } from '../../types/auth';
 import { AuthTokenStore } from '../../lib/auth-storage';
 import { DatabaseManager, db } from '../../lib/database/db';
 import { CheckpointRepository } from '../../lib/database/repositories/checkpoint.repository';
@@ -58,7 +60,7 @@ function setOnline(online: boolean): void {
 
 function seedSession(options?: { accessToken?: string; refreshToken?: string | null }): void {
   const token = options?.accessToken ?? makeJwt(3600);
-  const sessionObj = {
+  const sessionObj: AuthSession = {
     token,
     authMode: 'bearer',
     expiraEn: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -75,6 +77,7 @@ function seedSession(options?: { accessToken?: string; refreshToken?: string | n
       ranchoPredeterminadoId: RANCH_ID
     }
   };
+  setAuthSessionContext(sessionObj);
   AuthTokenStore.setAccessToken(token);
   AuthTokenStore.setRefreshToken(options?.refreshToken ?? null);
   window.sessionStorage.setItem('farmbovi_session_user', JSON.stringify(sessionObj));
@@ -143,6 +146,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
     });
 
     vi.spyOn(ConnectivityService, 'checkBackendAvailability').mockImplementation(async () => ({
+      state: navigator.onLine ? 'online' : 'offline',
       isOnline: navigator.onLine,
       backendReachable: navigator.onLine,
       checkedEndpoint: 'http://localhost:5000/health',
@@ -163,6 +167,7 @@ describe('Clasificación de errores, reintentos con backoff+jitter, renovación 
   });
 
   afterEach(() => {
+    setAuthSessionContext(null);
     SyncScheduler.stop();
     SyncCrossTabLock.forceReleaseLocalLease();
     registerTokenRefreshHandler(() => AuthService.tryRefreshSession());

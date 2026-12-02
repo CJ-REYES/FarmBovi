@@ -32,6 +32,7 @@ export interface StoredLease {
 export interface RunExclusiveOptions {
   userId?: string | null;
   leaseTtlMs?: number;
+  waitSignal?: AbortSignal;
 }
 
 export interface ExclusiveLockResult<T> {
@@ -149,8 +150,8 @@ export const SyncCrossTabLock = {
 
   /**
    * Ejecuta `task` solo si esta pestaña adquiere el candado exclusivo de sincronización.
-   * Si otra pestaña ya tiene el candado vigente, devuelve `{ acquired: false, value: null }`
-   * sin bloquear ni lanzar errores.
+   * Con una señal de espera, Web Locks encola el trabajo y lo cancela al cambiar de cuenta.
+   * Los intentos habituales devuelven el resultado de contención de inmediato.
    */
   async runExclusive<T>(
     task: () => Promise<T>,
@@ -165,7 +166,7 @@ export const SyncCrossTabLock = {
             locks?: {
               request: <R>(
                 name: string,
-                options: { ifAvailable?: boolean; mode?: 'exclusive' | 'shared' },
+                options: { ifAvailable?: boolean; mode?: 'exclusive' | 'shared'; signal?: AbortSignal },
                 callback: (lock: unknown | null) => Promise<R> | R
               ) => Promise<R>;
             };
@@ -175,7 +176,9 @@ export const SyncCrossTabLock = {
     if (webLocks && typeof webLocks.request === 'function') {
       return await webLocks.request(
         LOCK_NAME,
-        { ifAvailable: true, mode: 'exclusive' },
+        options?.waitSignal
+          ? { mode: 'exclusive', signal: options.waitSignal }
+          : { ifAvailable: true, mode: 'exclusive' },
         async (lock) => {
           if (!lock) {
             return { acquired: false, value: null };

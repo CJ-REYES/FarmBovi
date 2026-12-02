@@ -64,6 +64,7 @@ import {
   getApiCredentialsMode,
   isTokenOrExpiryExpired
 } from './auth-storage';
+import { readAuthSessionContext } from './auth-session-context';
 
 import { DatabaseManager } from './database/db';
 
@@ -300,6 +301,9 @@ export function readSessionAuthToken(): string | null {
  * - O sesión respaldada por cookie HttpOnly + metadatos vigentes.
  */
 export function hasActiveAuthSession(): boolean {
+  const session = readAuthSessionContext();
+  const account = DatabaseManager.getActiveUserId();
+  if (session?.authMode === 'offline-local' || (account && session?.idUsuario !== account)) return false;
   const token = AuthTokenStore.getAccessToken();
   if (token) {
     return !isTokenOrExpiryExpired(token);
@@ -739,22 +743,28 @@ export async function apiFetchBlob(
  */
 export async function apiProbeEndpoint(
   urlOrPath: string,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  signal?: AbortSignal
 ): Promise<Response> {
   const targetUrl = requireConfiguredApiUrl(urlOrPath);
-  const account = DatabaseManager.getAccountRequestContext();
-  const headers = buildSafeHeaders();
-  if (account) headers['X-Expected-User-Id'] = account.userId;
-  const response = await fetch(targetUrl, {
-    method: 'GET',
-    headers,
-    credentials: getApiCredentialsMode(),
-    cache: 'no-store',
-    redirect: 'error',
-    signal: buildAbortSignal(timeoutMs, undefined, account?.signal)
-  });
-  account?.signal.throwIfAborted();
-  return response;
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(targetUrl, {
+      method: 'GET',
+      headers: { Accept: 'text/plain' },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 export const cattleApi = {
@@ -1440,6 +1450,14 @@ export const mediaApi = {
       body: formData,
       timeoutMs: 30000
     });
+    return res.data;
+  },
+
+  async selectProfilePhoto(id: string, fechaSeleccionPerfil: string): Promise<BackendArchivoMultimediaDto> {
+    const res = await apiRequest<BackendArchivoMultimediaDto>(
+      `${BACKEND_ROUTES.MEDIA}/archivos/${id}/seleccion-perfil`,
+      { method: 'PUT', body: { fechaSeleccionPerfil } }
+    );
     return res.data;
   },
 

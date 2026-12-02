@@ -17,7 +17,7 @@ import { SyncHttpClient, getOrCreateDeviceId, normalizeBackendPushPayload } from
 import { computeBackoffWithJitterMs } from './sync-error-classifier';
 import { hasUnconfirmedPushDependency } from './sync-dependencies';
 import { repairRejectedMovementPositions } from './movement-rejection-repair';
-import { readSyncSession } from './sync-session';
+import { canSyncActiveAccount, readSyncSession } from './sync-session';
 import { SyncCrossTabLock } from './sync-lock';
 import type {
   SyncOperationRequestDto,
@@ -577,7 +577,7 @@ export const PushSyncEngine = {
 
     const isDatabaseCurrent = DatabaseManager.captureContext();
     const isContextStillValid = (): boolean =>
-      isDatabaseCurrent() &&
+      isDatabaseCurrent() && canSyncActiveAccount() &&
       (options?.isSessionStillValid ? options.isSessionStillValid() : true);
 
     if (!isContextStillValid()) {
@@ -666,7 +666,7 @@ export const PushSyncEngine = {
       // Verificar si existen operaciones previas no confirmadas para la misma entidad
       // (ej. un conflicto abierto, un error de validación previo, `unknown_result` o backoff pendiente)
       const allEntityOps = await OutboxRepository.getByEntity(firstOp.entidad, firstOp.idEntidad);
-      const unconfirmedEntityOps = allEntityOps.filter((op) => op.estado !== 'confirmed');
+      const unconfirmedEntityOps = allEntityOps.filter((op) => op.estado !== 'confirmed' && !op.retiroDeRancho);
 
       let blockedByEarlierUnconfirmed = false;
 

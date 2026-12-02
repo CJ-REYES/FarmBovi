@@ -571,8 +571,8 @@ export default function SyncStatusPanel() {
         ) : (
           <ul role="list" aria-label="Operaciones en cola" className="space-y-2 @xl/sync:max-h-64 @xl/sync:overflow-y-auto @xl/sync:pr-1">
             {pendingOps.map((op) => {
-              const canRetry =
-                op.estado === 'failed' || op.estado === 'retryable' || op.estado === 'unknown_result';
+              const canRetry = !op.retiroDeRancho &&
+                (op.estado === 'failed' || op.estado === 'retryable' || op.estado === 'unknown_result');
               const canDiscard = op.estado === 'failed';
               const showExplanation =
                 op.estado === 'failed' ||

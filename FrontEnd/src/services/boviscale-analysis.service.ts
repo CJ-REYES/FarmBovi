@@ -1,9 +1,10 @@
 import { ApiError, boviScaleApi, hasActiveAuthSession } from '../lib/api';
+import { readAuthSessionContext, sessionCanWriteRanch } from '../lib/auth-session-context';
 import { generateUuid } from '../lib/uuid';
 import { DatabaseManager, LocalDatabaseLockedError, db } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { MediaRepository } from '../lib/database/repositories/media.repository';
-import type { LocalWeighing, LocalWeighingAnalysisJob } from '../lib/database/schema';
+import type { LocalCattle, LocalWeighing, LocalWeighingAnalysisJob } from '../lib/database/schema';
 import type { AnimalPhotoType, PhotoDocumentation, StoredAnimalPhoto } from '../types/media';
 import type {
   BoviScaleEstimationStep,
@@ -27,6 +28,7 @@ export interface RequestBoviScaleEstimationInput extends PhotoDocumentation {
   fechaCaptura?: string;
   /** Reutilizar el mismo UUID al reintentar garantiza idempotencia en el backend .NET. */
   idSolicitud?: string;
+  replaceLegacyEvidence?: boolean;
   anguloCaptura?: string;
   distanciaEstimadaCm?: number;
   observaciones?: string;
@@ -47,6 +49,8 @@ export interface RequestBoviScaleEstimationResult {
   retryAfterMs?: number | null;
   retryable?: boolean;
 }
+
+export type PendingBoviScaleRequest = LocalWeighingAnalysisJob & { requiereNuevaEvidencia: boolean };
 
 export interface BoviScaleQueueSummary {
   processedCount: number;
@@ -234,7 +238,15 @@ async function saveAnalysisRequest(params: {
     completadoEn: null
   };
 
-  return db.transaction('rw', jobs, async () => {
+  return db.transaction('rw', [jobs, db.media, db.cattle], async () => {
+    const animal = await db.cattle.get(params.idBovino);
+    const evidence = await db.media.get(params.idMedia);
+    if (!animal || animal.deletedAt || animal.scopeRemoved || animal.ranchId !== params.ranchId ||
+        !evidence || evidence.deletedAt || evidence.tipo !== 'BoviScaleVision' ||
+        (evidence.ranchId && evidence.ranchId !== animal.ranchId) ||
+        (evidence.cattleId || evidence.idEntidadRelacionada) !== animal.id) {
+      throw new ApiError('El bovino o la fotografía ya no están disponibles en el rancho.', 409);
+    }
     const existing = await jobs.get(params.idSolicitud);
     if (existing) return existing;
     await jobs.add(job);
@@ -262,6 +274,40 @@ async function markPendingJobCompletedIfExists(dto: EstimacionPesoBoviScaleDto):
       actualizadoEn: now,
       completadoEn: now
     });
+}
+
+async function reconcileLegacyResult(
+  job: LocalWeighingAnalysisJob, animal: LocalCattle, evidenceId: string,
+  isCurrent: () => boolean
+): Promise<EstimacionPesoBoviScaleDto | null> {
+  const evidence = await MediaRepository.getById(evidenceId);
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  try {
+    const result = await boviScaleApi.getEstimationByRequestId(job.idTrabajo);
+    if (!isCurrent()) throw new LocalDatabaseLockedError();
+    if (!isValidBackendEstimationResponse(result, {
+      idSolicitud: job.idTrabajo, idAnimal: String(animal.remoteId ?? animal.id),
+      idRancho: animal.ranchId, idArchivo: String(evidence?.remoteId ?? evidenceId)
+    })) {
+      throw new ApiError('El resultado anterior no corresponde a la solicitud guardada.', 502);
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.errorCode === 'BOVISCALE_ESTIMATION_NOT_FOUND') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function applyEstimationResult(
+  dto: EstimacionPesoBoviScaleDto, isCurrent: () => boolean
+) {
+  const { local, weighing } = await WeighingService.recordConfirmedBoviScaleWeighing(dto);
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  await markPendingJobCompletedIfExists(dto);
+  if (!isCurrent()) throw new LocalDatabaseLockedError();
+  return { weighing: local, domainWeighing: weighing };
 }
 
 export const BoviScaleAnalysisService = {
@@ -300,7 +346,7 @@ export const BoviScaleAnalysisService = {
   /**
    * Lista las solicitudes BoviScale pendientes o con error recuperable conservadas offline.
    */
-  async getPendingOfflineRequests(cattleId?: string): Promise<LocalWeighingAnalysisJob[]> {
+  async getPendingOfflineRequests(cattleId?: string): Promise<PendingBoviScaleRequest[]> {
     const rows = cattleId
       ? await db.weighingAnalysisJobs
           .where('idBovino')
@@ -311,7 +357,31 @@ export const BoviScaleAnalysisService = {
           .filter((j) => j.estado !== 'confirmado' && j.estado !== 'cancelado')
           .toArray();
 
-    return rows.sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
+    const captures = await db.media.bulkGet(rows.map((row) => row.idMedia));
+    const animals = await db.cattle.bulkGet(rows.map((row) => row.idBovino));
+    return rows.flatMap((job, index) => {
+      const capture = captures[index];
+      const animal = animals[index];
+      if (!animal || animal.deletedAt || animal.scopeRemoved || (job.ranchId && job.ranchId !== animal.ranchId)) {
+        return [];
+      }
+      return [{ ...job, requiereNuevaEvidencia: capture?.tipo !== 'BoviScaleVision' || Boolean(capture.deletedAt) }];
+    }).sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
+  },
+
+  async cancelOfflineRequest(idTrabajo: string): Promise<void> {
+    if (this.isJobInFlight(idTrabajo)) return;
+    await db.transaction('rw', [db.weighingAnalysisJobs, db.cattle], async () => {
+      const job = await db.weighingAnalysisJobs.get(idTrabajo);
+      if (!job || job.estado === 'confirmado' || this.isJobInFlight(idTrabajo)) return;
+      const animal = await db.cattle.get(job.idBovino);
+      const session = readAuthSessionContext();
+      if (!animal || animal.scopeRemoved || animal.deletedAt || (job.ranchId && job.ranchId !== animal.ranchId) ||
+          ((session || DatabaseManager.getActiveUserId()) && (!animal.ranchId || !sessionCanWriteRanch(session, animal.ranchId)))) {
+        throw new Error('Tu rol no tiene permiso para cancelar esta solicitud.');
+      }
+      await MediaRepository.cancelAnalysisJob(idTrabajo);
+    });
   },
 
   /**
@@ -330,6 +400,14 @@ export const BoviScaleAnalysisService = {
         ? input.idSolicitud.toLowerCase()
         : generateUuid();
 
+    if (input.tipo && input.tipo !== 'BoviScaleVision') {
+      onStepChange?.('error_procesamiento');
+      return {
+        ok: false, step: 'error_procesamiento', idSolicitud, retryable: false,
+        error: 'Selecciona una captura BoviScale para solicitar el análisis.'
+      };
+    }
+
     const cattleId = (input.cattleId || '').trim();
     if (!cattleId || !isValidGuid(cattleId)) {
       onStepChange?.('error_procesamiento');
@@ -344,7 +422,7 @@ export const BoviScaleAnalysisService = {
 
     const animal = await CattleRepository.getById(cattleId);
     if (!isCurrent()) throw new LocalDatabaseLockedError();
-    if (!animal || animal.deletedAt) {
+    if (!animal || animal.deletedAt || animal.scopeRemoved) {
       onStepChange?.('error_procesamiento');
       return {
         ok: false,
@@ -352,6 +430,16 @@ export const BoviScaleAnalysisService = {
         idSolicitud,
         error: 'El animal seleccionado no existe o está desactivado en el dispositivo.',
         retryable: false
+      };
+    }
+
+    const session = readAuthSessionContext();
+    if ((session || DatabaseManager.getActiveUserId()) && (!animal.ranchId ||
+        !sessionCanWriteRanch(session, animal.ranchId))) {
+      onStepChange?.('error_procesamiento');
+      return {
+        ok: false, step: 'error_procesamiento', idSolicitud, httpStatus: 403, retryable: false,
+        error: 'Tu rol no tiene permiso para registrar estimaciones en el rancho del bovino.'
       };
     }
 
@@ -398,18 +486,44 @@ export const BoviScaleAnalysisService = {
 
     try {
       onStepChange?.('fotografia_validada');
+      let previousMediaId: string | undefined;
+      if (input.replaceLegacyEvidence) {
+        const previous = await db.weighingAnalysisJobs.get(idSolicitud);
+        if (!isCurrent()) throw new LocalDatabaseLockedError();
+        const previousMedia = previous ? await MediaRepository.getById(previous.idMedia) : null;
+        if (!isCurrent() || !previous || previous.idBovino !== cattleId ||
+            (previous.ranchId && previous.ranchId !== animal.ranchId) ||
+            previous.estado === 'cancelado' || previousMedia?.tipo === 'BoviScaleVision' ||
+            !input.blob || input.existingMediaId) {
+          throw new ApiError('La solicitud anterior no admite la sustitución de evidencia.', 409);
+        }
+        if (!navigator.onLine || !hasActiveAuthSession()) {
+          throw new ApiError('Conéctate y autoriza tu sesión para comprobar la solicitud anterior antes de sustituir la foto.', 0);
+        }
+        const recovered = await reconcileLegacyResult(previous, animal, previous.idMedia, isCurrent);
+        if (recovered) {
+          const recorded = await applyEstimationResult(recovered, isCurrent);
+          onStepChange?.('pesaje_registrado');
+          return {
+            ok: true, step: 'pesaje_registrado', idSolicitud, mediaId: previous.idMedia,
+            estimation: recovered, ...recorded
+          };
+        }
+        previousMediaId = previous.idMedia;
+      }
       // 1. Persistir localmente la fotografía en IndexedDB (o recuperar existente)
       if (input.existingMediaId) {
         const existingMedia = await MediaRepository.getById(input.existingMediaId);
         if (!isCurrent()) throw new LocalDatabaseLockedError();
-        if (!existingMedia || existingMedia.deletedAt ||
+        if (!existingMedia || existingMedia.deletedAt || existingMedia.tipo !== 'BoviScaleVision' ||
+            (existingMedia.ranchId && existingMedia.ranchId !== animal.ranchId) ||
             (existingMedia.cattleId || existingMedia.idEntidadRelacionada) !== cattleId) {
           onStepChange?.('error_procesamiento');
           return {
             ok: false,
             step: 'error_procesamiento',
             idSolicitud,
-            error: 'La fotografía seleccionada ya no está disponible en el dispositivo.',
+            error: 'Selecciona una captura BoviScale disponible para este bovino.',
             retryable: false
           };
         }
@@ -419,8 +533,18 @@ export const BoviScaleAnalysisService = {
         const saved = await PhotoCaptureService.savePhoto({
           blob: input.blob,
           deferUpload: true,
+          analysisRequest: {
+            idTrabajo: idSolicitud,
+            observaciones: input.observaciones?.trim() || undefined,
+            replaceMediaId: previousMediaId
+          },
+          metadatosCaptura: {
+            angulo: input.anguloCaptura || 'Lateral 90°',
+            distanciaEstimadaCm: input.distanciaEstimadaCm,
+            dispositivo: navigator.platform
+          },
           cattleId,
-          tipo: input.tipo ?? 'BoviScaleVision',
+          tipo: 'BoviScaleVision',
           nombreArchivo: input.nombreArchivo,
           fechaCaptura: input.fechaCaptura,
           origenFechaCaptura: input.origenFechaCaptura,
@@ -494,7 +618,10 @@ export const BoviScaleAnalysisService = {
           idSolicitud,
           mediaId: resolvedMediaId,
           photo: resolvedPhoto,
-          error: 'Inicia sesión para enviar la fotografía y solicitar la estimación de peso.',
+          queuedOffline: readAuthSessionContext()?.authMode === 'offline-local',
+          error: readAuthSessionContext()?.authMode === 'offline-local'
+            ? 'Pendiente de análisis. El envío se reanudará cuando se autorice tu sesión.'
+            : 'Inicia sesión para enviar la fotografía y solicitar la estimación de peso.',
           httpStatus: 401,
           retryable: false
         };
@@ -561,11 +688,31 @@ export const BoviScaleAnalysisService = {
         observaciones: job.observacionesSolicitud
       };
 
+      const currentAnimal = await CattleRepository.getById(cattleId);
+      if (!isCurrent()) throw new LocalDatabaseLockedError();
+      if (!currentAnimal || currentAnimal.deletedAt || currentAnimal.scopeRemoved || currentAnimal.ranchId !== ranchId) {
+        throw new ApiError('El bovino cambió de rancho antes de enviar la solicitud.', 409);
+      }
+      if (!hasActiveAuthSession()) throw new ApiError('La sesión requiere autorización antes del análisis.', 401);
+
       // 4. Solicitar estimación al backend .NET (que invoca Python y persiste en MySQL)
       onStepChange?.('solicitud_enviada');
       onStepChange?.('procesando_estimacion');
 
-      const responseDto = await boviScaleApi.requestEstimation(payload, clientCapabilities.requestTimeoutMs);
+      let responseDto: EstimacionPesoBoviScaleDto;
+      try {
+        responseDto = await boviScaleApi.requestEstimation(payload, clientCapabilities.requestTimeoutMs);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || !job.idMediaAnterior || !isCurrent()) throw error;
+        const recovered = await reconcileLegacyResult(job, animal, job.idMediaAnterior, isCurrent);
+        if (!recovered) throw error;
+        const recorded = await applyEstimationResult(recovered, isCurrent);
+        onStepChange?.('pesaje_registrado');
+        return {
+          ok: true, step: 'pesaje_registrado', idSolicitud, mediaId: job.idMediaAnterior,
+          estimation: recovered, ...recorded
+        };
+      }
       if (!isCurrent()) throw new LocalDatabaseLockedError();
 
       if (!isValidBackendEstimationResponse(responseDto, payload)) {
@@ -587,11 +734,7 @@ export const BoviScaleAnalysisService = {
       onStepChange?.('estimacion_recibida');
 
       // 5. Reutilizar WeighingService + WeighingRepository para registrar el pesaje en el historial local
-      const { local, weighing } =
-        await WeighingService.recordConfirmedBoviScaleWeighing(responseDto);
-      if (!isCurrent()) throw new LocalDatabaseLockedError();
-      await markPendingJobCompletedIfExists(responseDto);
-      if (!isCurrent()) throw new LocalDatabaseLockedError();
+      const recorded = await applyEstimationResult(responseDto, isCurrent);
 
       onStepChange?.('pesaje_registrado');
 
@@ -602,8 +745,7 @@ export const BoviScaleAnalysisService = {
         mediaId: resolvedMediaId,
         photo: resolvedPhoto,
         estimation: responseDto,
-        weighing: local,
-        domainWeighing: weighing
+        ...recorded
       };
     } catch (err) {
       if (!isCurrent()) throw new LocalDatabaseLockedError();
@@ -658,6 +800,11 @@ export const BoviScaleAnalysisService = {
       job.estado === 'pendiente_de_revision' ||
       job.estado === 'enviando_analisis'
     ) {
+      return { processed: false, quotaExceeded: false };
+    }
+
+    const evidence = await MediaRepository.getById(job.idMedia);
+    if (!isCurrent() || this.isJobInFlight(idTrabajo) || evidence?.tipo !== 'BoviScaleVision') {
       return { processed: false, quotaExceeded: false };
     }
 
@@ -726,6 +873,9 @@ export const BoviScaleAnalysisService = {
           continue;
         }
 
+        const evidence = await MediaRepository.getById(job.idMedia);
+        if (!isCurrent()) break;
+        if (evidence?.tipo !== 'BoviScaleVision') continue;
         const outcome = await this.analyzeSingleJob(job.idTrabajo);
         if (outcome.processed) {
           summary.processedCount++;

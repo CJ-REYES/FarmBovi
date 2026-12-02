@@ -55,6 +55,7 @@ export interface BiometricAdapter {
 }
 
 export interface ConnectivityStateSnapshot {
+  /** Conectividad de red que informa el dispositivo. */
   isOnline: boolean;
   backendReachable: boolean;
   httpStatus: number | null;

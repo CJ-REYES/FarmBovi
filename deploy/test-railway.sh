@@ -242,5 +242,6 @@ docker exec -e MYSQL_PWD="$runtime_secret" "$db" mysql --protocol=tcp -h127.0.0.
 probe
 [[ $(sql -e 'SELECT COUNT(*) FROM ganabivi_presentacion.Animal') == 6751 ]]
 [[ $(sql -e 'SELECT COUNT(*) FROM ganabivi_presentacion.Pesaje') == 30458 ]]
-[[ $(sql -e 'SELECT COUNT(*) FROM ganabivi_presentacion.ArchivoMultimedia') == 6751 ]]
+# El ensayo añade una FotoPerfil y una captura BoviScale al conjunto inicial.
+[[ $(sql -e 'SELECT COUNT(*) FROM ganabivi_presentacion.ArchivoMultimedia') == 6752 ]]
 echo "Ensayo Railway aprobado: rechazo seguro, rollback, reanudación, reinicio y reemplazo conservando los dos volúmenes."

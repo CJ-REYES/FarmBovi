@@ -40,7 +40,7 @@ export default defineConfig({
     },
     ...(process.env.PLAYWRIGHT_WEBKIT === '1' ? [{
       name: 'webkit',
-      testMatch: '08-responsive-and-install.spec.ts',
+      testMatch: ['08-responsive-and-install.spec.ts', '16-pr58-audit.spec.ts', '17-pr58-photo-and-transfer.spec.ts'],
       grep: /@responsive/,
       use: { browserName: 'webkit' as const }
     }] : [])

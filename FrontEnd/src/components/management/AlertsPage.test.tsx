@@ -235,7 +235,7 @@ describe('AlertsPage — Recordatorios, vencidas/próximas, filtros y tratamient
     });
   });
 
-  it('permite consultar y buscar el aviso de Modo Offline en Alertas del Sistema', async () => {
+  it('permite consultar y buscar el aviso de indisponibilidad del servidor en Alertas del Sistema', async () => {
     const user = userEvent.setup();
     await SyncScheduler.refreshState(false);
 
@@ -243,13 +243,13 @@ describe('AlertsPage — Recordatorios, vencidas/próximas, filtros y tratamient
     await screen.findByText(/Alertas del Sistema/i);
 
     const searchInput = screen.getByPlaceholderText(/Buscar recordatorio, arete, offline/i);
-    await user.type(searchInput, 'offline');
+    await user.type(searchInput, 'servidor');
 
-    expect((await screen.findAllByText(/Modo Offline Activo/i)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Sin conexión al servidor/i)).length).toBeGreaterThan(0);
 
     // También accesible desde el filtro "Sistema"
     const timingGroup = screen.getByRole('group', { name: /Filtrar por vencimiento/i });
     await user.click(within(timingGroup).getByRole('button', { name: /Sistema/i }));
-    expect(screen.getAllByText(/Modo Offline Activo/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Sin conexión al servidor/i).length).toBeGreaterThan(0);
   });
 });

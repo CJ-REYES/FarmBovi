@@ -81,6 +81,23 @@ describe('SyncStatusPanel (FE-05) — Estado de sincronización, métricas y rei
     });
   });
 
+  it('muestra el motivo de traslado en la cola y oculta el reintento individual de la foto', async () => {
+    const op = OutboxRepository.createOperationRecord({
+      entidad: 'media', idEntidad: crypto.randomUUID(), tipoOperacion: 'CREATE', idRancho: RANCH_ID,
+      payload: { idAnimal: ANIMAL_ID }
+    });
+    const reason = 'El bovino se trasladó fuera de este rancho. La foto y su operación se conservaron en el dispositivo para revisión.';
+    await db.outbox.put({
+      ...op, estado: 'failed', categoriaError: 'FORBIDDEN', requiereIntervencion: true,
+      retiroDeRancho: true, ultimoError: reason
+    });
+    await SyncScheduler.refreshState(true);
+    render(<SyncStatusPanel />);
+    expect(await screen.findByText('Bovino trasladado · Requiere revisión')).toBeVisible();
+    expect(screen.getByText(reason, { exact: true })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Reintentar$/i })).not.toBeInTheDocument();
+  });
+
   it('muestra el registro persistente de errores por entidad desde syncMetadata', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
     await SyncMetadataRepository.recordError('reproductionRecords', {

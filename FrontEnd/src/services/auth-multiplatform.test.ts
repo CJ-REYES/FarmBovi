@@ -19,6 +19,7 @@ import {
 import { generateUuid } from '../lib/uuid';
 import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
+import { ConnectivityService } from './connectivity.service';
 import { RanchService } from './ranch.service';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -104,6 +105,23 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
     }));
     await expect(apiFetchBlob(external)).rejects.toMatchObject({ status: 401 });
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('consulta la salud de la API sin depender del inventario ni de la sesión', async () => {
+    AuthTokenStore.setAccessToken(buildUnsignedTestJwt(3600));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('Healthy', { headers: { 'Content-Type': 'text/plain' } }))
+      .mockImplementation(async () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }));
+
+    await expect(ConnectivityService.checkBackendAvailability()).resolves.toMatchObject({
+      isOnline: true, backendReachable: true, checkedEndpoint: '/api/health', httpStatus: 200
+    });
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, '/api/health', expect.objectContaining({
+      credentials: 'omit', headers: { Accept: 'text/plain' }, cache: 'no-store'
+    }));
+    await expect(ConnectivityService.checkBackendAvailability()).resolves.toMatchObject({
+      isOnline: false, backendReachable: false
+    });
   });
 
   it('renueva una sola vez la descarga protegida rechazada con 401', async () => {
@@ -596,6 +614,7 @@ describe('Autenticación JWT unificada y compatibilidad multiplataforma (Desktop
   });
 
   it('entorno PWA instalada (standalone) usa Bearer + credentials: include y nunca guarda JWT en localStorage', async () => {
+    DatabaseManager.resetToDefaultDatabase();
     expect(getApiCredentialsMode()).toBe('include');
 
     const pwaJwt = buildUnsignedTestJwt(3600);

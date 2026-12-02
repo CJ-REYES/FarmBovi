@@ -35,7 +35,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
   const redirectState = (location.state as RedirectLocationState | null) ?? null;
   const postAuthTarget = resolveSafeRedirectPath(redirectState, '/dashboard');
   const { isAuthenticated, session, offlineGateState, offlineSnapshot } = useAuth();
-  const { isOnline } = useConnectivity();
+  const { isOnline, connectivityLabel } = useConnectivity();
   const recoveryMessage = useSyncExternalStore(AuthService.subscribe, AuthService.getLocalStorageRecoveryMessage);
 
   const [authTab, setAuthTab] = useState<'login' | 'register'>(() =>
@@ -200,8 +200,7 @@ export default function AuthPage({ initialMode = 'login' }: AuthPageProps) {
             >
               <WifiOff size={15} className="text-status-warning shrink-0" />
               <span>
-                Sin conexión a Internet. Iniciar sesión o crear una cuenta requiere conexión con el
-                Backend.
+                {connectivityLabel}. Iniciar sesión o crear una cuenta requiere acceso al servidor.
               </span>
             </div>
           )}

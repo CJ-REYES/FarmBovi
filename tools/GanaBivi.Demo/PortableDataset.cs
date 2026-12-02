@@ -51,6 +51,11 @@ internal static class PortableDataset
                     var property = type.Properties.FirstOrDefault(p => p.Name == name);
                     if (property is not null) type.Properties.Remove(property);
                 }
+                if (type.Type == typeof(ArchivoMultimedia))
+                {
+                    var selection = type.Properties.FirstOrDefault(property => property.Name == "fechaSeleccionPerfil");
+                    if (selection is not null) type.Properties.Remove(selection);
+                }
             } }
         }
     };

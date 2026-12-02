@@ -1,7 +1,7 @@
 import { hasActiveAuthSession } from '../lib/api';
 import { DatabaseManager, LocalDatabaseLockedError, StorageManager } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
-import { MediaRepository } from '../lib/database/repositories/media.repository';
+import { MediaRepository, type SaveMediaCaptureOptions } from '../lib/database/repositories/media.repository';
 import { OutboxRepository } from '../lib/database/repositories/outbox.repository';
 import type { LocalMedia } from '../lib/database/schema';
 import type { Cattle } from '../types/cattle';
@@ -23,10 +23,13 @@ export interface PhotoValidationResult {
 }
 
 export interface SaveAnimalPhotoInput extends PhotoDocumentation {
-  /** El flujo de estimación comprueba el límite del proveedor antes de subir la foto. */
+  /** Guarda la foto en IndexedDB y deja el envío al flujo que la solicitó. */
   deferUpload?: boolean;
+  analysisRequest?: SaveMediaCaptureOptions['analysisRequest'];
+  metadatosCaptura?: SaveMediaCaptureOptions['metadatosCaptura'];
   blob: Blob;
   cattleId: string;
+  expectedRanchId?: string;
   tipo: AnimalPhotoType;
   nombreArchivo?: string;
   fechaCaptura?: string;
@@ -269,6 +272,7 @@ export const PhotoCaptureService = {
       proximoIntentoSubida: local.proximoIntentoSubida ?? null,
       errorSubidaPermanente: Boolean(local.errorSubidaPermanente),
       fechaCaptura: local.fechaCaptura,
+      fechaSeleccionPerfil: local.fechaSeleccionPerfil,
       origenFechaCaptura: local.origenFechaCaptura,
       vistaCaptura: local.vistaCaptura,
       condicionesCaptura: local.condicionesCaptura,
@@ -321,26 +325,27 @@ export const PhotoCaptureService = {
     };
   },
 
-  async listPhotos(options?: { cattleId?: string }): Promise<LoadPhotosResult> {
+  async listPhotos(options?: { cattleId?: string; tipo?: AnimalPhotoType; preferRemote?: boolean }): Promise<LoadPhotosResult> {
     const isCurrent = DatabaseManager.captureContext();
-    if (typeof navigator !== 'undefined' && navigator.onLine && hasActiveAuthSession()) {
+    const preferRemote = options?.preferRemote !== false;
+    if (preferRemote && typeof navigator !== 'undefined' && navigator.onLine && hasActiveAuthSession()) {
       await MediaSyncEngine.pullRemoteMedia({ cattleId: options?.cattleId });
       if (!isCurrent()) throw new LocalDatabaseLockedError();
     }
 
     const [allActive, filteredActive, animals] = await Promise.all([
-      MediaRepository.getAllActive(),
+      MediaRepository.getAllActive({ tipo: options?.tipo }),
       options?.cattleId
-        ? MediaRepository.getAllActive({ cattleId: options.cattleId })
-        : MediaRepository.getAllActive(),
-      this.loadAnimals(true)
+        ? MediaRepository.getAllActive({ cattleId: options.cattleId, tipo: options.tipo })
+        : Promise.resolve(null),
+      this.loadAnimals(preferRemote)
     ]);
 
     const storage = await this.getStorageSummary(allActive);
     if (!isCurrent()) throw new LocalDatabaseLockedError();
 
     return {
-      photos: filteredActive.map((m) => this.toStoredPhoto(m)),
+      photos: (filteredActive ?? allActive).map((m) => this.toStoredPhoto(m)),
       animals,
       storage,
       backendNotice: MEDIA_BACKEND_DEPENDENCY.summaryMessage
@@ -359,11 +364,13 @@ export const PhotoCaptureService = {
       throw new Error(validation.error || 'Fotografía inválida.');
     }
 
-    const animals = await this.loadAnimals(false);
+    const animal = await CattleRepository.getByIdIncludingDeleted(cattleId);
     if (!isCurrent()) throw new LocalDatabaseLockedError();
-    const animal = animals.find((a) => a.id === cattleId && !a.deletedAt);
-    if (!animal) {
+    if (!animal || animal.deletedAt || animal.scopeRemoved) {
       throw new Error('El animal seleccionado no existe o está desactivado en el dispositivo.');
+    }
+    if (input.expectedRanchId && animal.ranchId !== input.expectedRanchId) {
+      throw new Error('El animal cambió de rancho. Abre de nuevo su expediente para guardar la foto.');
     }
 
     const extension = (input.blob.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
@@ -376,17 +383,20 @@ export const PhotoCaptureService = {
       entidadRelacionada: 'cattle',
       idEntidadRelacionada: animal.id,
       cattleId: animal.id,
-      ranchId: animal.idRancho,
+      ranchId: animal.ranchId,
+      requireActiveCattle: true,
       nombreArchivo: input.nombreArchivo || defaultName,
       fechaCaptura: input.fechaCaptura,
       origenFechaCaptura: input.origenFechaCaptura,
       vistaCaptura: input.vistaCaptura,
       condicionesCaptura: input.condicionesCaptura,
-      crearTrabajoPesaje: false
+      analysisRequest: input.analysisRequest,
+      metadatosCaptura: input.metadatosCaptura
     });
     if (!isCurrent()) throw new LocalDatabaseLockedError();
 
-    if (duplicated && media.estadoArchivo === 'subido') {
+    if (duplicated && media.estadoArchivo === 'subido' &&
+        media.fechaSeleccionPerfil === media.fechaSeleccionPerfilRemota) {
       return {
         photo: this.toStoredPhoto(media),
         synced: true,
@@ -398,7 +408,7 @@ export const PhotoCaptureService = {
     if (input.deferUpload) {
       return {
         photo: this.toStoredPhoto(media), synced: false, duplicated,
-        syncMessage: 'Fotografía guardada localmente para el análisis.'
+        syncMessage: 'Guardada en este dispositivo · Pendiente de sincronizar'
       };
     }
 

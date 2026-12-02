@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { CattleProvider } from '../../context/CattleContext';
-import { registerUnauthorizedHandler } from '../../lib/api';
+import { ApiError, boviScaleApi, registerUnauthorizedHandler } from '../../lib/api';
 import { db } from '../../lib/database/db';
 import { MediaRepository } from '../../lib/database/repositories/media.repository';
 import { OutboxRepository } from '../../lib/database/repositories/outbox.repository';
@@ -524,6 +524,35 @@ describe('BoviScalePage (FE-04) — Cámara, permisos, vista previa Blob, libera
     });
     await waitFor(() => expect(within(statusBox).getByRole('alert')).toHaveTextContent(/sesión JWT expiró/i));
     expect(await db.weighings.count()).toBe(0);
+  });
+
+  it('Reintentar estimación vuelve a reconciliar la evidencia histórica después de un 503', async () => {
+    const user = userEvent.setup();
+    window.sessionStorage.setItem('farmbovi_access_token', 'jwt-historical-retry');
+    const old = await MediaRepository.saveCapture({
+      tipo: 'FotoPerfil', cattleId: ANIMAL_ID, ranchId: RANCH_ID,
+      fileOrBlob: new Blob(['perfil anterior'], { type: 'image/png' }), crearTrabajoPesaje: true
+    });
+    const idSolicitud = old.weighingJob!.idTrabajo;
+    const get = vi.spyOn(boviScaleApi, 'getEstimationByRequestId')
+      .mockRejectedValueOnce(new ApiError('Consulta de la solicitud temporalmente indisponible', 503))
+      .mockRejectedValueOnce(new ApiError('Sin estimación', 404, null, null, undefined, 'BOVISCALE_ESTIMATION_NOT_FOUND'));
+    vi.spyOn(boviScaleApi, 'getClientCapabilities').mockRejectedValue(new ApiError('Modelo no disponible', 503));
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Sustituir evidencia' }));
+    await user.upload(document.getElementById('boviscale-file-input') as HTMLInputElement,
+      new File(['captura nueva'], 'evidencia.png', { type: 'image/png' }));
+    await user.click(screen.getByRole('button', { name: /^Estimar Peso$/i }));
+    const retry = await screen.findByRole('button', { name: 'Reintentar estimación' });
+    expect(await db.media.count()).toBe(1);
+    await user.click(retry);
+
+    await waitFor(() => expect(get.mock.calls).toEqual([[idSolicitud], [idSolicitud]]));
+    await waitFor(async () => {
+      expect(await db.weighingAnalysisJobs.get(idSolicitud)).toMatchObject({ idMediaAnterior: old.media.id });
+    });
+    expect(await db.media.count()).toBe(2);
+    expect(await db.weighingAnalysisJobs.count()).toBe(1);
   });
 
   it('captura y solicitud offline conserva solicitud pendiente tras reinicio y permite procesarla al recuperar conexión actualizando el historial', async () => {
