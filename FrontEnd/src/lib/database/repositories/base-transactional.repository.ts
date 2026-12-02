@@ -460,7 +460,9 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
           (existing.syncStatus === 'pending' ||
             existing.syncStatus === 'conflict' ||
             existing.syncStatus === 'error' ||
-            protectedEntityIds.has(existing.id))
+            protectedEntityIds.has(existing.id) ||
+            (existing.serverVersion != null && item.serverVersion != null &&
+              Number(existing.serverVersion) > Number(item.serverVersion)))
         ) {
           continue;
         }

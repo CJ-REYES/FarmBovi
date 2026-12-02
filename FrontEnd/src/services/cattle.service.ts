@@ -41,6 +41,11 @@ import type { LocalPasture } from '../lib/database/schema';
 
 export { CattleValidationError } from './cattle.validation';
 
+export interface CattleLookupOptions {
+  preferRemote?: boolean;
+  reportUncachedRemoteError?: boolean;
+}
+
 export interface CattleMutationResult {
   animal: Cattle;
   synced: boolean;
@@ -318,30 +323,42 @@ export const CattleService = {
     };
   },
 
-  async getById(id: string, options?: { preferRemote?: boolean }): Promise<Cattle | undefined> {
+  async getById(id: string, options?: CattleLookupOptions): Promise<Cattle | undefined> {
     const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
     if (!isCurrent()) return undefined;
 
-    if (
-      options?.preferRemote !== false &&
-      typeof navigator !== 'undefined' &&
-      navigator.onLine &&
-      (!local || local.syncStatus === 'synced')
-    ) {
-      try {
-        const remote = await cattleApi.getById(id);
-        if (!isCurrent()) return undefined;
-        const mapped = mapBackendAnimalToLocal(remote, local);
-        await CattleRepository.upsertFromServer([mapped]);
-        if (!isCurrent()) return undefined;
-        local = await CattleRepository.getByIdIncludingDeleted(mapped.id);
-      } catch {
-        // Fallback silencioso a datos locales si está sin sesión o sin red
-      }
+    if (options?.preferRemote === false || (local && local.syncStatus !== 'synced')) {
+      return local && !local.scopeRemoved ? this.toCattle(local) : undefined;
+    }
+    if (!globalThis.navigator?.onLine) {
+      if (local && !local.scopeRemoved) return this.toCattle(local);
+      if (options?.reportUncachedRemoteError) throw new Error('La ficha no está disponible sin conexión.');
+      return undefined;
     }
 
-    return local && !local.scopeRemoved && isCurrent() ? this.toCattle(local) : undefined;
+    let lookupId = id;
+    let remoteError: unknown;
+    try {
+      const remoteId = typeof local?.remoteId === 'string' ? local.remoteId : id;
+      const remote = await cattleApi.getById(remoteId);
+      if (!isCurrent()) return undefined;
+      const mapped = mapBackendAnimalToLocal(remote, local);
+      await CattleRepository.upsertFromServer([mapped]);
+      lookupId = mapped.id;
+    } catch (error) {
+      remoteError = error;
+    }
+
+    if (!isCurrent()) return undefined;
+    local = await CattleRepository.getByIdIncludingDeleted(lookupId);
+    if (!isCurrent()) return undefined;
+    if (local && !local.scopeRemoved) return this.toCattle(local);
+    if (options?.reportUncachedRemoteError && remoteError &&
+        !(remoteError instanceof ApiError && remoteError.status === 404)) {
+      throw remoteError;
+    }
+    return undefined;
   },
 
   async attemptPushForEntity(idEntidad: string): Promise<{ synced: boolean; syncMessage?: string }> {

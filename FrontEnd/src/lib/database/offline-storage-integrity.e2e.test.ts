@@ -204,6 +204,25 @@ describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, c
     });
   });
 
+  it('hidrata ranchos sin versión, conserva el UUID local y compara versiones numéricas de texto', async () => {
+    const id = generateUuid();
+    const remoteId = generateUuid();
+    const date = new Date().toISOString();
+    const ranch = {
+      id, remoteId, ranchId: remoteId, nombre: 'Copia antigua', estado: 'Activo',
+      ubicacionGeneral: 'Norte', createdAt: date, updatedAt: date, syncStatus: 'synced' as const
+    };
+    await db.ranches.put(ranch);
+    await RanchRepository.upsertFromServer([{
+      ...ranch, id: remoteId, serverVersion: '2', nombre: 'Nombre del servidor'
+    }, {
+      ...ranch, id: remoteId, serverVersion: 1, nombre: 'Respuesta anterior'
+    }]);
+    expect(await db.ranches.toArray()).toEqual([expect.objectContaining({
+      id, remoteId, serverVersion: '2', nombre: 'Nombre del servidor'
+    })]);
+  });
+
   it('3. Actualización y eliminación offline: atómicas con Outbox, sin persistencia alternativa en RanchService y protegidas frente a upsertFromServer', async () => {
     // 3a. RanchService offline usa RanchRepository (sin bypass)
     const createdRanch = await RanchService.create({

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { cattleApi } from '../lib/api';
 import { db } from '../lib/database/db';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
 import { RanchRepository } from '../lib/database/repositories/ranch.repository';
@@ -100,6 +101,58 @@ describe('CattleService — CRUD offline-first, validaciones y sincronización P
     window.sessionStorage.clear();
     setOnlineStatus(false);
     await seedRanchAndLot();
+  });
+
+  it.each(['detail', 'inventory'])('conserva la versión de Sync frente a una respuesta tardía de %s', async (source) => {
+    const date = '2026-11-10';
+    const localId = '55555555-5555-4555-8555-555555555551';
+    const remoteId = '55555555-5555-4555-8555-555555555552';
+    const row = {
+      id: localId, remoteId, localNumericId: -32, ranchId: RANCH_ID, arete: 'MX-VERSION', areteSiniiga: 'MX-VERSION',
+      raza: 'Angus', sexo: 'Hembra' as const, gender: 'Hembra' as const, estado: 'Activo',
+      procedencia: 'PROPIO', fechaIngreso: date, createdAt: date, updatedAt: date,
+      syncStatus: 'synced' as const, serverVersion: 1
+    };
+    const oldAnimal: BackendAnimalDto = {
+      idAnimal: remoteId, idRancho: RANCH_ID, arete: row.arete, raza: row.raza, sexo: row.sexo,
+      estado: row.estado, procedencia: row.procedencia, fechaIngreso: date, versionRegistro: 1,
+      idLote: null, fechaNacimiento: null, fechaSalida: null, observaciones: null, eliminadoEn: null
+    };
+    await db.cattle.put(row);
+    setOnlineStatus(true);
+    let resolveResponse!: (animal: BackendAnimalDto) => void;
+    const response = new Promise<BackendAnimalDto>((resolve) => { resolveResponse = resolve; });
+    let signalRequested!: () => void;
+    const requested = new Promise<void>((resolve) => { signalRequested = resolve; });
+    const detail = vi.spyOn(cattleApi, 'getById');
+    const inventory = vi.spyOn(cattleApi, 'list');
+    detail.mockImplementationOnce(() => {
+      signalRequested();
+      return response;
+    });
+    inventory.mockImplementationOnce(async () => {
+      signalRequested();
+      return [await response];
+    });
+    try {
+      const lookup = source === 'detail' ? CattleService.getById(localId) : CattleService.getAll();
+      await requested;
+      if (source === 'detail') expect(detail).toHaveBeenCalledWith(remoteId);
+      await CattleRepository.upsertFromServer([{
+        ...row, estado: 'Vendido', fechaSalida: date, serverVersion: 2
+      }]);
+      resolveResponse(oldAnimal);
+      const result = await lookup;
+      expect(result && ('data' in result ? result.data[0] : result)).toMatchObject({
+        id: localId, versionRegistro: 2, estado: 'Vendido'
+      });
+      expect(await db.cattle.toArray()).toEqual([expect.objectContaining({
+        id: localId, localNumericId: -32, remoteId, serverVersion: 2, estado: 'Vendido'
+      })]);
+    } finally {
+      detail.mockRestore();
+      inventory.mockRestore();
+    }
   });
 
   it('crea un animal offline con UUID estable, lo persiste en IndexedDB y lo encola en outbox', async () => {

@@ -137,40 +137,58 @@ function CattleDetailContent({ id }: { id?: string }) {
   useEffect(() => {
     if (!id) return;
     let active = true;
-    let latestRequest = 0;
+    let lookupPending = true;
+    let hasIdentification = false;
+    let latestLocalRead = 0;
+    const offlineError = 'La ficha no está disponible sin conexión.';
 
-    const readIdentification = async (rehydrate: boolean) => {
-      const request = ++latestRequest;
-      const isLatest = () => active && request === latestRequest;
-      const publish = (record: Cattle | undefined) => {
-        setDetailError(null);
-        setAnimal((current) =>
-          record && current?.updatedAt === record.updatedAt &&
-          current.syncStatus === record.syncStatus && current.versionRegistro === record.versionRegistro
-            ? current : record ?? null
-        );
-        setLoading(false);
-      };
+    const publish = (record: Cattle | undefined, error: string | null = null) => {
+      hasIdentification = Boolean(record);
+      setDetailError(error);
+      setAnimal((current) =>
+        record && current?.updatedAt === record.updatedAt &&
+        current.syncStatus === record.syncStatus && current.versionRegistro === record.versionRegistro
+          ? current : record ?? null
+      );
+      setLoading(false);
+    };
 
+    const loadIdentification = async () => {
+      const initialRead = ++latestLocalRead;
       try {
         const local = await getById(id, { preferRemote: false });
-        if (!isLatest()) return;
-        if (local || !rehydrate) publish(local);
-
-        if (rehydrate && (!local || local.syncStatus === 'synced')) {
-          const refreshed = await getById(id);
-          if (isLatest()) publish(refreshed);
+        if (!active) return;
+        if (local && (initialRead === latestLocalRead || !hasIdentification)) publish(local);
+        if (!isOnline) {
+          if (!local && !hasIdentification) publish(undefined, offlineError);
+          return;
+        }
+        if (!local || local.syncStatus === 'synced') {
+          const refreshed = await getById(id, { reportUncachedRemoteError: true });
+          if (!active) return;
+          if (refreshed || !hasIdentification) {
+            ++latestLocalRead;
+            publish(refreshed);
+          }
         }
       } catch (err) {
-        if (!isLatest()) return;
-        setDetailError(err instanceof Error ? err.message : 'No se pudo leer la ficha de identificación.');
-        setLoading(false);
+        if (active && !hasIdentification) {
+          const message = err instanceof Error ? err.message : 'No se pudo leer la ficha de identificación.';
+          publish(undefined, message);
+        }
+      } finally {
+        lookupPending = false;
       }
     };
 
-    void readIdentification(isOnline);
+    void loadIdentification();
     const unsubscribe = SyncScheduler.subscribeToDataUpdates(['cattle'], () => {
-      void readIdentification(false);
+      const read = ++latestLocalRead;
+      void getById(id, { preferRemote: false }).then((local) => {
+        if (!active || read !== latestLocalRead) return;
+        if (local) publish(local);
+        else if (!lookupPending && hasIdentification) publish(undefined, isOnline ? null : offlineError);
+      }, () => undefined);
     });
     return () => {
       active = false;

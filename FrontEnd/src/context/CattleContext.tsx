@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { Cattle, CattleInput, LotOption, RanchOption } from '../types/cattle';
 import { hasActiveAuthSession } from '../lib/api';
-import { CattleService, type CattleLoadResult, type CattleMutationResult } from '../services/cattle.service';
+import { CattleService, type CattleLoadResult, type CattleLookupOptions, type CattleMutationResult } from '../services/cattle.service';
 import { AuthService } from '../services/auth.service';
 import { DatabaseManager } from '../lib/database/db';
 import type { LocalPasture } from '../lib/database/schema';
@@ -243,7 +243,7 @@ export function CattleProvider({ children }: { children: ReactNode }) {
   );
 
   const getById = useCallback(async (
-    id: string, options?: { preferRemote?: boolean }
+    id: string, options?: CattleLookupOptions
   ): Promise<Cattle | undefined> => {
     return await CattleService.getById(id, options);
   }, []);
