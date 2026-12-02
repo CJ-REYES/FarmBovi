@@ -357,7 +357,7 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
       await SyncPullEngine.applyBatchAtomically({
         entidad: 'cattle', ranchId: RANCH_B, response: {
           entidad: 'cattle', siguienteCursorOpaco: 'cattle-arrival', hayMasPaginas: false,
-          cambios: [{ remoteId: ANIMAL_A, operacion: 'UPSERT', versionServidor: 2,
+          cambios: [{ remoteId: ANIMAL_A, operacion: 'UPSERT', versionServidor: 2, eliminado: false,
             actualizadoEnServidor: initial.createdAt, datos: { ...initial, ranchId: RANCH_B } }]
         }
       });
