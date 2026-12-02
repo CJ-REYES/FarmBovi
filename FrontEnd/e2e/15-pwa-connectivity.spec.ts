@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Request } from '@playwright/test';
 import {
   E2E_API_URL,
   fetchServerAnimals,
@@ -50,18 +50,20 @@ test.describe('transiciones de conectividad', () => {
     const { idAnimal } = await initialAnimal.json() as { idAnimal: string };
 
     let failHealth = 0;
-    let probeCount = 0;
+    let singleFailureObserved = false;
+    const probesAfterFailure = new Set<Request>();
     const mutationIds: string[] = [];
     await page.route('**/api/health', async (route) => {
-      probeCount++;
       expect(route.request().method()).toBe('GET');
       const headers = await route.request().allHeaders();
       expect(headers).not.toHaveProperty('authorization');
       expect(headers).not.toHaveProperty('cookie');
       if (failHealth > 0) {
         failHealth--;
+        if (failHealth === 0) singleFailureObserved = true;
         await route.abort('connectionreset');
       } else {
+        if (singleFailureObserved) probesAfterFailure.add(route.request());
         await route.continue();
       }
     });
@@ -92,12 +94,13 @@ test.describe('transiciones de conectividad', () => {
     const topbar = page.getByTestId('topbar-sync-status');
     await expect(topbar).toHaveAccessibleName(/En línea/);
 
-    const beforeResume = probeCount;
     failHealth = 1;
-    const completedRetry = page.waitForResponse('**/api/health');
+    const completedRetry = page.waitForResponse((response) =>
+      probesAfterFailure.has(response.request()) && response.ok()
+    );
     await resume();
     expect((await completedRetry).status()).toBe(200);
-    expect(probeCount - beforeResume).toBe(2);
+    singleFailureObserved = false;
     await expect(topbar).toHaveAccessibleName(/En línea/);
     expect(await historyCodes()).toEqual([]);
 

@@ -43,7 +43,7 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
   const account = await provisionIsolatedAccount(request, { prefix: 'audit-pin' });
   let outage = false;
   let attempts = 0;
-  const sentOperationIds: string[] = [];
+  const sentOperations: Array<{ idRegistro: string; idOperacion: string }> = [];
   await page.addInitScript(() => {
     window.addEventListener('online', () => document.documentElement.setAttribute('data-online-event', 'true'));
   });
@@ -58,7 +58,7 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
   });
   page.on('request', (req) => {
     if (req.method() === 'POST' && req.url().endsWith('/api/sync/operaciones')) {
-      sentOperationIds.push(req.postDataJSON().idOperacion);
+      sentOperations.push(req.postDataJSON());
     }
   });
 
@@ -107,7 +107,8 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
   expect((await revalidated).status()).toBe(200);
   await waitForZeroPendingOutbox(page, account.idUsuario);
   expect(attempts).toBe(2);
-  expect(sentOperationIds.filter((id) => id === operation?.idOperacion)).toHaveLength(1);
+  expect(sentOperations.filter(({ idRegistro }) => idRegistro === localId).map(({ idOperacion }) => idOperacion))
+    .toEqual([operation?.idOperacion]);
   expect((await fetchServerAnimals(request, account.token)).filter((row) => row.arete === arete))
     .toEqual([expect.objectContaining({ idAnimal: localId })]);
   expect(await page.locator('html').getAttribute('data-online-event')).toBeNull();
