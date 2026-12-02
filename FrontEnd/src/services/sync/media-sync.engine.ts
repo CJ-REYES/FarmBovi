@@ -35,6 +35,7 @@ export interface MediaSyncOptions {
 }
 
 const inFlightMediaIds = new Set<string>();
+const pendingMediaUploads = new Map<string, Promise<UploadOutcome>>();
 let activeMediaSync: { isCurrent: () => boolean; task: Promise<MediaSyncSummary> } | null = null;
 
 function mediaFlightKey(id: string): string {
@@ -523,6 +524,22 @@ async function uploadLocalMediaItem(
   }
 }
 
+async function startMediaUpload(
+  item: LocalMedia,
+  allowedRanchSet: ReadonlySet<string> | null,
+  awaitExisting = false
+): Promise<UploadOutcome> {
+  const key = mediaFlightKey(item.id);
+  const existing = pendingMediaUploads.get(key);
+  if (existing) return awaitExisting ? await existing : 'duplicate_skipped';
+
+  const upload = uploadLocalMediaItem(item, allowedRanchSet).finally(() => {
+    pendingMediaUploads.delete(key);
+  });
+  pendingMediaUploads.set(key, upload);
+  return await upload;
+}
+
 export const MediaSyncEngine = {
   isUploadInFlight(mediaId: string): boolean {
     return inFlightMediaIds.has(mediaFlightKey(mediaId));
@@ -562,7 +579,9 @@ export const MediaSyncEngine = {
     }
 
     const allowedRanchSet = resolveAuthorizedRanchSet();
-    const outcome = await uploadLocalMediaItem(item, allowedRanchSet);
+    // Si Sync ya inició la subida, la estimación debe esperar el recibo
+    // de esa foto antes de consultar al proveedor.
+    const outcome = await startMediaUpload(item, allowedRanchSet, true);
     if (!isCurrent()) return { synced: false };
     const refreshed = await db.media.get(mediaId);
     return {
@@ -847,7 +866,7 @@ export const MediaSyncEngine = {
         }
 
         if (!isCurrent()) return summary;
-        const outcome = await uploadLocalMediaItem(item, allowedRanchSet);
+        const outcome = await startMediaUpload(item, allowedRanchSet);
         if (outcome === 'uploaded') {
           summary.uploadedCount++;
         } else if (outcome === 'duplicate_skipped') {

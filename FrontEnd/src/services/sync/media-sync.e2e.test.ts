@@ -233,6 +233,39 @@ describe('Flujo completo de sincronización de fotografías integrado en SyncEng
     expect(upload).toHaveBeenCalledTimes(1);
   });
 
+  it('una solicitud directa espera el mismo envío de la foto que inició Sync', async () => {
+    seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
+    await seedRanchAndAnimal(RANCH_A, ANIMAL_A, 'FOTO-COMPARTIDA');
+    const { media } = await MediaRepository.saveCapture({
+      fileOrBlob: new Blob([PNG_BYTES_1], { type: 'image/png' }),
+      tipo: 'BoviScaleVision', cattleId: ANIMAL_A, idEntidadRelacionada: ANIMAL_A
+    });
+    const started = deferred<void>();
+    const receipt = deferred<ReturnType<typeof makeServerDto>>();
+    const upload = vi.spyOn(mediaApi, 'upload').mockImplementation(() => {
+      started.resolve();
+      return receipt.promise;
+    });
+
+    const background = MediaSyncEngine.syncPendingMedia({ skipPull: true });
+    try {
+      await started.promise;
+      const foreground = MediaSyncEngine.syncSingleMedia(media.id);
+      const waiting = Symbol('espera recibo');
+      await expect(Promise.race([
+        foreground,
+        new Promise((resolve) => setTimeout(() => resolve(waiting), 50))
+      ])).resolves.toBe(waiting);
+
+      receipt.resolve(makeServerDto({ idArchivo: media.id }));
+      await expect(foreground).resolves.toMatchObject({ synced: true });
+      expect(upload).toHaveBeenCalledOnce();
+    } finally {
+      receipt.resolve(makeServerDto({ idArchivo: media.id }));
+      await background;
+    }
+  });
+
   it('cuenta una sola vez la fotografía y distingue el reintento de un error que requiere atención', async () => {
     seedSession({ userId: USER_A, ranchIds: [RANCH_A] });
     const { media } = await MediaRepository.saveCapture({

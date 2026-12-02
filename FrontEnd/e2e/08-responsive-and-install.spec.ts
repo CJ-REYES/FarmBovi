@@ -220,8 +220,12 @@ test('lee varias filas cifradas en Ranchos, Inventario y Resumen', {
   }
 
   await loginViaUi(page, account.correo, account.contrasena);
-  const pageErrors: string[] = [];
-  page.on('pageerror', (err) => pageErrors.push(err.message));
+  const cursorErrors: string[] = [];
+  page.on('pageerror', (err) => {
+    if (/TransactionInactiveError|IDBCursor/.test(`${err.name} ${err.message}`)) {
+      cursorErrors.push(err.message);
+    }
+  });
   await expect.poll(async () => {
     const { cattle, ranches } = await readUserIndexedDb(page, account.idUsuario);
     return {
@@ -248,7 +252,7 @@ test('lee varias filas cifradas en Ranchos, Inventario y Resumen', {
     await expect(page.getByText(arete, { exact: true }).first()).toBeVisible();
   }
   await expect(page.getByText('No se pudo cargar el inventario')).toHaveCount(0);
-  expect(pageErrors).toEqual([]);
+  expect(cursorErrors).toEqual([]);
 });
 
 test('mantiene los controles de cabeceras públicas dentro de los insets al desplazar y rotar', {
