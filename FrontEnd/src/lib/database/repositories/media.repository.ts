@@ -17,6 +17,7 @@ export interface SaveMediaCaptureOptions extends PhotoDocumentation {
   cattleId?: string;
   nombreArchivo?: string;
   ranchId?: string;
+  requireActiveCattle?: boolean;
   crearTrabajoPesaje?: boolean;
   metadatosCaptura?: LocalWeighingAnalysisJob['metadatosCaptura'];
   fechaCaptura?: string;
@@ -95,12 +96,20 @@ export const MediaRepository = {
     try {
       return await db.transaction(
         'rw',
-        [db.media, db.weighingAnalysisJobs, db.outbox],
+        options.requireActiveCattle
+          ? [db.media, db.weighingAnalysisJobs, db.outbox, db.cattle]
+          : [db.media, db.weighingAnalysisJobs, db.outbox],
         async () => {
           const now = new Date().toISOString();
           const extension = (normalizedMime.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
           const cattleUuid = options.cattleId || options.idEntidadRelacionada;
           const relatedId = options.idEntidadRelacionada ?? cattleUuid;
+          if (options.requireActiveCattle) {
+            const animal = cattleUuid ? await db.cattle.get(cattleUuid) : undefined;
+            if (!animal || animal.deletedAt || animal.scopeRemoved || animal.ranchId !== options.ranchId) {
+              throw new Error('El animal ya no está disponible en este rancho.');
+            }
+          }
           const document = {
             fechaCaptura: captureInstant?.toISOString() ?? now,
             origenFechaCaptura,
@@ -265,14 +274,11 @@ export const MediaRepository = {
     return record && !record.deletedAt ? record : undefined;
   },
 
-  async getAllActive(options?: { cattleId?: string }): Promise<LocalMedia[]> {
-    const rows = options?.cattleId
-      ? await db.media
-          .where('cattleId')
-          .equals(options.cattleId)
-          .filter((m) => !m.deletedAt)
-          .toArray()
-      : await db.media.filter((m) => !m.deletedAt).toArray();
+  async getAllActive(options?: { cattleId?: string; tipo?: LocalMedia['tipo'] }): Promise<LocalMedia[]> {
+    const collection = options?.cattleId
+      ? db.media.where('cattleId').equals(options.cattleId)
+      : options?.tipo ? db.media.where('tipo').equals(options.tipo) : db.media.toCollection();
+    const rows = await collection.filter((m) => !m.deletedAt && (!options?.tipo || m.tipo === options.tipo)).toArray();
 
     return rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
   },
@@ -286,7 +292,9 @@ export const MediaRepository = {
    * usando el índice `cattleId` (o `tipo`), evitando cargar en memoria los Blobs pesados
    * de `BoviScaleVision` o `Documento` ni animales fuera de la página visible.
    */
-  async getProfilePhotosByCattleIds(cattleIds?: string[]): Promise<Map<string, LocalMedia>> {
+  async getProfilePhotosByCattleIds(
+    cattleIds?: string[], ranchByCattleId?: ReadonlyMap<string, string>
+  ): Promise<Map<string, LocalMedia>> {
     const map = new Map<string, LocalMedia>();
     if (cattleIds !== undefined && cattleIds.length === 0) {
       return map;
@@ -308,7 +316,7 @@ export const MediaRepository = {
     rows.sort((a, b) => b.fechaCaptura.localeCompare(a.fechaCaptura));
     for (const item of rows) {
       const cid = item.cattleId || item.idEntidadRelacionada;
-      if (cid && !map.has(cid)) {
+      if (cid && !map.has(cid) && (!ranchByCattleId || !item.ranchId || item.ranchId === ranchByCattleId.get(cid))) {
         map.set(cid, item);
       }
     }

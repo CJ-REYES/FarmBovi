@@ -2,6 +2,7 @@ import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DatabaseManager, db } from '../lib/database/db';
 import { AuthService } from './auth.service';
+import { setAuthSessionContext } from '../lib/auth-session-context';
 import { AuthTokenStore } from '../lib/auth-storage';
 import { RanchService } from './ranch.service';
 import { LotRepository } from '../lib/database/repositories/lot.repository';
@@ -107,16 +108,11 @@ describe('Integración extremo a extremo de módulos ganaderos (Sync, Auth, Offl
     const onlineSpy = vi.spyOn(navigator, 'onLine', 'get');
     onlineSpy.mockReturnValue(false);
 
-    window.localStorage.setItem(
-      'farmbovi_session_user',
-      JSON.stringify({
-        idUsuario: USER_ID,
-        nombre: 'Admin Offline',
-        correo: 'admin@test.local',
-        expiraEn: new Date(Date.now() + 3600_000).toISOString(),
-        ranchos: []
-      })
-    );
+    setAuthSessionContext({
+      idUsuario: USER_ID, nombre: 'Admin Offline', correo: 'admin@test.local',
+      expiraEn: new Date(Date.now() + 3600_000).toISOString(), ranchos: [],
+      authMode: 'bearer', token: 'jwt-online-ready'
+    });
     AuthTokenStore.setAccessToken('jwt-online-ready');
 
     // Crear rancho + lote + bovino COMPRADO (con procedenciaDetalle) estando offline

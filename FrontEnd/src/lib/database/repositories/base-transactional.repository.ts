@@ -1,6 +1,7 @@
 import type { Table, UpdateSpec } from 'dexie';
 import { generateUuid, isValidUuid } from '../../uuid';
 import { DatabaseManager, db } from '../db';
+import { canHydrateCattle } from '../cattle-scope';
 import { computeStableNegativeId } from '../migrations';
 import { StorageQuotaExceededError, isQuotaExceededError } from '../storage-monitor';
 import { OutboxRepository } from './outbox.repository';
@@ -412,13 +413,25 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
       }
     }
 
-    await db.transaction('rw', [this.table, db.outbox], async () => {
+    const isCattle = this.entityName === 'cattle';
+    const tables = isCattle ? [this.table, db.outbox, db.cattleScopeExits] : [this.table, db.outbox];
+    await db.transaction('rw', tables, async () => {
       const unconfirmedOps = await db.outbox
         .where('entidad')
         .equals(this.entityName)
         .filter((op) => op.estado !== 'confirmed')
         .toArray();
-      const protectedEntityIds = new Set(unconfirmedOps.map((op) => op.idEntidad));
+      const unconfirmedByEntity = new Map<string, LocalOutboxQueue[]>();
+      for (const op of unconfirmedOps) {
+        const list = unconfirmedByEntity.get(op.idEntidad) ?? [];
+        list.push(op);
+        unconfirmedByEntity.set(op.idEntidad, list);
+      }
+      const exitIds = isCattle ? [...new Set(serverItems.flatMap((item) =>
+        typeof item.remoteId === 'string' ? [item.remoteId] : []
+      ))] : [];
+      const exitRows = exitIds.length ? await db.cattleScopeExits.bulkGet(exitIds) : [];
+      const exits = new Map(exitRows.flatMap((exit) => exit ? [[exit.id, exit] as const] : []));
 
       const existingById = new Map<string, T>();
       const existingByRemoteId = new Map<string | number, T>();
@@ -450,28 +463,27 @@ export class BaseTransactionalRepository<T extends BaseLocalEntity> {
       const recordsToPut: T[] = [];
 
       for (const item of serverItems) {
+        const exit = typeof item.remoteId === 'string' ? exits.get(item.remoteId) : undefined;
+        if (!canHydrateCattle(exit, item.ranchId, item.serverVersion)) continue;
         const existing =
           (item.remoteId !== undefined && item.remoteId !== null
             ? existingByRemoteId.get(item.remoteId)
             : undefined) ?? existingById.get(item.id);
 
-        if (
-          existing &&
-          (existing.syncStatus === 'pending' ||
-            existing.syncStatus === 'conflict' ||
-            existing.syncStatus === 'error' ||
-            protectedEntityIds.has(existing.id) ||
-            (existing.serverVersion != null && item.serverVersion != null &&
-              Number(existing.serverVersion) > Number(item.serverVersion)))
-        ) {
-          continue;
-        }
+        const stableId = existing?.id || exit?.idEntidad || item.id || generateUuid();
+        const pending = unconfirmedByEntity.get(stableId);
+        if (pending?.some((op) => !op.retiroDeRancho)) continue;
+        const replacesWithdrawnRow = exit && existing?.scopeRemoved;
+        if (existing && (
+          (!replacesWithdrawnRow && existing.syncStatus !== 'synced') ||
+          (existing.serverVersion != null && item.serverVersion != null &&
+            Number(existing.serverVersion) > Number(item.serverVersion))
+        )) continue;
 
-        const stableId = existing?.id || item.id || generateUuid();
         const normalized: T = {
           ...item,
           id: stableId,
-          localNumericId: existing?.localNumericId ?? computeStableNegativeId(stableId),
+          localNumericId: existing?.localNumericId ?? exit?.localNumericId ?? computeStableNegativeId(stableId),
           syncStatus: 'synced'
         };
 

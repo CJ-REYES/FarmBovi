@@ -47,12 +47,13 @@ export async function loadAnimalWeighings(cattleId: string): Promise<AnimalHisto
   });
 }
 
-export async function loadAnimalPhotos(cattleId: string) {
-  const photos = await MediaRepository.getByCattleId(cattleId);
+export async function loadAnimalPhotos(cattleId: string, ranchId: string) {
+  const photos = (await MediaRepository.getByCattleId(cattleId))
+    .filter((photo) => !photo.ranchId || photo.ranchId === ranchId);
   const events = photos.map((item) =>
     historyEvent(item.tipo === 'Documento' ? 'Documento' : 'Fotografía', item, item.fechaCaptura, item.nombreArchivo)
   );
-  return { photos, events };
+  return { ranchId, photos, events };
 }
 
 export async function loadAnimalHistory(animal: Cattle) {

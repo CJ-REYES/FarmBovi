@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import type {
   LocalRanch,
   LocalCattle,
+  LocalCattleScopeExit,
   LocalWeighing,
   LocalHealthRecord,
   LocalTreatment,
@@ -24,7 +25,7 @@ import { installPrivateRows } from './private-rows';
 import type { ArchivedAccountHistory } from './migration-service';
 
 export const DEFAULT_LOCAL_DB_NAME = 'FarmBoviLocalDB';
-export const CURRENT_LOCAL_SCHEMA_VERSION = 12;
+export const CURRENT_LOCAL_SCHEMA_VERSION = 13;
 const PRIVATE_ROWS_MIGRATION = 'private-rows-v1';
 
 export class LocalDatabaseLockedError extends Error {
@@ -37,6 +38,7 @@ export class LocalDatabaseLockedError extends Error {
 export class FarmBoviLocalDB extends Dexie {
   ranches!: Table<LocalRanch, string>;
   cattle!: Table<LocalCattle, string>;
+  cattleScopeExits!: Table<LocalCattleScopeExit, string>;
   weighings!: Table<LocalWeighing, string>;
   healthRecords!: Table<LocalHealthRecord, string>;
   treatments!: Table<LocalTreatment, string>;
@@ -63,6 +65,10 @@ export class FarmBoviLocalDB extends Dexie {
     configureMigrations(this);
     this.version(9).stores({ localMigrations: 'id' });
     this.version(12).stores({ historicalArchive: 'id' });
+    this.version(13).stores({ cattleScopeExits: 'id, idEntidad, localNumericId' }).upgrade(async (tx) => {
+      // Volver a leer los retiros consumidos por versiones que todavía no los guardaban.
+      await tx.table('syncCheckpoints').delete('cattle');
+    });
     if (protection) {
       this.dataKey = protection.key;
       installPrivateRows(this, protection.userId, () => {

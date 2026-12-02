@@ -43,7 +43,6 @@ import type { Cattle } from '../../types/cattle';
 import {
   MEDIA_BACKEND_DEPENDENCY,
   PHOTO_CAPTURE_LIMITS,
-  type AnimalPhotoType,
   type PhotoStorageSummary,
   type StoredAnimalPhoto
 } from '../../types/media';
@@ -172,10 +171,6 @@ export default function BoviScalePage() {
   const [selectedCattleId, setSelectedCattleId] = useState<string>(
     () => searchParams.get('animal') || ''
   );
-  const [photoType, setPhotoType] = useState<AnimalPhotoType>(() => {
-    const paramTipo = searchParams.get('tipo');
-    return paramTipo === 'FotoPerfil' ? 'FotoPerfil' : 'BoviScaleVision';
-  });
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -305,6 +300,7 @@ export default function BoviScalePage() {
     setGalleryError(null);
     try {
       const result = await PhotoCaptureService.listPhotos({
+        tipo: 'BoviScaleVision',
         cattleId: filterCattleId !== 'todos' ? filterCattleId : undefined
       });
       setPhotos(result.photos);
@@ -326,6 +322,7 @@ export default function BoviScalePage() {
     void (async () => {
       try {
         const result = await PhotoCaptureService.listPhotos({
+          tipo: 'BoviScaleVision',
           cattleId: galleryAnimalFilter !== 'todos' ? galleryAnimalFilter : undefined
         });
         if (!active) return;
@@ -588,7 +585,7 @@ export default function BoviScalePage() {
       const result = await PhotoCaptureService.savePhoto({
         blob: pendingCapture.blob,
         cattleId: selectedCattleId,
-        tipo: photoType,
+        tipo: 'BoviScaleVision',
         nombreArchivo: pendingCapture.nombreArchivo,
         fechaCaptura: pendingCapture.fechaCaptura,
         origenFechaCaptura: pendingCapture.source === 'camera' ? 'captura' : 'registro',
@@ -661,12 +658,7 @@ export default function BoviScalePage() {
           cattleId: targetCattleId,
           blob: targetBlob,
           existingMediaId: targetMediaId,
-          tipo:
-            options?.existingPhoto?.tipo === 'FotoPerfil'
-              ? 'FotoPerfil'
-              : options?.existingPhoto
-                ? 'BoviScaleVision'
-                : photoType,
+          tipo: 'BoviScaleVision',
           nombreArchivo: options?.existingPhoto?.nombreArchivo ?? pendingCapture?.nombreArchivo,
           fechaCaptura: targetBlob ? pendingCapture?.fechaCaptura : undefined,
           origenFechaCaptura: targetBlob ? pendingCapture?.source === 'camera' ? 'captura' : 'registro' : undefined,
@@ -709,6 +701,7 @@ export default function BoviScalePage() {
           mediaId: result.mediaId
         });
         if (result.mediaId) {
+          if (result.queuedOffline) setPendingCapture(null);
           await Promise.all([loadGallery(galleryAnimalFilter), loadPendingOfflineJobs()]);
         } else if (result.queuedOffline) {
           await loadPendingOfflineJobs();
@@ -928,43 +921,20 @@ export default function BoviScalePage() {
           </div>
 
           <div className="p-5 space-y-4 flex-1 flex flex-col">
-            {/* Selector de Animal (con buscador interno por arete) + Tipo */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <AnimalSelectField
-                  id="boviscale-animal"
-                  name="idAnimal"
-                  label="Animal Asociado"
-                  required
-                  value={selectedCattleId}
-                  options={animalOptions}
-                  placeholder="Selecciona un animal por arete"
-                  searchPlaceholder="Buscar animal por arete o raza..."
-                  onChange={(id) => {
-                    setSelectedCattleId(id);
-                    setCaptureError(null);
-                  }}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="boviscale-tipo"
-                  className="block text-[13px] font-semibold text-brand-slate mb-1.5"
-                >
-                  Tipo de Fotografía
-                </label>
-                <select
-                  id="boviscale-tipo"
-                  value={photoType}
-                  onChange={(e) => setPhotoType(e.target.value as AnimalPhotoType)}
-                  className="w-full h-[42px] px-3 bg-surface-white border border-border-light rounded-md text-[13px] text-brand-slate outline-none focus:border-brand-primary"
-                >
-                  <option value="BoviScaleVision">BoviScale (Perfil lateral)</option>
-                  <option value="FotoPerfil">Foto de perfil</option>
-                </select>
-              </div>
-            </div>
+            <AnimalSelectField
+              id="boviscale-animal"
+              name="idAnimal"
+              label="Animal Asociado"
+              required
+              value={selectedCattleId}
+              options={animalOptions}
+              placeholder="Selecciona un animal por arete"
+              searchPlaceholder="Buscar animal por arete o raza..."
+              onChange={(id) => {
+                setSelectedCattleId(id);
+                setCaptureError(null);
+              }}
+            />
 
             {/* Errores de permisos de cámara o validación */}
             {cameraError && (
@@ -1414,7 +1384,7 @@ export default function BoviScalePage() {
                       </div>
 
                       <p className="text-[11px] text-brand-slate/70">
-                        {photo.tipo === 'FotoPerfil' ? 'Foto de perfil' : 'BoviScale'} ·{' '}
+                        BoviScale ·{' '}
                         {formatBytesHuman(photo.tamanoBytes)} · {photo.mimeType}
                       </p>
 
@@ -1559,7 +1529,7 @@ export default function BoviScalePage() {
               <div>
                 <h3 id="inspect-photo-title" className="font-bold text-[15px] text-brand-forest">
                   {animalById.get(inspectPhoto.cattleId)?.arete || inspectPhoto.cattleId} —{' '}
-                  {inspectPhoto.tipo === 'FotoPerfil' ? 'Foto de perfil' : 'BoviScale'}
+                  BoviScale
                 </h3>
                 <p className="text-[11px] text-brand-slate/65">
                   {inspectPhoto.nombreArchivo} · {formatBytesHuman(inspectPhoto.tamanoBytes)} ·{' '}

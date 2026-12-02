@@ -1,5 +1,5 @@
 import { hasActiveAuthSession } from '../../lib/api';
-import { readSyncSession } from './sync-session';
+import { canSyncActiveAccount, readSyncSession } from './sync-session';
 import { DatabaseManager, db } from '../../lib/database/db';
 import {
   MAX_PUSH_RETRY_ATTEMPTS,
@@ -1035,7 +1035,8 @@ export const SyncScheduler = {
         (event.triggerSyncIfOnline ?? true) &&
         (typeof navigator === 'undefined' || navigator.onLine)
       ) {
-        void this.triggerSync('auth_changed');
+        const probe = ConnectivityService.getLastResult();
+        void this.triggerSync('auth_changed', probe?.isOnline && snapshot.isOnline ? probe : undefined);
       }
     } else {
       void this.refreshState();
@@ -1444,6 +1445,7 @@ export const SyncScheduler = {
    * y dispara un ciclo inmediato de sincronización Push + Pull.
    */
   async retryFailedOperations(): Promise<FullSyncCycleResult | null> {
+    if (!canSyncActiveAccount()) return null;
     await OutboxRepository.resetAllFailedForRetry();
     await this.refreshState();
     return await this.triggerSync('manual');
@@ -1454,6 +1456,7 @@ export const SyncScheduler = {
    * verificando primero contra `GET /api/sync/operaciones/{idOperacion}` sin perder datos.
    */
   async reconcileExhaustedOperations(): Promise<FullSyncCycleResult | null> {
+    if (!canSyncActiveAccount()) return null;
     await OutboxRepository.reconcileExhaustedOperations();
     await this.refreshState();
     return await this.triggerSync('manual');
@@ -1488,7 +1491,7 @@ export const SyncScheduler = {
     lastTriggerAttemptMs[reason] = Date.now();
 
     const probe = verifiedProbe ?? await this.checkConnectivity();
-    if (mySessionEpoch !== sessionEpoch || !probe) return null;
+    if (mySessionEpoch !== sessionEpoch || !probe || !canSyncActiveAccount()) return null;
     if (!probe.isOnline || !snapshot.isOnline) {
       await this.refreshState();
       void tryRegisterProgressiveBackgroundSync();

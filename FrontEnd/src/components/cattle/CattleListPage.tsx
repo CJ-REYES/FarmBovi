@@ -20,6 +20,7 @@ import { MediaRepository } from '../../lib/database/repositories/media.repositor
 import type { LocalMedia } from '../../lib/database/schema';
 import type { Cattle } from '../../types/cattle';
 import { calculateAnimalAge, getTodayDateString } from '../../services/cattle.validation';
+import { SyncScheduler } from '../../services/sync/sync-scheduler';
 import BlobImage from '../shared/BlobImage';
 import EmptyState from '../ui/EmptyState';
 import RecordSyncBadge from '../shared/RecordSyncBadge';
@@ -27,6 +28,10 @@ import ResponsiveDataView, { type ResponsiveColumn } from '../shared/ResponsiveD
 
 interface LocationFeedbackState {
   feedback?: string;
+}
+
+function profileForRanch(photo: LocalMedia | undefined, ranchId: string) {
+  return !photo?.ranchId || photo.ranchId === ranchId ? photo : undefined;
 }
 
 function renderSyncBadge(syncStatus: Cattle['syncStatus']) {
@@ -129,19 +134,22 @@ export default function CattleListPage() {
       return;
     }
     const visibleIds = visibleCattleIdsKey.split(',');
+    const ranchByCattleId = new Map(cattle.map((animal) => [animal.id, animal.idRancho]));
     let active = true;
-    void MediaRepository.getProfilePhotosByCattleIds(visibleIds)
-      .then((map) => {
-        if (!active) return;
-        setProfilePhotoByCattleId(map);
-      })
-      .catch(() => {
-        // Ignorar errores de lectura de miniaturas en caché local
-      });
+    let revision = 0;
+    const refresh = () => {
+      const read = ++revision;
+      void MediaRepository.getProfilePhotosByCattleIds(visibleIds, ranchByCattleId).then((map) => {
+        if (active && read === revision) setProfilePhotoByCattleId(map);
+      }, () => undefined);
+    };
+    refresh();
+    const unsubscribe = SyncScheduler.subscribeToDataUpdates(['media'], refresh);
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, [visibleCattleIdsKey, cattle.length]);
+  }, [visibleCattleIdsKey, cattle]);
 
   const ranchNameById = useMemo(
     () => new Map(ranches.map((r) => [r.id, r.nombre])),
@@ -251,7 +259,7 @@ export default function CattleListPage() {
         header: 'Arete / Identificación',
         hideOnCard: true,
         renderCell: (animal) => {
-          const profilePhoto = profilePhotoByCattleId.get(animal.id);
+          const profilePhoto = profileForRanch(profilePhotoByCattleId.get(animal.id), animal.idRancho);
           return (
             <div className="flex items-center gap-2.5 flex-wrap">
               {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (
@@ -333,7 +341,7 @@ export default function CattleListPage() {
 
   const renderCardHeader = useCallback(
     (animal: Cattle) => {
-      const profilePhoto = profilePhotoByCattleId.get(animal.id);
+      const profilePhoto = profileForRanch(profilePhotoByCattleId.get(animal.id), animal.idRancho);
       return (
         <div className="flex flex-wrap items-center gap-2">
           {(profilePhoto?.blobData || profilePhoto?.urlRemota) && (

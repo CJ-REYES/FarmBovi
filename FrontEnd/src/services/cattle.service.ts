@@ -6,7 +6,8 @@ import {
   hasActiveAuthSession
 } from '../lib/api';
 import { computeStableNegativeId } from '../lib/database/migrations';
-import { DatabaseManager, LocalDatabaseLockedError } from '../lib/database/db';
+import { DatabaseManager, db, LocalDatabaseLockedError } from '../lib/database/db';
+import { findCattleScopeExit } from '../lib/database/cattle-scope';
 import { normalizeEarTag } from '../lib/ear-tag';
 import { generateUuid } from '../lib/uuid';
 import { CattleRepository } from '../lib/database/repositories/cattle.repository';
@@ -323,12 +324,19 @@ export const CattleService = {
     };
   },
 
+  async isOutsideLocalScope(id: string): Promise<boolean> {
+    return db.transaction('r', [db.cattle, db.cattleScopeExits], async () => {
+      const row = await CattleRepository.getByIdIncludingDeleted(id);
+      return row ? row.scopeRemoved === true : Boolean(await findCattleScopeExit(id));
+    });
+  },
+
   async getById(id: string, options?: CattleLookupOptions): Promise<Cattle | undefined> {
     const isCurrent = DatabaseManager.captureContext();
     let local = await CattleRepository.getByIdIncludingDeleted(id);
     if (!isCurrent()) return undefined;
 
-    if (options?.preferRemote === false || (local && local.syncStatus !== 'synced')) {
+    if (options?.preferRemote === false || (local && !local.scopeRemoved && local.syncStatus !== 'synced')) {
       return local && !local.scopeRemoved ? this.toCattle(local) : undefined;
     }
     if (!globalThis.navigator?.onLine) {
@@ -340,7 +348,9 @@ export const CattleService = {
     let lookupId = id;
     let remoteError: unknown;
     try {
-      const remoteId = typeof local?.remoteId === 'string' ? local.remoteId : id;
+      const exit = !local ? await findCattleScopeExit(id) : undefined;
+      if (!isCurrent()) return undefined;
+      const remoteId = typeof local?.remoteId === 'string' ? local.remoteId : exit?.id ?? id;
       const remote = await cattleApi.getById(remoteId);
       if (!isCurrent()) return undefined;
       const mapped = mapBackendAnimalToLocal(remote, local);
@@ -355,7 +365,8 @@ export const CattleService = {
     if (!isCurrent()) return undefined;
     if (local && !local.scopeRemoved) return this.toCattle(local);
     if (options?.reportUncachedRemoteError && remoteError &&
-        !(remoteError instanceof ApiError && remoteError.status === 404)) {
+        !(remoteError instanceof ApiError && remoteError.status === 404) &&
+        !await this.isOutsideLocalScope(id)) {
       throw remoteError;
     }
     return undefined;

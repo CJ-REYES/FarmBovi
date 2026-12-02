@@ -311,7 +311,9 @@ export const BoviScaleAnalysisService = {
           .filter((j) => j.estado !== 'confirmado' && j.estado !== 'cancelado')
           .toArray();
 
-    return rows.sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
+    const captures = await db.media.bulkGet(rows.map((row) => row.idMedia));
+    return rows.filter((_, index) => captures[index]?.tipo === 'BoviScaleVision' && !captures[index]?.deletedAt)
+      .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
   },
 
   /**
@@ -330,6 +332,14 @@ export const BoviScaleAnalysisService = {
         ? input.idSolicitud.toLowerCase()
         : generateUuid();
 
+    if (input.tipo && input.tipo !== 'BoviScaleVision') {
+      onStepChange?.('error_procesamiento');
+      return {
+        ok: false, step: 'error_procesamiento', idSolicitud, retryable: false,
+        error: 'Selecciona una captura BoviScale para solicitar el análisis.'
+      };
+    }
+
     const cattleId = (input.cattleId || '').trim();
     if (!cattleId || !isValidGuid(cattleId)) {
       onStepChange?.('error_procesamiento');
@@ -344,7 +354,7 @@ export const BoviScaleAnalysisService = {
 
     const animal = await CattleRepository.getById(cattleId);
     if (!isCurrent()) throw new LocalDatabaseLockedError();
-    if (!animal || animal.deletedAt) {
+    if (!animal || animal.deletedAt || animal.scopeRemoved) {
       onStepChange?.('error_procesamiento');
       return {
         ok: false,
@@ -402,14 +412,15 @@ export const BoviScaleAnalysisService = {
       if (input.existingMediaId) {
         const existingMedia = await MediaRepository.getById(input.existingMediaId);
         if (!isCurrent()) throw new LocalDatabaseLockedError();
-        if (!existingMedia || existingMedia.deletedAt ||
+        if (!existingMedia || existingMedia.deletedAt || existingMedia.tipo !== 'BoviScaleVision' ||
+            (existingMedia.ranchId && existingMedia.ranchId !== animal.ranchId) ||
             (existingMedia.cattleId || existingMedia.idEntidadRelacionada) !== cattleId) {
           onStepChange?.('error_procesamiento');
           return {
             ok: false,
             step: 'error_procesamiento',
             idSolicitud,
-            error: 'La fotografía seleccionada ya no está disponible en el dispositivo.',
+            error: 'Selecciona una captura BoviScale disponible para este bovino.',
             retryable: false
           };
         }
@@ -420,7 +431,7 @@ export const BoviScaleAnalysisService = {
           blob: input.blob,
           deferUpload: true,
           cattleId,
-          tipo: input.tipo ?? 'BoviScaleVision',
+          tipo: 'BoviScaleVision',
           nombreArchivo: input.nombreArchivo,
           fechaCaptura: input.fechaCaptura,
           origenFechaCaptura: input.origenFechaCaptura,

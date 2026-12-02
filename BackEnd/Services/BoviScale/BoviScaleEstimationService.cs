@@ -248,6 +248,9 @@ public sealed class BoviScaleEstimationService(
                 nameof(request.IdArchivo));
         }
 
+        if (!string.Equals(media.Tipo, "BoviScaleVision", StringComparison.OrdinalIgnoreCase))
+            return ValidationFail("Selecciona una captura BoviScale para solicitar el análisis.", nameof(request.IdArchivo));
+
         if (!BoviScalePythonOptions.SupportsBoviScaleIaMimeType(media.MimeType))
             return ValidationFail("Selecciona una fotografía en formato JPEG, PNG o WebP.", nameof(request.IdArchivo));
 

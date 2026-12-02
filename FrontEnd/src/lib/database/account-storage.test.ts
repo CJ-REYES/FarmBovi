@@ -11,6 +11,7 @@ import { readLocalBlobBytes } from './private-rows';
 import type { LocalMedia, LocalOutboxQueue, LocalSyncConflict } from './schema';
 import { PushSyncEngine } from '../../services/sync/push-sync.engine';
 import { SyncPullEngine } from '../../services/sync/sync-pull.engine';
+import { setAuthSessionContext } from '../auth-session-context';
 import { AuthService } from '../../services/auth.service';
 import { generateAccountDataKey } from '../security/local-crypto';
 
@@ -277,6 +278,10 @@ describe('Almacenamiento por cuenta', () => {
 
   it('aísla Push y Pull activos durante un cambio de cuenta en el mismo rancho', async () => {
     const activeA = DatabaseManager.activateForUser(A);
+    setAuthSessionContext({
+      idUsuario: A, authMode: 'bearer', token: '', expiraEn: new Date(Date.now() + 60_000).toISOString(),
+      nombre: 'Usuario A', correo: 'a@farmbovi.test', ranchos: [{ idRancho: RANCH, nombre: 'Rancho', rol: 'Operador' }]
+    });
     const { operation, lot } = await createHistoricalLot(activeA, A, 'Pendiente en A');
     await db.outbox.update(operation.idOperacion, { estado: 'pending', proximoIntento: null });
     const callbacks = new Map<string, (response: Response) => void>();

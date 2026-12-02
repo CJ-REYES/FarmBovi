@@ -172,13 +172,14 @@ export function isActivePendingOutboxState(estado: OutboxOperationState): boolea
 export function resolveEntitySyncStatusFromRemainingOps(
   remainingOps: readonly LocalOutboxQueue[]
 ): BaseLocalEntity['syncStatus'] {
-  if (remainingOps.some((s) => s.estado === 'conflict')) {
+  const eligible = remainingOps.filter((op) => !op.retiroDeRancho);
+  if (eligible.some((s) => s.estado === 'conflict')) {
     return 'conflict';
   }
-  if (remainingOps.some((s) => s.estado === 'failed')) {
+  if (eligible.some((s) => s.estado === 'failed')) {
     return 'error';
   }
-  if (remainingOps.some((s) => isActivePendingOutboxState(s.estado))) {
+  if (eligible.some((s) => isActivePendingOutboxState(s.estado))) {
     return 'pending';
   }
   return 'synced';
@@ -756,13 +757,14 @@ export const OutboxRepository = {
 
   async resetForManualRetry(idOperacion: string): Promise<void> {
     await db.outbox.where(':id').equals(idOperacion)
-      .filter((op) => op.estado !== 'confirmed' && op.estado !== 'processing')
+      .filter((op) => !op.retiroDeRancho && op.estado !== 'confirmed' && op.estado !== 'processing')
       .modify(prepareManualRetry);
   },
 
   async resetAllFailedForRetry(): Promise<number> {
     return await db.transaction('rw', [db.outbox], async () => {
       return await db.outbox.where('estado').anyOf('failed', 'retryable', 'unknown_result')
+        .filter((op) => !op.retiroDeRancho)
         .modify(prepareManualRetry);
     });
   },

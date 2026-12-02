@@ -64,6 +64,7 @@ import {
   getApiCredentialsMode,
   isTokenOrExpiryExpired
 } from './auth-storage';
+import { readAuthSessionContext } from './auth-session-context';
 
 import { DatabaseManager } from './database/db';
 
@@ -300,6 +301,7 @@ export function readSessionAuthToken(): string | null {
  * - O sesión respaldada por cookie HttpOnly + metadatos vigentes.
  */
 export function hasActiveAuthSession(): boolean {
+  if (readAuthSessionContext()?.authMode === 'offline-local') return false;
   const token = AuthTokenStore.getAccessToken();
   if (token) {
     return !isTokenOrExpiryExpired(token);

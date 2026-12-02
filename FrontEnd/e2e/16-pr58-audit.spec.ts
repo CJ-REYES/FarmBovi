@@ -43,6 +43,9 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
   const account = await provisionIsolatedAccount(request, { prefix: 'audit-pin' });
   let outage = false;
   let attempts = 0;
+  let delayAuthorization = false;
+  let releaseAuthorization!: () => void;
+  const authorizationGate = new Promise<void>((resolve) => { releaseAuthorization = resolve; });
   const sentOperations: Array<{ idRegistro: string; idOperacion: string }> = [];
   await page.addInitScript(() => {
     window.addEventListener('online', () => document.documentElement.setAttribute('data-online-event', 'true'));
@@ -52,9 +55,13 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
     else await route.continue();
   });
   await page.route(/\/api\/auth\/(revalidate|session)$/, async (route) => {
-    if (route.request().url().endsWith('/revalidate')) attempts++;
+    const isRevalidation = route.request().url().endsWith('/revalidate');
+    if (isRevalidation) attempts++;
     if (outage) await route.fulfill({ status: 503, json: { mensaje: 'Unavailable' } });
-    else await route.continue();
+    else {
+      if (isRevalidation && delayAuthorization) await authorizationGate;
+      await route.continue();
+    }
   });
   page.on('request', (req) => {
     if (req.method() === 'POST' && req.url().endsWith('/api/sync/operaciones')) {
@@ -100,10 +107,29 @@ test('@responsive recupera una sesión con PIN tras 503 → 200 y entrega el mis
   expect(operation).toMatchObject({ estado: 'pending', idOperacion: expect.any(String) });
   expect((await fetchServerAnimals(request, account.token)).filter((row) => row.arete === arete)).toHaveLength(0);
 
+  await page.evaluate((idUsuario) => {
+    localStorage.setItem('farmbovi_session_meta', JSON.stringify({
+      idUsuario, expiraEn: new Date(Date.now() + 3600_000).toISOString()
+    }));
+  }, account.idUsuario);
   outage = false;
-  const revalidated = page.waitForResponse('**/api/auth/revalidate', { timeout: 7000 });
-  await resume(page);
-  await expect(topbar).toHaveAccessibleName(/En línea/);
+  delayAuthorization = true;
+  const revalidationRequest = page.waitForRequest('**/api/auth/revalidate');
+  const revalidated = page.waitForResponse('**/api/auth/revalidate', { timeout: 15_000 });
+  try {
+    await resume(page);
+    await revalidationRequest;
+    await expect(topbar).toHaveAccessibleName(/En línea/);
+    await page.getByRole('button', { name: 'Sincronizar datos', exact: true }).click();
+    await resume(page);
+    expect((await readUserIndexedDb(page, account.idUsuario)).outbox).toContainEqual(
+      expect.objectContaining({ idOperacion: operation?.idOperacion, estado: 'pending' })
+    );
+    expect(sentOperations.filter(({ idRegistro }) => idRegistro === localId)).toHaveLength(0);
+    expect((await fetchServerAnimals(request, account.token)).filter((row) => row.arete === arete)).toHaveLength(0);
+  } finally {
+    releaseAuthorization();
+  }
   expect((await revalidated).status()).toBe(200);
   await waitForZeroPendingOutbox(page, account.idUsuario);
   expect(attempts).toBe(2);

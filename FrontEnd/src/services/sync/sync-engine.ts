@@ -10,7 +10,7 @@ import {
 import { BoviScaleAnalysisService } from '../boviscale-analysis.service';
 import { MediaSyncEngine, type MediaSyncSummary } from './media-sync.engine';
 import { SyncCrossTabLock } from './sync-lock';
-import { readSyncSession } from './sync-session';
+import { canSyncActiveAccount, readSyncSession } from './sync-session';
 
 /**
  * Resuelve la lista ordenada de ranchos a sincronizar (priorizando el rancho predeterminado):
@@ -96,7 +96,7 @@ export const SyncEngine = {
       return null;
     }
 
-    if (DatabaseManager.isLocked()) {
+    if (DatabaseManager.isLocked() || !canSyncActiveAccount()) {
       lastSkipReason = 'session_changed';
       return null;
     }
@@ -114,7 +114,7 @@ export const SyncEngine = {
     const isDatabaseCurrent = DatabaseManager.captureContext();
 
     const isContextStillValid = (): boolean => {
-      if (!isDatabaseCurrent()) return false;
+      if (!isDatabaseCurrent() || !canSyncActiveAccount()) return false;
       if (expectedUserId !== null) {
         const currentStoredUserId = readSyncSession()?.userId ?? null;
         if (currentStoredUserId !== null && currentStoredUserId !== expectedUserId) {

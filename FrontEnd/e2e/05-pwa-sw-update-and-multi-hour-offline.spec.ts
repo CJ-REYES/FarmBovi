@@ -91,7 +91,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         if (route.request().method() !== 'POST') return route.continue();
         await route.fulfill({ status: 503, headers: { 'Retry-After': '120' }, json: { title: 'Servicio temporalmente no disponible' } });
       });
-      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await page.goto(`/boviscale?animal=${animalId}`);
       await expect(page.getByRole('combobox', { name: /Animal Asociado/ })).toContainText(areteSw);
       await page.locator('#boviscale-file-input').setInputFiles({ name: 'actualizacion.png', mimeType: 'image/png', buffer: photo });
       await page.getByRole('button', { name: 'Guardar Fotografía' }).click();
@@ -175,7 +175,7 @@ test.describe('Escenarios L, M y N — PWA Service Worker Update y Operación Pr
         idEntidad: pendingPhoto?.id
       });
       await page.unroute(photoRoute);
-      await page.goto(`/boviscale?animal=${animalId}&tipo=FotoPerfil`);
+      await page.goto(`/boviscale?animal=${animalId}`);
       await page.getByRole('button', { name: 'Reintentar subida de actualizacion.png' }).click();
       await waitForZeroPendingOutbox(page, account.idUsuario);
       const storedPhoto = await request.get(`${E2E_API_URL}/api/media/archivos/${pendingPhoto?.id}/contenido`, {

@@ -1,6 +1,6 @@
 import { mockLocalStorageKeyApi } from '../test/mock-local-storage-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, authApi, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
+import { ApiError, authApi, hasActiveAuthSession, PERSISTED_SESSION_META_KEY, ranchesApi } from '../lib/api';
 import { AuthTokenStore } from '../lib/auth-storage';
 import { DatabaseManager, FarmBoviLocalDB, db } from '../lib/database/db';
 import { CheckpointRepository } from '../lib/database/repositories/checkpoint.repository';
@@ -310,8 +310,17 @@ describe('Hardening de autenticación offline, aislamiento multiusuario, revocac
     try {
       const pending = AuthService.revalidateOfflineSessionOnline();
       window.dispatchEvent(new Event('online'));
-      expect(await ConnectivityService.checkBackendAvailability()).toMatchObject({ state: 'online' });
+      const healthy = await ConnectivityService.checkBackendAvailability();
+      expect(healthy).toMatchObject({ state: 'online' });
       window.dispatchEvent(new Event('focus'));
+      // Metadatos de una pestaña anterior todavía presentes durante el desbloqueo local.
+      localStorage.setItem(PERSISTED_SESSION_META_KEY, JSON.stringify({ idUsuario: USER_A, expiraEn: a.expiraEn }));
+      expect(hasActiveAuthSession()).toBe(false);
+      expect(await SyncScheduler.triggerSync('manual', healthy!)).toBeNull();
+      expect(await SyncScheduler.triggerSync('periodic_poll', healthy!)).toBeNull();
+      await SyncScheduler.handleBackgroundSyncRequested();
+      expect(await SyncScheduler.retryFailedOperations()).toBeNull();
+      expect(await PushSyncEngine.pushPendingOperations()).toMatchObject({ status: 'session_changed' });
       expect(AuthService.revalidateOfflineSessionOnline()).toBe(pending);
       expect(revalidation).toHaveBeenCalledOnce();
       expect(sync).not.toHaveBeenCalled();

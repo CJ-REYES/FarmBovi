@@ -2,6 +2,7 @@ import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateUuid } from '../uuid';
 import { CURRENT_LOCAL_SCHEMA_VERSION, FarmBoviLocalDB, db } from './db';
+import { configureMigrations } from './migrations';
 import { DuplicateEntityUuidError } from './repositories/base-transactional.repository';
 import { CattleRepository } from './repositories/cattle.repository';
 import { LotRepository } from './repositories/lot.repository';
@@ -496,9 +497,43 @@ describe('Integridad de almacenamiento offline (atomicidad, migraciones, UUID, c
     expect(repairedLot?.syncStatus).toBe('pending');
   });
 
+  it('actualiza una instalación v12 sin tocar las fotos ni su Outbox y vuelve a leer los retiros de bovinos', async () => {
+    const name = `ScopeUpgrade_${generateUuid()}`;
+    const original = new Dexie(name);
+    configureMigrations(original);
+    original.version(9).stores({ localMigrations: 'id' });
+    original.version(12).stores({ historicalArchive: 'id' });
+    const mediaId = generateUuid();
+    const now = new Date().toISOString();
+    const operation = OutboxRepository.createOperationRecord({
+      entidad: 'media', idEntidad: mediaId, tipoOperacion: 'CREATE', payload: { idArchivo: mediaId }
+    });
+    const photo = { id: mediaId, tipo: 'FotoPerfil', estadoArchivo: 'pendiente_subida', blobData: new Blob(['foto']) };
+    const upgraded = new FarmBoviLocalDB(name);
+    try {
+      await original.open();
+      await original.table('media').add(photo);
+      await original.table('outbox').add(operation);
+      await original.table('syncCheckpoints').bulkPut([
+        { entidad: 'cattle', cursorOpaco: 'cursor-bovinos', actualizadoEn: now },
+        { entidad: 'lots', cursorOpaco: 'cursor-lotes', actualizadoEn: now }
+      ]);
+      original.close();
+      await upgraded.open();
+      expect(await upgraded.cattleScopeExits.count()).toBe(0);
+      expect(await upgraded.syncCheckpoints.get('cattle')).toBeUndefined();
+      expect(await upgraded.syncCheckpoints.get('lots')).toMatchObject({ cursorOpaco: 'cursor-lotes' });
+      expect(await upgraded.outbox.get(operation.idOperacion)).toEqual(operation);
+      expect(await upgraded.media.get(mediaId)).toMatchObject({ id: mediaId, tipo: 'FotoPerfil', blobData: photo.blobData });
+    } finally {
+      original.close();
+      await upgraded.delete();
+    }
+  });
+
   it('6. Migración no destructiva desde versión anterior (v6 -> v7 -> v8): conserva todos los datos, normaliza estados, deduplica conflictos y aplica índices nuevos', async () => {
     const testDbName = `FarmBoviUpgradeTest_${generateUuid()}`;
-    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(12);
+    expect(CURRENT_LOCAL_SCHEMA_VERSION).toBe(13);
 
     const lotId = generateUuid();
     const pendingOpId = generateUuid();

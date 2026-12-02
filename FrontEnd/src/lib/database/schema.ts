@@ -59,6 +59,14 @@ export type WeighingJobState =
   | 'cuota_excedida'
   | 'cancelado';
 
+export interface LocalCattleScopeExit {
+  id: string; // UUID del servidor
+  idEntidad: string;
+  localNumericId?: number;
+  ranchId: string;
+  serverVersion: number;
+}
+
 export interface BaseLocalEntity {
   id: string;
   localNumericId?: number;
@@ -347,6 +355,8 @@ export interface LocalOutboxQueue {
   erroresValidacion?: Record<string, string[]> | null;
   /** Indica si la operación requiere acción explícita del usuario/administrador (403, 404, 409, 422 o reintentos agotados). */
   requiereIntervencion?: boolean;
+  /** Cambio conservado tras un retiro de ámbito, sin volver a enviarlo desde otro rancho. */
+  retiroDeRancho?: boolean;
   /** La ubicación provisional de una creación de movimiento rechazada ya se contrastó con el servidor. */
   proyeccionAnimalReconciliada?: boolean;
   ultimaConsultaProyeccionAnimal?: string;
